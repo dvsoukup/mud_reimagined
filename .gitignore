@@ -1,0 +1,31 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Environment / Secrets
+.env
+.env.local
+.env.*.local
+
+# Build / Dependencies
+bin/
+obj/
+node_modules/
+dist/
+build/
+__pycache__/
+*.pyc
+
+# Large local database binaries / dumps
+*.mdb
+*.accdb
+*.mdf
+*.ldf
+*.ndf
+*.bak
+*.dump
