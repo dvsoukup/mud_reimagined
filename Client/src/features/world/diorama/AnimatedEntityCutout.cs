@@ -9,7 +9,7 @@ namespace MudReimagined.Features.World.Diorama;
 /// </summary>
 public partial class AnimatedEntityCutout : Node3D
 {
-    public int RoomIndex { get; init; }
+    public string RoomId { get; init; } = "";
     public string EntityName { get; init; } = "";
     public bool Hostile { get; init; } = true;
 

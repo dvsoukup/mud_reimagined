@@ -2,6 +2,8 @@ package com.mudreimagined
 
 import com.mudreimagined.features.system.health.HealthTransport
 import com.mudreimagined.features.system.health.healthModule
+import com.mudreimagined.features.world.navigation.WorldNavigationTransport
+import com.mudreimagined.features.world.navigation.worldNavigationModule
 import com.mudreimagined.shared.config.ServerConfig
 import com.mudreimagined.shared.database.DataSourceProvider
 import com.mudreimagined.shared.di.sharedModule
@@ -33,6 +35,7 @@ fun Application.module() {
         modules(
             sharedModule,
             healthModule,
+            worldNavigationModule,
         )
     }
 
@@ -46,13 +49,16 @@ fun Application.module() {
 
     val webSocketTransport by inject<WebSocketTransport>()
     val healthTransport by inject<HealthTransport>()
+    val worldNavigationTransport by inject<WorldNavigationTransport>()
     val dataSourceProvider by inject<DataSourceProvider>()
 
     healthTransport.registerHandlers()
+    worldNavigationTransport.registerHandlers()
 
     routing {
         webSocketTransport.installRoutes(this)
         healthTransport.installRoutes(this)
+        worldNavigationTransport.installRoutes(this)
     }
 
     monitor.subscribe(ApplicationStopped) {

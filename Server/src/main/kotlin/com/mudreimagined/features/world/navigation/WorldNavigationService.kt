@@ -1,0 +1,206 @@
+package com.mudreimagined.features.world.navigation
+
+import com.mudreimagined.protocol.MoveDeniedPayload
+import com.mudreimagined.protocol.SearchRoomsResponse
+import com.mudreimagined.protocol.WorldSnapshotPayload
+import com.mudreimagined.protocol.moveDeniedPayload
+import com.mudreimagined.protocol.roomEntityProto
+import com.mudreimagined.protocol.roomExitProto
+import com.mudreimagined.protocol.roomNodeProto
+import com.mudreimagined.protocol.roomSummaryProto
+import com.mudreimagined.protocol.searchRoomsResponse
+import com.mudreimagined.protocol.worldSnapshotPayload
+import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+
+sealed class MoveOutcome {
+    data class Success(val snapshot: WorldSnapshotPayload) : MoveOutcome()
+    data class Denied(val denied: MoveDeniedPayload) : MoveOutcome()
+}
+
+interface WorldNavigationService {
+    fun enterWorld(sessionId: String, requestedRoomId: String): WorldSnapshotPayload
+    fun move(sessionId: String, rawDirection: String): MoveOutcome
+    fun searchRooms(query: String, maxResults: Int = 20): SearchRoomsResponse
+    fun getWorldStats(): Map<String, Any>
+    fun clearSession(sessionId: String)
+}
+
+class DefaultWorldNavigationService(
+    private val worldRepository: WorldRepository,
+) : WorldNavigationService {
+
+    companion object {
+        const val DEFAULT_START_ROOM = "1/1382" // Silvermere East Gate (Approach A starting landmark)
+        const val STREAM_RADIUS_HOPS = 4
+
+        private val DIR_OFFSETS = mapOf(
+            "N" to Triple(0, 0, -1),
+            "NE" to Triple(1, 0, -1),
+            "E" to Triple(1, 0, 0),
+            "SE" to Triple(1, 0, 1),
+            "S" to Triple(0, 0, 1),
+            "SW" to Triple(-1, 0, 1),
+            "W" to Triple(-1, 0, 0),
+            "NW" to Triple(-1, 0, -1),
+            "U" to Triple(0, 1, 0),
+            "D" to Triple(0, -1, 0),
+        )
+    }
+
+    private val sessionRooms = ConcurrentHashMap<String, String>()
+
+    override fun enterWorld(sessionId: String, requestedRoomId: String): WorldSnapshotPayload {
+        val trimmed = requestedRoomId.trim()
+        val targetId = if (trimmed.isNotEmpty() && worldRepository.getRoom(trimmed) != null) {
+            trimmed
+        } else {
+            DEFAULT_START_ROOM
+        }
+        sessionRooms[sessionId] = targetId
+        val room = worldRepository.getRoom(targetId)
+            ?: error("Start room $targetId not found in world repository")
+        return buildSnapshot(room, "Entered ${room.name} [${room.id}].")
+    }
+
+    override fun move(sessionId: String, rawDirection: String): MoveOutcome {
+        val dir = rawDirection.trim().uppercase()
+        val currentId = sessionRooms[sessionId] ?: DEFAULT_START_ROOM
+        val currentRoom = worldRepository.getRoom(currentId)
+            ?: return MoveOutcome.Denied(
+                moveDeniedPayload {
+                    direction = dir
+                    reason = "Current room $currentId could not be found."
+                    isRoadblock = false
+                    targetMapNumber = 1
+                },
+            )
+
+        val exit = currentRoom.exits[dir]
+            ?: return MoveOutcome.Denied(
+                moveDeniedPayload {
+                    direction = dir
+                    reason = "There is no path leading $dir."
+                    isRoadblock = false
+                    targetMapNumber = currentRoom.mapNumber
+                },
+            )
+
+        val nextRoom = worldRepository.getRoom(exit.targetRoomId)
+            ?: return MoveOutcome.Denied(
+                moveDeniedPayload {
+                    direction = dir
+                    reason = "The passage leading $dir (${exit.targetRoomId}) is currently sealed."
+                    isRoadblock = true
+                    targetMapNumber = exit.targetMapNumber
+                },
+            )
+
+        sessionRooms[sessionId] = nextRoom.id
+        return MoveOutcome.Success(buildSnapshot(nextRoom, "Moved $dir to ${nextRoom.name} [${nextRoom.id}]."))
+    }
+
+    override fun searchRooms(query: String, maxResults: Int): SearchRoomsResponse {
+        val matches = worldRepository.searchRooms(query, maxResults)
+        return searchRoomsResponse {
+            this.query = query
+            results.addAll(
+                matches.map { room ->
+                    roomSummaryProto {
+                        roomId = room.id
+                        name = room.name
+                        biome = room.biome
+                        mapNumber = room.mapNumber
+                    }
+                },
+            )
+        }
+    }
+
+    override fun getWorldStats(): Map<String, Any> = mapOf(
+        "totalRooms" to worldRepository.getRoomCount(),
+        "biomes" to worldRepository.getBiomeCounts(),
+    )
+
+    override fun clearSession(sessionId: String) {
+        sessionRooms.remove(sessionId)
+    }
+
+    private fun buildSnapshot(center: RoomData, statusMessage: String): WorldSnapshotPayload {
+        data class QueueEntry(val room: RoomData, val rx: Int, val ry: Int, val rz: Int, val depth: Int)
+
+        val visitedRooms = HashSet<String>()
+        val occupiedCoords = HashSet<Triple<Int, Int, Int>>()
+        val visibleNodes = ArrayList<QueueEntry>()
+        val queue = ArrayDeque<QueueEntry>()
+
+        visitedRooms.add(center.id)
+        occupiedCoords.add(Triple(0, 0, 0))
+        queue.add(QueueEntry(center, 0, 0, 0, 0))
+
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            visibleNodes.add(cur)
+            if (cur.depth >= STREAM_RADIUS_HOPS) continue
+
+            for ((dir, exit) in cur.room.exits) {
+                if (visitedRooms.contains(exit.targetRoomId)) continue
+                val offset = DIR_OFFSETS[dir] ?: continue
+                val nx = cur.rx + offset.first
+                val ny = cur.ry + offset.second
+                val nz = cur.rz + offset.third
+                val coord = Triple(nx, ny, nz)
+                // Avoid non-Euclidean overlap on the local 3D streaming grid
+                if (occupiedCoords.contains(coord)) continue
+                val nextRoom = worldRepository.getRoom(exit.targetRoomId) ?: continue
+                visitedRooms.add(nextRoom.id)
+                occupiedCoords.add(coord)
+                queue.add(QueueEntry(nextRoom, nx, ny, nz, cur.depth + 1))
+            }
+        }
+
+        return worldSnapshotPayload {
+            currentRoomId = center.id
+            this.statusMessage = statusMessage
+            totalWorldRooms = worldRepository.getRoomCount()
+            visibleRooms.addAll(
+                visibleNodes.map { entry ->
+                    roomNodeProto {
+                        roomId = entry.room.id
+                        mapNumber = entry.room.mapNumber
+                        roomNumber = entry.room.roomNumber
+                        name = entry.room.name
+                        biome = entry.room.biome
+                        light = entry.room.light
+                        shopId = entry.room.shopId
+                        npcId = entry.room.npcId
+                        relX = entry.rx
+                        relY = entry.ry
+                        relZ = entry.rz
+                        exits.addAll(
+                            entry.room.exits.values.map { ex ->
+                                roomExitProto {
+                                    direction = ex.direction
+                                    targetRoomId = ex.targetRoomId
+                                    targetMapNumber = ex.targetMapNumber
+                                    isDoor = ex.isDoor
+                                    isRoadblocked = worldRepository.getRoom(ex.targetRoomId) == null
+                                }
+                            },
+                        )
+                        entities.addAll(
+                            entry.room.entities.map { ent ->
+                                roomEntityProto {
+                                    entityId = ent.entityId
+                                    name = ent.name
+                                    hostile = ent.hostile
+                                    artKey = ent.artKey
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+        }
+    }
+}

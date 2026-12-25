@@ -1,0 +1,83 @@
+syntax = "proto3";
+
+package mudreimagined.protocol;
+
+option java_package = "com.mudreimagined.protocol";
+option java_multiple_files = true;
+option csharp_namespace = "MudReimagined.Protocol";
+
+// Request to enter or teleport into any room in the world (defaults to Silvermere East Gate 1/1382 if empty).
+message EnterWorldRequest {
+  string room_id = 1;
+}
+
+// Request to step one room in any of the 10 directions (N, NE, E, SE, S, SW, W, NW, U, D).
+message MoveRequest {
+  string direction = 1;
+}
+
+// Request to search rooms across the entire world by room ID, name, or biome.
+message SearchRoomsRequest {
+  string query = 1;
+  int32 max_results = 2;
+}
+
+message RoomExitProto {
+  string direction = 1;
+  string target_room_id = 2;
+  int32 target_map_number = 3;
+  bool is_door = 4;
+  bool is_roadblocked = 5;
+}
+
+message RoomEntityProto {
+  int32 entity_id = 1;
+  string name = 2;
+  bool hostile = 3;
+  string art_key = 4;
+}
+
+message RoomNodeProto {
+  string room_id = 1;
+  int32 map_number = 2;
+  int32 room_number = 3;
+  string name = 4;
+  string biome = 5;
+  int32 light = 6;
+  int32 shop_id = 7;
+  int32 npc_id = 8;
+  repeated RoomExitProto exits = 9;
+  repeated RoomEntityProto entities = 10;
+  // Relative 3D grid coordinates from the player's current room (0,0,0 = current room)
+  int32 rel_x = 11;
+  int32 rel_y = 12;
+  int32 rel_z = 13;
+}
+
+// Streaming sliding-window snapshot of the current room + nearby rooms within N hops.
+message WorldSnapshotPayload {
+  string current_room_id = 1;
+  repeated RoomNodeProto visible_rooms = 2;
+  string status_message = 3;
+  int32 total_world_rooms = 4;
+}
+
+// Returned when a move is blocked or no exit exists in that direction.
+message MoveDeniedPayload {
+  string direction = 1;
+  string reason = 2;
+  bool is_roadblock = 3;
+  int32 target_map_number = 4;
+}
+
+message RoomSummaryProto {
+  string room_id = 1;
+  string name = 2;
+  string biome = 3;
+  int32 map_number = 4;
+}
+
+message SearchRoomsResponse {
+  string query = 1;
+  repeated RoomSummaryProto results = 2;
+}

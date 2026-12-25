@@ -1,4 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
+using MudReimagined.Features.World.Diorama;
+using MudReimagined.Features.World.Navigation;
 using MudReimagined.Shared.Bus;
 using MudReimagined.Shared.Network;
 
@@ -18,7 +20,9 @@ public static class ServiceCompositionRoot
         services.AddSingleton<IWebSocketClient, NetWebSocketClient>();
         services.AddSingleton<IClientEventBus, ClientEventBus>();
 
-        // Register feature modules here as they are added
+        // World navigation & 2.5D diorama services
+        services.AddSingleton<IArtAssetRegistry, ArtAssetRegistry>();
+        services.AddSingleton<IWorldNavigationClient, WorldNavigationClient>();
 
         return services.BuildServiceProvider();
     }
