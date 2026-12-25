@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="MUD: Reimagined"
-run/main_scene="res://src/features/system/boot/BootScene.tscn"
+run/main_scene="res://src/features/world/diorama/DioramaWorldScene.tscn"
 config/features=PackedStringArray("4.3", "C#", "Forward Plus")
 
 [dotnet]
