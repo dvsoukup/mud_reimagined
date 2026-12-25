@@ -1,0 +1,14 @@
+; Engine configuration file.
+; Best edited using the Godot 4 (.NET) Editor UI, not directly.
+
+config_version=5
+
+[application]
+
+config/name="MUD: Reimagined"
+run/main_scene="res://src/features/system/boot/BootScene.tscn"
+config/features=PackedStringArray("4.3", "C#", "Forward Plus")
+
+[dotnet]
+
+project/assembly_name="MudReimagined"

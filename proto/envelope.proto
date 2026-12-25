@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package mudreimagined.protocol;
+
+option java_package = "com.mudreimagined.protocol";
+option java_multiple_files = true;
+option csharp_namespace = "MudReimagined.Protocol";
+
+// Abstract event envelope carried over WebSocket binary frames.
+// Feature modules define their own .proto payloads and serialize them into `payload`,
+// keeping the core transport and message bus agnostic to individual game mechanics.
+message EventEnvelope {
+  string type = 1;               // Event or command identifier (e.g., "system.ping", "room.entered")
+  bytes payload = 2;             // Serialized feature-specific protobuf message
+  int64 timestamp_epoch_ms = 3;  // UTC epoch milliseconds
+  string scope = 4;              // Optional pub/sub channel/scope (e.g., "room:101", "global")
+  string correlation_id = 5;     // Optional ID correlating a request with its response
+}
+
+// Core transport-level system payloads
+message PingPayload {
+  int64 client_time_epoch_ms = 1;
+}
+
+message PongPayload {
+  int64 client_time_epoch_ms = 1;
+  int64 server_time_epoch_ms = 2;
+}
+
+message ErrorPayload {
+  string code = 1;
+  string message = 2;
+}

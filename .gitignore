@@ -18,6 +18,10 @@ obj/
 node_modules/
 dist/
 build/
+.gradle/
+.godot/
+Client/Generated/
+Client/builds/
 __pycache__/
 *.pyc
 
