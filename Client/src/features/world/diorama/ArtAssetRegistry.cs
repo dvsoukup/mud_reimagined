@@ -56,17 +56,34 @@ public sealed class ArtAssetRegistry : IArtAssetRegistry
         }
 
         string resPath = BuildPath(category, assetName);
-        if (!ResourceLoader.Exists(resPath))
+        Texture2D? loaded = null;
+
+        if (ResourceLoader.Exists(resPath))
+        {
+            loaded = ResourceLoader.Load<Texture2D>(resPath);
+        }
+
+        // Fallback for freshly added .png files that don't have a Godot .import file yet
+        if (loaded is null)
+        {
+            string absPath = ProjectSettings.GlobalizePath(resPath);
+            if (File.Exists(absPath))
+            {
+                var img = new Image();
+                if (img.Load(absPath) == Error.Ok)
+                {
+                    loaded = ImageTexture.CreateFromImage(img);
+                }
+            }
+        }
+
+        if (loaded is null)
         {
             GD.PushWarning($"[ArtAssetRegistry] Missing asset '{resPath}'");
             return null;
         }
 
-        var loaded = ResourceLoader.Load<Texture2D>(resPath);
-        if (loaded is not null)
-        {
-            _cache[key] = loaded;
-        }
+        _cache[key] = loaded;
         return loaded;
     }
 

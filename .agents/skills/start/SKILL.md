@@ -32,26 +32,22 @@ Cleanly stop any already-running server or client instances for this workspace, 
      ```powershell
      .\Server\gradlew.bat -p Server run
      ```
-   - Verify the server is listening on port `8080` (with `BypassSandbox: true`, confirm `http://127.0.0.1:8080/health` returns `200 OK`).
+   - Verify the server is listening on port `8080` (confirm `http://127.0.0.1:8080/health` returns `200 OK`).
 
 4. **Launch Godot 4.3 Directly on `Client/`**
-   - Locate `Godot_v4.3-stable_mono_win64.exe` (prefer `$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine.Mono*`, falling back to `Get-Command godot`) and launch it visibly on the desktop as a background daemon with `IsDaemon: true`, `BypassSandbox: true`, and `WaitMsBeforeAsync: 3000` (using `-Wait` so the daemon task stays alive while Godot runs instead of exiting and terminating the child process tree):
+   - Locate `Godot_v4.3-stable_mono_win64.exe` (prefer `Get-Command godot`, falling back to `$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine.Mono*`) and launch it visibly on the desktop as a **background daemon** (`IsDaemon: true`, `BypassSandbox: true`, `WaitMsBeforeAsync: 5000`) so Windows job cleanup does not terminate the Godot window when the command returns:
      ```powershell
      $godotExe = Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine.Mono*" -Filter "Godot_v4.3-stable_mono_win64.exe" -Recurse -ErrorAction SilentlyContinue |
        Select-Object -First 1 -ExpandProperty FullName
      if (-not $godotExe) {
        $godotExe = (Get-Command godot -ErrorAction Stop).Source
      }
-     Start-Process -FilePath $godotExe -ArgumentList "--path", (Resolve-Path "Client").Path -Wait
+     Start-Process -FilePath $godotExe -ArgumentList "--path", (Resolve-Path "Client") -Wait
      ```
-   - Verify the Godot client process is running (with `BypassSandbox: true`):
-     ```powershell
-     Get-Process -Name "Godot_v4.3-stable_mono_win64*" -ErrorAction SilentlyContinue |
-       Select-Object Id, ProcessName, MainWindowTitle, Responding
-     ```
+   - Verify `Get-Process -Name "Godot_v4.3-stable_mono_win64*"` is actually running before reporting success.
 
 5. **Report Status**
    - Confirm:
      - **Server:** running at `http://127.0.0.1:8080` (WebSocket `ws://localhost:8080/ws`, health `http://127.0.0.1:8080/health`)
-     - **Client:** built `MudReimagined.dll` and launched Godot 4.3 directly on `Client/`
+     - **Client:** built `MudReimagined.dll` and verified Godot 4.3 is running visibly on `Client/`
    - Note briefly if any previous server/client processes were restarted.
