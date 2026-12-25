@@ -17,13 +17,12 @@ public partial class DioramaWorldController : Node3D
     [Export]
     public string ServerWebSocketUrl { get; set; } = "ws://localhost:8080/ws";
 
-    private const float EyeHeight = 2.05f;
+    private const float AvatarGroundY = 0.05f;
     private const string DefaultStartRoomId = "1/1382"; // Silvermere East Gate
 
-    private static readonly string[] EightDirs = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
-    private static readonly float[] EightDirYawsDeg = { 0f, -45f, -90f, -135f, 180f, 135f, 90f, 45f };
-    private static readonly float[] ThreePitchDeg = { -15f, 0f, 15f };
-    private static readonly string[] PitchLabels = { "Looking Down", "Eye Level", "Looking Up" };
+    // 4-way 90-degree isometric diorama orbit angles (default 32° three-quarter angle like Example 1!)
+    private static readonly float[] OrbitYawsDeg = { 32f, 122f, -148f, -58f };
+    private static readonly string[] CardinalDirs = { "N", "E", "S", "W" };
 
     // DI services
     private ServiceProvider? _services;
@@ -41,6 +40,7 @@ public partial class DioramaWorldController : Node3D
     // Scene nodes
     private Node3D _worldRoot = null!;
     private Camera3D _camera = null!;
+    private AnimatedEntityCutout _playerAvatar = null!;
     private OmniLight3D _playerLantern = null!;
     private WorldEnvironment _worldEnv = null!;
     private DirectionalLight3D _sunLight = null!;
@@ -55,21 +55,25 @@ public partial class DioramaWorldController : Node3D
     private LineEdit _jumpInput = null!;
     private DioramaCompassControl _compass = null!;
 
-    // Navigation & streaming state
+    // Navigation & 3/4 Diorama Camera state
     private WorldSnapshotPayload? _currentSnapshot;
     private RoomNodeProto? _currentRoom;
     private WorldSnapshotPayload? _pendingSnapshotAfterGlide;
     private bool _moveInFlight;
 
-    private int _dirIndex = 2; // East
-    private int _pitchLevel = 1; // Eye Level
-    private float _currentYawRad;
-    private float _currentPitchRad;
+    private int _orbitIndex = 0; // 0 = classic North-up 3/4 isometric angle
+    private float _currentOrbitRad;
+    private float _cameraZoomDist = 27.5f;
+    private float _targetZoomDist = 27.5f;
+    private const float DioramaElevationDeg = 37f;
 
-    private Vector3 _playerPos = new(0, EyeHeight, 0);
-    private Vector3 _glideFrom = new(0, EyeHeight, 0);
-    private Vector3 _glideTo = new(0, EyeHeight, 0);
+    private Vector3 _playerPos = new(0, AvatarGroundY, 0);
+    private Vector3 _glideFrom = new(0, AvatarGroundY, 0);
+    private Vector3 _glideTo = new(0, AvatarGroundY, 0);
     private float _glideProgress = 1f;
+    private string? _glideTargetRoomId;
+    private HashSet<string> _glideFromAdjIds = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _glideToAdjIds = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _isDragging;
     private Vector2 _dragAccum;
@@ -87,8 +91,7 @@ public partial class DioramaWorldController : Node3D
         BuildEnvironmentAndRig();
         BuildHud();
 
-        _currentYawRad = Mathf.DegToRad(EightDirYawsDeg[_dirIndex]);
-        _currentPitchRad = Mathf.DegToRad(ThreePitchDeg[_pitchLevel]);
+        _currentOrbitRad = Mathf.DegToRad(OrbitYawsDeg[_orbitIndex]);
 
         _navClient.SnapshotReceived += snapshot => _snapshotQueue.Enqueue(snapshot);
         _navClient.MoveDenied += denied => _deniedQueue.Enqueue(denied);
@@ -105,6 +108,7 @@ public partial class DioramaWorldController : Node3D
             (ArtCategory.Terrain, "ground_floor_normal"),
             (ArtCategory.Terrain, "dirt_trail"),
             (ArtCategory.Terrain, "dirt_trail_normal"),
+            (ArtCategory.Terrain, "diorama_earth_edge"),
             (ArtCategory.Environment, "oak_1"),
             (ArtCategory.Environment, "undergrowth"),
             (ArtCategory.Environment, "grass_tuft"),
@@ -114,7 +118,8 @@ public partial class DioramaWorldController : Node3D
             (ArtCategory.Landmarks, "ruin_arch"),
             (ArtCategory.Landmarks, "blue_tower"),
             (ArtCategory.Monsters, "shadow_wolf"),
-            (ArtCategory.Monsters, "orc_rogue")
+            (ArtCategory.Monsters, "orc_rogue"),
+            (ArtCategory.Npcs, "player_hero")
         );
     }
 
@@ -144,54 +149,57 @@ public partial class DioramaWorldController : Node3D
         _worldRoot = new Node3D { Name = "StreamedWorldRoot" };
         AddChild(_worldRoot);
 
-        var skyMat = new ProceduralSkyMaterial
-        {
-            SkyTopColor = new Color(0.05f, 0.09f, 0.15f),
-            SkyHorizonColor = new Color(0.14f, 0.23f, 0.29f),
-            GroundBottomColor = new Color(0.04f, 0.06f, 0.06f),
-            GroundHorizonColor = new Color(0.11f, 0.17f, 0.21f),
-        };
         var env = new Godot.Environment
         {
-            BackgroundMode = Godot.Environment.BGMode.Sky,
-            Sky = new Sky { SkyMaterial = skyMat },
-            AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-            AmbientLightSkyContribution = 0.7f,
-            AmbientLightColor = new Color(0.55f, 0.7f, 0.78f),
-            AmbientLightEnergy = 0.92f,
+            // Dark moody slate diorama void backdrop (matches Example 1 floating cutaway tiles!)
+            BackgroundMode = Godot.Environment.BGMode.Color,
+            BackgroundColor = new Color(0.055f, 0.08f, 0.115f),
+            AmbientLightSource = Godot.Environment.AmbientSource.Color,
+            AmbientLightColor = new Color(0.56f, 0.68f, 0.78f),
+            AmbientLightEnergy = 0.88f,
             FogEnabled = true,
             FogMode = Godot.Environment.FogModeEnum.Exponential,
-            FogLightColor = new Color(0.11f, 0.18f, 0.23f),
-            FogDensity = 0.018f,
-            VolumetricFogEnabled = true,
-            VolumetricFogDensity = 0.014f,
-            VolumetricFogAlbedo = new Color(0.56f, 0.74f, 0.85f),
+            FogLightColor = new Color(0.065f, 0.095f, 0.135f),
+            FogDensity = 0.0085f,
             GlowEnabled = true,
-            GlowIntensity = 0.55f,
+            GlowIntensity = 0.52f,
             GlowBloom = 0.16f,
             TonemapMode = Godot.Environment.ToneMapper.Aces,
-            TonemapExposure = 1.08f,
+            TonemapExposure = 1.1f,
         };
         _worldEnv = new WorldEnvironment { Environment = env };
         AddChild(_worldEnv);
 
         _sunLight = new DirectionalLight3D
         {
-            LightColor = new Color(0.96f, 0.86f, 0.72f),
-            LightEnergy = 1.15f,
-            RotationDegrees = new Vector3(-42, 32, 0),
+            LightColor = new Color(0.98f, 0.88f, 0.72f),
+            LightEnergy = 1.25f,
+            RotationDegrees = new Vector3(-52, 32, 0),
         };
         AddChild(_sunLight);
 
-        _camera = new Camera3D { Fov = 62f, Near = 0.1f, Far = 220f };
+        // Telephoto-style 3/4 isometric diorama camera (Fov 36° gives crisp tabletop diorama proportions!)
+        _camera = new Camera3D { Fov = 36f, Near = 0.2f, Far = 260f };
         AddChild(_camera);
         _camera.MakeCurrent();
 
+        // Visible animated Player Adventurer cutout standing on the current diorama tile!
+        var heroTex = _art.TryGet(ArtCategory.Npcs, "player_hero") ?? _art.Get(ArtCategory.Monsters, "orc_rogue");
+        _playerAvatar = new AnimatedEntityCutout
+        {
+            RoomId = DefaultStartRoomId,
+            EntityName = "You",
+            Hostile = false,
+            Position = _playerPos,
+        };
+        _playerAvatar.Setup(heroTex, heightMeters: 2.65f, flipH: false, seed: 1);
+        AddChild(_playerAvatar);
+
         _playerLantern = new OmniLight3D
         {
-            LightColor = new Color(1.0f, 0.84f, 0.58f),
-            LightEnergy = 1.7f,
-            OmniRange = 17.0f,
+            LightColor = new Color(1.0f, 0.82f, 0.48f),
+            LightEnergy = 2.4f,
+            OmniRange = 16.0f,
         };
         AddChild(_playerLantern);
     }
@@ -353,10 +361,19 @@ public partial class DioramaWorldController : Node3D
             return;
         }
 
-        // Start immediate Underkeep glide toward the neighbor's relative position while server validates
+        // Start smooth walk glide across the diorama bridge AND begin painting incoming depth-2 rooms immediately!
         _glideFrom = _playerPos;
-        _glideTo = new Vector3(0, EyeHeight, 0) + DioramaRoomRenderer.DirectionStep(dir);
+        _glideTo = new Vector3(0, AvatarGroundY, 0) + DioramaRoomRenderer.DirectionStep(dir);
         _glideProgress = 0f;
+        _glideTargetRoomId = exit.TargetRoomId;
+        _glideFromAdjIds = new HashSet<string>(_currentRoom.Exits.Select(e => e.TargetRoomId), StringComparer.OrdinalIgnoreCase);
+        _glideToAdjIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var destRoom = _currentSnapshot?.VisibleRooms.FirstOrDefault(r => r.RoomId.Equals(exit.TargetRoomId, StringComparison.OrdinalIgnoreCase));
+        if (destRoom is not null)
+        {
+            foreach (var ex in destRoom.Exits) _glideToAdjIds.Add(ex.TargetRoomId);
+        }
+
         _pendingSnapshotAfterGlide = null;
         _moveInFlight = true;
 
@@ -369,29 +386,13 @@ public partial class DioramaWorldController : Node3D
                      ?? snapshot.VisibleRooms.FirstOrDefault();
         if (center is null) return;
 
-        bool wasDifferentMap = _currentRoom is null || _currentRoom.MapNumber != center.MapNumber;
         _currentSnapshot = snapshot;
         _currentRoom = center;
         _moveInFlight = false;
 
-        // Re-center camera cleanly at (0, EyeHeight, 0) for the new centered sliding window
-        _playerPos = new Vector3(0, EyeHeight, 0);
+        // Re-center hero avatar cleanly at (0, AvatarGroundY, 0) for the new centered diorama window
+        _playerPos = new Vector3(0, AvatarGroundY, 0);
         _glideProgress = 1f;
-
-        // Auto-face a valid horizontal exit when teleporting into a new map or first spawn
-        if (wasDifferentMap)
-        {
-            foreach (var ex in center.Exits)
-            {
-                int di = Array.IndexOf(EightDirs, ex.Direction);
-                if (di >= 0)
-                {
-                    _dirIndex = di;
-                    _currentYawRad = Mathf.DegToRad(EightDirYawsDeg[_dirIndex]);
-                    break;
-                }
-            }
-        }
 
         _renderer.RenderSnapshot(_worldRoot, snapshot, center);
         ApplyBiomeMood(center);
@@ -425,12 +426,7 @@ public partial class DioramaWorldController : Node3D
                 ? new Color(0.55f, 0.86f, 1.0f)
                 : new Color(0.94f, 0.8f, 0.46f));
             string d = ex.Direction;
-            btn.Pressed += () =>
-            {
-                int di = Array.IndexOf(EightDirs, d);
-                if (di >= 0) _dirIndex = di;
-                TryStep(d);
-            };
+            btn.Pressed += () => TryStep(d);
             _exitsBar.AddChild(btn);
         }
 
@@ -457,22 +453,17 @@ public partial class DioramaWorldController : Node3D
     {
         var profile = BiomeVisualProfile.ForBiome(room.Biome);
         var env = _worldEnv.Environment;
-        var sky = env.Sky?.SkyMaterial as ProceduralSkyMaterial;
-        float darkFactor = room.Light < -100 ? 0.65f : room.Light < 0 ? 0.82f : 1.0f;
+        float darkFactor = room.Light < -100 ? 0.68f : room.Light < 0 ? 0.85f : 1.0f;
 
-        if (sky is not null)
-        {
-            sky.SkyTopColor = profile.SkyTop * darkFactor;
-            sky.SkyHorizonColor = profile.SkyHorizon * darkFactor;
-        }
-        env.FogLightColor = profile.FogColor * darkFactor;
-        env.FogDensity = profile.FogDensity;
-        env.VolumetricFogDensity = profile.VolumetricFogDensity;
+        // Keep dark atmospheric diorama backdrop tinted subtly by the current biome
+        env.BackgroundColor = profile.SkyTop * 0.85f * darkFactor;
+        env.FogLightColor = profile.FogColor * 0.75f * darkFactor;
+        env.FogDensity = MathF.Min(0.011f, profile.FogDensity * 0.45f);
         env.AmbientLightEnergy = profile.AmbientEnergy * darkFactor;
 
         _sunLight.LightColor = profile.SunColor;
         _sunLight.LightEnergy = profile.SunEnergy * darkFactor;
-        _playerLantern.LightEnergy = room.Light < 0 ? 2.8f : 1.6f;
+        _playerLantern.LightEnergy = room.Light < 0 ? 3.2f : 2.3f;
     }
 
     private void RenderSearchResults(SearchRoomsResponse response)
@@ -524,38 +515,42 @@ public partial class DioramaWorldController : Node3D
         {
             switch (key.Keycode)
             {
-                case Key.Q: _dirIndex = (_dirIndex + 7) % 8; break;
-                case Key.E: _dirIndex = (_dirIndex + 1) % 8; break;
+                // Q/E: Rotate 3/4 diorama camera 90° around the current room
+                case Key.Q: _orbitIndex = (_orbitIndex + 3) % 4; break;
+                case Key.E: _orbitIndex = (_orbitIndex + 1) % 4; break;
 
-                case Key.R: case Key.Pageup:   _pitchLevel = Math.Min(2, _pitchLevel + 1); break;
-                case Key.F: case Key.Pagedown: _pitchLevel = Math.Max(0, _pitchLevel - 1); break;
+                // WASD / Arrows: Cardinal movement aligned with current 3/4 diorama orientation
+                case Key.W: case Key.Up:    TryStep(CardinalDirs[_orbitIndex], silentIfNoExit: true); break;
+                case Key.D: case Key.Right: TryStep(CardinalDirs[(_orbitIndex + 1) % 4], silentIfNoExit: true); break;
+                case Key.S: case Key.Down:  TryStep(CardinalDirs[(_orbitIndex + 2) % 4], silentIfNoExit: true); break;
+                case Key.A: case Key.Left:  TryStep(CardinalDirs[(_orbitIndex + 3) % 4], silentIfNoExit: true); break;
 
-                case Key.W: case Key.Up:    TryStep(EightDirs[_dirIndex], silentIfNoExit: true); break;
-                case Key.S: case Key.Down:  TryStep(EightDirs[(_dirIndex + 4) % 8], silentIfNoExit: true); break;
-                case Key.A: case Key.Left:  TryStep(EightDirs[(_dirIndex + 6) % 8], silentIfNoExit: true); break;
-                case Key.D: case Key.Right: TryStep(EightDirs[(_dirIndex + 2) % 8], silentIfNoExit: true); break;
-
+                // Numpad / Diagonal shortcuts (or click exit buttons)
                 case Key.Space:  TryStep("U", silentIfNoExit: false); break;
                 case Key.Shift:  TryStep("D", silentIfNoExit: false); break;
             }
         }
         else if (@event is InputEventMouseButton mb)
         {
-            if (mb.ButtonIndex == MouseButton.Left || mb.ButtonIndex == MouseButton.Right)
+            if (mb.ButtonIndex == MouseButton.Right || mb.ButtonIndex == MouseButton.Middle)
             {
                 _isDragging = mb.Pressed;
                 _dragAccum = Vector2.Zero;
             }
-            else if (mb.Pressed && mb.ButtonIndex == MouseButton.WheelUp) _pitchLevel = Math.Min(2, _pitchLevel + 1);
-            else if (mb.Pressed && mb.ButtonIndex == MouseButton.WheelDown) _pitchLevel = Math.Max(0, _pitchLevel - 1);
+            else if (mb.Pressed && mb.ButtonIndex == MouseButton.WheelUp)
+            {
+                _targetZoomDist = Mathf.Clamp(_targetZoomDist - 2.6f, 17f, 46f);
+            }
+            else if (mb.Pressed && mb.ButtonIndex == MouseButton.WheelDown)
+            {
+                _targetZoomDist = Mathf.Clamp(_targetZoomDist + 2.6f, 17f, 46f);
+            }
         }
         else if (@event is InputEventMouseMotion mm && _isDragging)
         {
             _dragAccum += mm.Relative;
-            if (_dragAccum.X > 55f) { _dirIndex = (_dirIndex + 1) % 8; _dragAccum.X = 0; }
-            else if (_dragAccum.X < -55f) { _dirIndex = (_dirIndex + 7) % 8; _dragAccum.X = 0; }
-            if (_dragAccum.Y < -50f) { _pitchLevel = Math.Min(2, _pitchLevel + 1); _dragAccum.Y = 0; }
-            else if (_dragAccum.Y > 50f) { _pitchLevel = Math.Max(0, _pitchLevel - 1); _dragAccum.Y = 0; }
+            if (_dragAccum.X > 65f) { _orbitIndex = (_orbitIndex + 1) % 4; _dragAccum.X = 0; }
+            else if (_dragAccum.X < -65f) { _orbitIndex = (_orbitIndex + 3) % 4; _dragAccum.X = 0; }
         }
     }
 
@@ -574,7 +569,7 @@ public partial class DioramaWorldController : Node3D
         {
             _moveInFlight = false;
             _glideProgress = 1f;
-            _playerPos = new Vector3(0, EyeHeight, 0);
+            _playerPos = new Vector3(0, AvatarGroundY, 0);
             _mudLog.AppendText($"[color=#f87171]{denied.Reason}[/color]\n");
         }
 
@@ -596,33 +591,47 @@ public partial class DioramaWorldController : Node3D
             }
         }
 
-        // Smooth snapped 8-way yaw & 3-level pitch
-        float targetYaw = Mathf.DegToRad(EightDirYawsDeg[_dirIndex]);
-        float targetPitch = Mathf.DegToRad(ThreePitchDeg[_pitchLevel]);
-        _currentYawRad = Mathf.LerpAngle(_currentYawRad, targetYaw, Mathf.Min(1f, dt * 14f));
-        _currentPitchRad = Mathf.Lerp(_currentPitchRad, targetPitch, Mathf.Min(1f, dt * 14f));
+        // Smooth 3/4 isometric diorama orbit & zoom
+        float targetOrbit = Mathf.DegToRad(OrbitYawsDeg[_orbitIndex]);
+        _currentOrbitRad = Mathf.LerpAngle(_currentOrbitRad, targetOrbit, Mathf.Min(1f, dt * 8.5f));
+        _cameraZoomDist = Mathf.Lerp(_cameraZoomDist, _targetZoomDist, Mathf.Min(1f, dt * 9f));
 
-        // Smooth Underkeep step glide with subtle footstep head-bob
-        float bobY = 0f;
+        // Smooth hero walk glide across the connecting diorama bridge + live paint-in of incoming rooms!
+        float stepHopY = 0f;
         if (_glideProgress < 1f)
         {
             _glideProgress = Mathf.Min(1f, _glideProgress + dt / 0.46f);
             float t = _glideProgress;
             float eased = t < 0.5f ? 4f * t * t * t : 1f - MathF.Pow(-2f * t + 2f, 3f) / 2f;
             _playerPos = _glideFrom.Lerp(_glideTo, eased);
-            bobY = MathF.Sin(t * MathF.PI * 2f) * 0.09f;
+            stepHopY = MathF.Abs(MathF.Sin(t * MathF.PI * 2f)) * 0.22f;
+
+            if (_currentRoom is not null && _glideTargetRoomId is not null)
+            {
+                _renderer.AnimateRoomTransitions(_currentRoom.RoomId, _glideTargetRoomId, eased, _glideFromAdjIds, _glideToAdjIds);
+            }
 
             if (_glideProgress >= 1f && _pendingSnapshotAfterGlide is not null)
             {
                 var nextSnap = _pendingSnapshotAfterGlide;
                 _pendingSnapshotAfterGlide = null;
+                _glideTargetRoomId = null;
                 ApplySnapshot(nextSnap);
             }
         }
 
-        _camera.Position = _playerPos + new Vector3(0, bobY, 0);
-        _camera.Rotation = new Vector3(_currentPitchRad, _currentYawRad, 0);
-        _playerLantern.Position = _camera.Position + new Vector3(0, 0.25f, 0);
+        // Update visible Player Hero Avatar & warm lantern
+        _playerAvatar.Position = _playerPos + new Vector3(0, stepHopY, 0);
+        _playerAvatar.UpdatePresenceAndAnimation(inRoom: true, isAdjacent: false, time: _time, dt: dt);
+        _playerLantern.Position = _playerAvatar.Position + new Vector3(0.4f, 2.2f, 0.4f);
+
+        // Position elevated 3/4 isometric diorama camera looking down at the hero & room slab!
+        float elevRad = Mathf.DegToRad(DioramaElevationDeg);
+        float horizDist = MathF.Cos(elevRad) * _cameraZoomDist;
+        float vertHeight = MathF.Sin(elevRad) * _cameraZoomDist;
+        var camOffset = new Vector3(MathF.Sin(_currentOrbitRad) * horizDist, vertHeight, MathF.Cos(_currentOrbitRad) * horizDist);
+        var lookTarget = _playerPos + new Vector3(0, 1.35f, 0);
+        _camera.LookAtFromPosition(lookTarget + camOffset, lookTarget, Vector3.Up);
 
         // Animate drifting ground mist
         foreach (var (sprite, baseX, phase) in _renderer.MistPuffs)
@@ -649,8 +658,8 @@ public partial class DioramaWorldController : Node3D
             }
         }
 
-        _compass.SetHeading(_currentYawRad, EightDirs[_dirIndex]);
-        _pitchBadge.Text = $"Facing {EightDirs[_dirIndex]} • {PitchLabels[_pitchLevel]}\nWASD Move • Q/E Turn • R/F Pitch • Space/Shift U/D";
+        _compass.SetHeading(_currentOrbitRad, CardinalDirs[_orbitIndex]);
+        _pitchBadge.Text = $"3/4 Diorama View ({CardinalDirs[_orbitIndex]}-Up)\nWASD Move • Q/E Orbit 90° • Scroll Zoom • Click Exits";
     }
 
     public override void _ExitTree()
