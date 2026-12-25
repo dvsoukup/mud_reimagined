@@ -1,49 +1,52 @@
 ---
 name: start
 description: >-
-  Restart (or start) the MUD: Reimagined Kotlin server and launch the standalone Windows client
-  executable (Client/builds/windows/MudReimagined.exe). Use when the user asks to start or restart
-  the game, server, and client, or invokes /start.
+  Restart (or start) the MUD: Reimagined Kotlin server, build the C# client DLL, and launch the
+  Godot 4.3 client directly against Client/ for fast development iteration. Use when the user asks
+  to start or restart the game, server, and client, or invokes /start.
 ---
 
-# Start MUD: Reimagined (Server + Client .exe)
+# Start MUD: Reimagined (Server + Godot Dev Client)
 
-Cleanly stop any already-running server or client instances for this workspace, start the Kotlin Ktor server, and launch the standalone Windows `.exe` client.
+Cleanly stop any already-running server or client instances for this workspace, build the C# client assembly (`MudReimagined.dll`), start the Kotlin Ktor server, and launch Godot 4.3 directly against `Client/`.
 
 ## Steps
 
 1. **Stop Any Already-Running Instances**
    - Call `manage_task` with `Action: "list"` and kill any existing server or client background tasks from the current conversation.
-   - Terminate any running `MudReimagined` client process and any external process still listening on server port `8080` (run with `BypassSandbox: true`):
+   - Terminate any running Godot game client or `MudReimagined` process and any external process still listening on server port `8080` (run with `BypassSandbox: true`):
      ```powershell
-     Stop-Process -Name "MudReimagined" -Force -ErrorAction SilentlyContinue
+     Get-Process -Name "Godot_v4.3-stable_mono_win64*", "MudReimagined" -ErrorAction SilentlyContinue |
+       Stop-Process -Force -ErrorAction SilentlyContinue
      Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue |
        Select-Object -ExpandProperty OwningProcess -Unique |
        ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
      ```
 
-2. **Start the Kotlin Server**
+2. **Build the C# Client Assembly (`MudReimagined.dll`)**
+   - Run `dotnet build Client/MudReimagined.csproj` (with `BypassSandbox: true` if needed for NuGet/SDK cache access) so Protobuf C# codegen and `MudReimagined.dll` are up to date before launching Godot.
+   - If the build fails, stop and report the compiler errors without launching Godot.
+
+3. **Start the Kotlin Server**
    - Start the Ktor server as a background daemon with `IsDaemon: true`, `BypassSandbox: true`, and `WaitMsBeforeAsync: 10000`:
      ```powershell
      .\Server\gradlew.bat -p Server run
      ```
-   - Verify the server is listening on port `8080` (check daemon status output for `Responding at` or confirm `http://127.0.0.1:8080/health` responds).
+   - Verify the server is listening on port `8080` (confirm `http://127.0.0.1:8080/health` returns `200 OK`).
 
-3. **Launch the Client `.exe`**
-   - Target executable: `Client\builds\windows\MudReimagined.exe`.
-   - If `Client\builds\windows\MudReimagined.exe` does not exist yet (or if the user asked to rebuild first), export it first with Godot 4.3 headless:
+4. **Launch Godot 4.3 Directly on `Client/`**
+   - Locate `Godot_v4.3-stable_mono_win64.exe` (prefer `Get-Command godot`, falling back to `$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine.Mono*`) and launch it visibly on the desktop with `BypassSandbox: true`:
      ```powershell
-     New-Item -ItemType Directory -Path "Client\builds\windows" -Force | Out-Null
-     $godotExe = Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine.Mono*" -Filter "*console.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
-     & $godotExe --headless --path Client --export-release "Windows Desktop" "builds/windows/MudReimagined.exe"
-     ```
-   - Launch the `.exe` visibly on the desktop with `BypassSandbox: true`:
-     ```powershell
-     Start-Process -FilePath (Resolve-Path "Client\builds\windows\MudReimagined.exe") -WorkingDirectory (Resolve-Path "Client\builds\windows")
+     $godotExe = Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine.Mono*" -Filter "Godot_v4.3-stable_mono_win64.exe" -Recurse -ErrorAction SilentlyContinue |
+       Select-Object -First 1 -ExpandProperty FullName
+     if (-not $godotExe) {
+       $godotExe = (Get-Command godot -ErrorAction Stop).Source
+     }
+     Start-Process -FilePath $godotExe -ArgumentList "--path", (Resolve-Path "Client")
      ```
 
-4. **Report Status**
+5. **Report Status**
    - Confirm:
      - **Server:** running at `http://127.0.0.1:8080` (WebSocket `ws://localhost:8080/ws`, health `http://127.0.0.1:8080/health`)
-     - **Client:** launched `Client/builds/windows/MudReimagined.exe`
-   - Note briefly if any previous server/client processes were restarted or if the `.exe` was re-exported.
+     - **Client:** built `MudReimagined.dll` and launched Godot 4.3 directly on `Client/`
+   - Note briefly if any previous server/client processes were restarted.
