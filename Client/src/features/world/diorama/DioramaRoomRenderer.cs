@@ -1698,12 +1698,6 @@ public sealed class DioramaRoomRenderer
     {
         Entities.RemoveAll(e => !GodotObject.IsInstanceValid(e) || e.IsDeadRemoved);
 
-        if (!string.IsNullOrEmpty(actor.InstanceId) &&
-            Entities.Any(e => !e.IsDying && e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase)))
-        {
-            return null;
-        }
-
         int existingInRoom = Entities.Count(e => !e.IsDying && e.RoomId.Equals(currentRoom.RoomId, StringComparison.OrdinalIgnoreCase));
         int slotIndex = existingInRoom;
         float spreadRad = Mathf.DegToRad(Mathf.Min(110f, 36f * Math.Max(1, slotIndex)));
@@ -1711,7 +1705,34 @@ public sealed class DioramaRoomRenderer
         float radius = 3.1f + (slotIndex % 2) * 0.85f;
 
         var center = RelativePos(currentRoom);
-        var pos = center + new Vector3(MathF.Cos(angle) * radius, 0.04f, MathF.Sin(angle) * radius);
+        var targetPos = center + new Vector3(MathF.Cos(angle) * radius, 0.04f, MathF.Sin(angle) * radius);
+
+        // If this actor is already rendered in an adjacent room (shadow cutout), smoothly walk it into the current room!
+        if (!string.IsNullOrEmpty(actor.InstanceId))
+        {
+            var existing = Entities.FirstOrDefault(e =>
+                !e.IsDying && e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                bool alreadyInCurrentRoom = existing.RoomId.Equals(currentRoom.RoomId, StringComparison.OrdinalIgnoreCase);
+                existing.RoomId = currentRoom.RoomId;
+                if (actor.MaxHp > 0)
+                {
+                    existing.SetHealth(actor.CurrentHp, actor.MaxHp, animateTrail: false);
+                }
+                if (!alreadyInCurrentRoom)
+                {
+                    // Start walk-in from its adjacent-room threshold position so the player visibly sees it enter
+                    var fromDir = existing.Position - center;
+                    fromDir.Y = 0f;
+                    var startPos = fromDir.Length() > 6.8f
+                        ? center + fromDir.Normalized() * 6.8f + new Vector3(0f, 0.04f, 0f)
+                        : existing.Position;
+                    existing.StartWalkIn(startPos, targetPos, durationSec: 0.58f);
+                }
+                return existing;
+            }
+        }
 
         bool isPlayer = actor.ActorType.Equals("player", StringComparison.OrdinalIgnoreCase);
         Texture2D tex;
@@ -1727,6 +1748,10 @@ public sealed class DioramaRoomRenderer
             height = actor.ArtKey == "orc_rogue" ? 2.55f : 2.25f;
         }
 
+        // Start slightly outside the room edge along the slot's radial direction and walk smoothly into place
+        var radialDir = new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle)).Normalized();
+        var entryPos = center + radialDir * 6.2f + new Vector3(0f, 0.04f, 0f);
+
         var cutout = new AnimatedEntityCutout
         {
             RoomId = currentRoom.RoomId,
@@ -1737,12 +1762,13 @@ public sealed class DioramaRoomRenderer
             Alignment = actor.Alignment,
             Level = actor.Level > 0 ? actor.Level : 1,
             MobType = isPlayer ? "humanoid" : (string.IsNullOrEmpty(actor.MobType) ? "humanoid" : actor.MobType),
-            Position = pos,
+            Position = entryPos,
         };
         int maxHp = actor.MaxHp > 0 ? actor.MaxHp : 25;
         int curHp = actor.MaxHp > 0 ? actor.CurrentHp : maxHp;
         cutout.Setup(tex, height, flipH: slotIndex % 2 == 1, seed: StableHash(actor.InstanceId + actor.Name), currentHp: curHp, maxHp: maxHp);
         worldRoot.AddChild(cutout);
+        cutout.StartWalkIn(entryPos, targetPos, durationSec: 0.55f);
         Entities.Add(cutout);
         return cutout;
     }

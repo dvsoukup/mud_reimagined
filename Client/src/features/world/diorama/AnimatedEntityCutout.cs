@@ -12,7 +12,7 @@ namespace MudReimagined.Features.World.Diorama;
 /// </summary>
 public partial class AnimatedEntityCutout : Node3D
 {
-    public string RoomId { get; init; } = "";
+    public string RoomId { get; set; } = "";
     public string InstanceId { get; init; } = "";
     public string EntityName { get; set; } = "";
     public bool Hostile { get; init; } = true;
@@ -69,6 +69,14 @@ public partial class AnimatedEntityCutout : Node3D
     private float _deathTimer;
     private const float DeathDelayDuration = 0.28f;
     private const float DeathDuration = 0.55f;
+
+    // Smooth walk-in transition when an actor enters the current room
+    private bool _isWalkingIn;
+    private Vector3 _walkFrom;
+    private Vector3 _walkTo;
+    private float _walkElapsed;
+    private float _walkDuration = 0.55f;
+    private const float WalkHopHeightMeters = 0.18f;
 
     public void Setup(Texture2D texture, float heightMeters, bool flipH, int seed, int currentHp = 100, int maxHp = 100)
     {
@@ -293,14 +301,46 @@ public partial class AnimatedEntityCutout : Node3D
     {
         if (IsDying || IsDeadRemoved) return;
         IsDying = true;
+        _isWalkingIn = false;
         SetTargeted(false);
         _deathDelayTimer = DeathDelayDuration;
         _deathTimer = DeathDuration;
     }
 
+    /// <summary>
+    /// Smoothly walks this actor cutout from <paramref name="fromPos"/> (e.g. an adjacent room or room edge)
+    /// into <paramref name="toPos"/> with a subtle step bounce.
+    /// </summary>
+    public void StartWalkIn(Vector3 fromPos, Vector3 toPos, float durationSec = 0.55f)
+    {
+        if (IsDying || IsDeadRemoved) return;
+        _walkFrom = fromPos;
+        _walkTo = toPos;
+        _walkDuration = MathF.Max(0.12f, durationSec);
+        _walkElapsed = 0f;
+        _isWalkingIn = true;
+        Position = fromPos;
+        Visible = true;
+    }
+
     public void UpdatePresenceAndAnimation(bool inRoom, bool isAdjacent, float time, float dt)
     {
         if (IsDeadRemoved) return;
+
+        // Smooth walk-in glide + subtle step hop when entering the room
+        if (_isWalkingIn && !IsDying)
+        {
+            _walkElapsed += dt;
+            float t = Math.Clamp(_walkElapsed / _walkDuration, 0f, 1f);
+            float eased = 1f - MathF.Pow(1f - t, 3f);
+            float hopY = MathF.Abs(MathF.Sin(t * MathF.PI * 2f)) * WalkHopHeightMeters * (1f - t * 0.25f);
+            Position = _walkFrom.Lerp(_walkTo, eased) + new Vector3(0f, hopY, 0f);
+            if (t >= 1f)
+            {
+                _isWalkingIn = false;
+                Position = _walkTo;
+            }
+        }
 
         // Always update the animated damage trail / inverse green heal preview even during brief death delay
         if (_hpBarAnimator.Tick(dt))
