@@ -189,10 +189,17 @@ public partial class DioramaWorldController : Node3D
 
     private static void ApplyWindowIcon()
     {
+        if (OS.GetName().Equals("Windows", StringComparison.OrdinalIgnoreCase))
+        {
+            DisplayServer.SetNativeIcon("res://assets/icon.ico");
+            return;
+        }
+
         var tex = ResourceLoader.Load<Texture2D>("res://assets/icon.png");
         var img = tex?.GetImage();
         if (img is not null && !img.IsEmpty())
         {
+            img.Resize(128, 128, Image.Interpolation.Lanczos);
             DisplayServer.SetIcon(img);
         }
     }
