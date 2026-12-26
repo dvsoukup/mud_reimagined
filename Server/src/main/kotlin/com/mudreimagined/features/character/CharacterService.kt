@@ -1,5 +1,6 @@
 package com.mudreimagined.features.character
 
+import com.mudreimagined.features.authentication.ProfanityFilter
 import com.mudreimagined.features.items.ItemCatalogRepository
 import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.items.WearSlot
@@ -20,7 +21,17 @@ interface CharacterService {
     fun findByName(name: String): PlayerCharacter?
     fun allCharacters(): List<PlayerCharacter>
     fun charactersInRoom(roomId: String): List<PlayerCharacter>
-    fun createOrReroll(sessionId: String, name: String, raceId: Int, classId: Int, lawful: Boolean): PlayerCharacter
+    fun createOrReroll(
+        sessionId: String,
+        name: String,
+        raceId: Int,
+        classId: Int,
+        lawful: Boolean,
+        customStats: PrimaryStats? = null,
+        appearance: CharacterAppearance = CharacterAppearance(),
+        accountId: Int? = null,
+    ): PlayerCharacter
+    fun validateStatAllocation(race: RaceDefinition, stats: PrimaryStats): Result<Int>
     fun equipItem(player: PlayerCharacter, query: String): Result<ItemInstance>
     fun unequipItem(player: PlayerCharacter, query: String): Result<ItemInstance>
     fun useItem(player: PlayerCharacter, query: String): Result<String>
@@ -35,6 +46,8 @@ class DefaultCharacterService(
     private val itemCatalog: ItemCatalogRepository,
     private val spellCatalog: SpellCatalogRepository,
     private val messageBus: MessageBus,
+    private val profanityFilter: ProfanityFilter? = null,
+    private val playerRepository: PlayerRepository? = null,
 ) : CharacterService {
 
     private val sessions = ConcurrentHashMap<String, PlayerCharacter>()
@@ -63,19 +76,143 @@ class DefaultCharacterService(
     override fun charactersInRoom(roomId: String): List<PlayerCharacter> =
         sessions.values.filter { it.roomId == roomId }
 
+    /**
+     * Validates that [stats] stay within [race] min/max bounds and spend no more than [race.baseCp].
+     *
+     * @param race Playable race definition providing min/max stat bounds and creation CP pool.
+     * @param stats Candidate stat allocation chosen by the player.
+     * @return [Result.success] with remaining unspent CP, or [Result.failure] with an explanation.
+     */
+    override fun validateStatAllocation(race: RaceDefinition, stats: PrimaryStats): Result<Int> {
+        val checks = listOf(
+            Triple("Strength", stats.strength, race.minStats.strength..race.maxStats.strength),
+            Triple("Intellect", stats.intellect, race.minStats.intellect..race.maxStats.intellect),
+            Triple("Willpower", stats.willpower, race.minStats.willpower..race.maxStats.willpower),
+            Triple("Agility", stats.agility, race.minStats.agility..race.maxStats.agility),
+            Triple("Health", stats.health, race.minStats.health..race.maxStats.health),
+            Triple("Charm", stats.charm, race.minStats.charm..race.maxStats.charm),
+        )
+        for ((statName, value, range) in checks) {
+            if (value !in range) {
+                return Result.failure(
+                    IllegalArgumentException(
+                        "$statName ($value) must be between ${range.first} and ${range.last} for ${race.name}.",
+                    ),
+                )
+            }
+        }
+        val spentCp = (stats.strength - race.minStats.strength) +
+            (stats.intellect - race.minStats.intellect) +
+            (stats.willpower - race.minStats.willpower) +
+            (stats.agility - race.minStats.agility) +
+            (stats.health - race.minStats.health) +
+            (stats.charm - race.minStats.charm)
+        if (spentCp > race.baseCp) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Allocated $spentCp stat points exceeds ${race.name} creation pool of ${race.baseCp} CP.",
+                ),
+            )
+        }
+        return Result.success(race.baseCp - spentCp)
+    }
+
+    /**
+     * Creates a new character (spawning at Newhaven Town Square `1/1382`) or rerolls an existing session's character,
+     * applying profanity filtering, optional custom stat validation, appearance customization, starter gear,
+     * and optional database persistence when [accountId] is provided.
+     */
     override fun createOrReroll(
         sessionId: String,
         name: String,
         raceId: Int,
         classId: Int,
         lawful: Boolean,
+        customStats: PrimaryStats?,
+        appearance: CharacterAppearance,
+        accountId: Int?,
     ): PlayerCharacter {
-        val prevRoom = sessions[sessionId]?.roomId ?: "1/1382"
-        val cleanName = name.trim().takeIf { it.isNotEmpty() } ?: "Adventurer"
-        val created = buildCharacter(sessionId, cleanName, raceId, classId, lawful)
+        val prevRoom = sessions[sessionId]?.roomId ?: SPAWN_ROOM_ID
+        val cleanName = name.trim().takeIf { it.isNotEmpty() } ?: DEFAULT_CHARACTER_NAME
+        profanityFilter?.validateName(cleanName, CHARACTER_NAME_LABEL)?.getOrThrow()
+
+        val created = buildCharacter(
+            sessionId = sessionId,
+            name = cleanName,
+            raceId = raceId,
+            classId = classId,
+            lawful = lawful,
+            customStats = customStats,
+            appearance = appearance,
+            accountId = accountId,
+        )
         created.roomId = prevRoom
+
+        if (accountId != null && playerRepository != null) {
+            persistNewCharacter(created, accountId)
+        }
+
         sessions[sessionId] = created
         return created
+    }
+
+    /**
+     * Attempts to persist a newly created character via [PlayerRepository], gracefully falling back
+     * to in-memory play if the database is unavailable.
+     */
+    private fun persistNewCharacter(player: PlayerCharacter, accountId: Int) {
+        val repo = playerRepository ?: return
+        val nameParts = player.name.trim().split(Regex("\\s+"), limit = 2)
+        val firstName = nameParts.first()
+        val lastName = if (nameParts.size > 1) nameParts[1] else ""
+        val (mapId, roomNum) = parseRoomId(player.roomId)
+
+        val persisted = PersistedPlayer(
+            id = 0,
+            accountId = accountId,
+            firstName = firstName,
+            lastName = lastName,
+            raceId = player.race.id,
+            classId = player.charClass.id,
+            level = player.level,
+            experience = player.experience,
+            currentHp = player.currentHp,
+            hpRollSum = player.maxHp,
+            currentMana = player.currentMana,
+            maxMana = player.maxMana,
+            mapId = mapId,
+            roomId = roomNum,
+            lives = player.lives,
+            characterPoints = player.characterPoints,
+            alignment = player.evilPoints.toFloat(),
+            minEvilPoints = if (player.isLawful) LAWFUL_EVIL_POINTS else 0,
+            minutesInGame = 0,
+            kills = player.kills,
+            pvpDeaths = 0,
+            pvpScore = 0,
+            rerolled = false,
+            fromReroll = false,
+            sysPowers = false,
+            stats = player.baseStats.toStatsMap(),
+            characteristics = player.appearance.toCharacteristicsMap(),
+            settings = emptyMap(),
+            knownSpellIds = player.knownSpellIds.toSet(),
+            grantedAbilities = emptyList(),
+            currencies = mapOf(COPPER_CURRENCY_KEY to player.totalCopper),
+            ignoredPlayerIds = emptySet(),
+        )
+
+        runCatching { repo.createPlayer(persisted) }
+            .getOrNull()
+            ?.getOrNull()
+            ?.let { saved -> player.persistedPlayerId = saved.id }
+    }
+
+    private fun parseRoomId(roomId: String): Pair<Int, Int> {
+        val parts = roomId.split('/')
+        val mapId = parts.getOrNull(0)?.toIntOrNull() ?: SPAWN_MAP_ID
+        val roomNum = parts.getOrNull(1)?.toIntOrNull() ?: SPAWN_ROOM_NUMBER
+        return mapId to roomNum
     }
 
     private fun buildCharacter(
@@ -84,14 +221,22 @@ class DefaultCharacterService(
         raceId: Int,
         classId: Int,
         lawful: Boolean,
+        customStats: PrimaryStats? = null,
+        appearance: CharacterAppearance = CharacterAppearance(),
+        accountId: Int? = null,
     ): PlayerCharacter {
-        val race = catalog.getRace(raceId) ?: catalog.getRace(1)!!
-        val charClass = catalog.getClass(classId) ?: catalog.getClass(6)!!
+        val race = catalog.getRace(raceId) ?: catalog.getRace(DEFAULT_RACE_ID)!!
+        val charClass = catalog.getClass(classId) ?: catalog.getClass(DEFAULT_CLASS_ID)!!
 
-        // Distribute race base CP nicely toward class-friendly stats
-        val base = allocateStarterStats(race, charClass)
+        val (base, remainingCp) = if (customStats != null) {
+            val unspent = validateStatAllocation(race, customStats).getOrThrow()
+            customStats to unspent
+        } else {
+            allocateStarterStats(race, charClass) to 0
+        }
+
         val startHp = CharacterFormulas.calculateStartingHp(base.health, race, charClass)
-        val startMana = CharacterFormulas.calculateMaxMana(1, charClass)
+        val startMana = CharacterFormulas.calculateMaxMana(STARTING_LEVEL, charClass)
 
         val player = PlayerCharacter(
             sessionId = sessionId,
@@ -99,19 +244,21 @@ class DefaultCharacterService(
             race = race,
             charClass = charClass,
             baseStats = base,
-            level = 1,
+            level = STARTING_LEVEL,
             experience = 0L,
-            lives = 9,
-            characterPoints = 0,
+            lives = STARTING_LIVES,
+            characterPoints = remainingCp,
             currentHp = startHp,
             maxHp = startHp,
             currentMana = startMana,
             maxMana = startMana,
-            evilPoints = if (lawful) -51 else 0,
+            evilPoints = if (lawful) LAWFUL_EVIL_POINTS else 0,
             isLawful = lawful,
-            totalCopper = 150L,
-            roomId = "1/1382",
-            deathRoomId = "1/1382",
+            totalCopper = STARTING_COPPER,
+            roomId = SPAWN_ROOM_ID,
+            deathRoomId = SPAWN_ROOM_ID,
+            appearance = appearance,
+            accountId = accountId,
         )
 
         // Grant starter gear and auto-equip wearable pieces
@@ -493,5 +640,20 @@ class DefaultCharacterService(
                 scope = "session:${player.sessionId}"
             },
         )
+    }
+
+    companion object {
+        const val SPAWN_ROOM_ID = "1/1382"
+        const val SPAWN_MAP_ID = 1
+        const val SPAWN_ROOM_NUMBER = 1382
+        private const val DEFAULT_CHARACTER_NAME = "Adventurer"
+        private const val CHARACTER_NAME_LABEL = "Character name"
+        private const val DEFAULT_RACE_ID = 1
+        private const val DEFAULT_CLASS_ID = 6
+        private const val STARTING_LEVEL = 1
+        private const val STARTING_LIVES = 9
+        private const val STARTING_COPPER = 150L
+        private const val LAWFUL_EVIL_POINTS = -51
+        private const val COPPER_CURRENCY_KEY = "copper"
     }
 }

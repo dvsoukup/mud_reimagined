@@ -1,7 +1,10 @@
 package com.mudreimagined.features.database
 
+import com.mudreimagined.features.authentication.ConfigurableProfanityFilter
 import com.mudreimagined.features.authentication.DefaultAccountService
+import com.mudreimagined.features.authentication.Pbkdf2PasswordHasher
 import com.mudreimagined.features.authentication.PostgresAccountRepository
+import com.mudreimagined.features.authentication.Rfc6238TotpAuthenticator
 import com.mudreimagined.features.character.PersistedPlayer
 import com.mudreimagined.features.character.PostgresPlayerRepository
 import com.mudreimagined.features.messages.MessageFormatter
@@ -45,7 +48,12 @@ class RealmAndSchemaIntegrationTest {
             messageCatalog = PostgresMessageCatalogRepository(dataSourceProvider)
             realmRepo = PostgresRealmRepository(dataSourceProvider)
             realmService = DefaultRealmService(realmRepo, messageCatalog)
-            accountService = DefaultAccountService(PostgresAccountRepository(dataSourceProvider))
+            accountService = DefaultAccountService(
+                accountRepository = PostgresAccountRepository(dataSourceProvider),
+                passwordHasher = Pbkdf2PasswordHasher(),
+                totpAuthenticator = Rfc6238TotpAuthenticator(),
+                profanityFilter = ConfigurableProfanityFilter(),
+            )
             playerRepo = PostgresPlayerRepository(dataSourceProvider)
         }
     }
@@ -104,7 +112,7 @@ class RealmAndSchemaIntegrationTest {
         assumeTrue(dbAvailable, "PostgreSQL not available")
 
         val suffix = UUID.randomUUID().toString().take(8)
-        val account = accountService.registerAccount("f036-$suffix@example.com", "hash").getOrThrow()
+        val account = accountService.registerAccount("f036-$suffix@example.com", "RealmTestPass1!").getOrThrow()
         var createdItemStateId: Int? = null
         var deletedItemStateId: Int? = null
 

@@ -1,7 +1,10 @@
 package com.mudreimagined.features.database
 
+import com.mudreimagined.features.authentication.ConfigurableProfanityFilter
 import com.mudreimagined.features.authentication.DefaultAccountService
+import com.mudreimagined.features.authentication.Pbkdf2PasswordHasher
 import com.mudreimagined.features.authentication.PostgresAccountRepository
+import com.mudreimagined.features.authentication.Rfc6238TotpAuthenticator
 import com.mudreimagined.features.character.PersistedPlayer
 import com.mudreimagined.features.character.PlayerSetting
 import com.mudreimagined.features.character.PostgresCharacterCatalogRepository
@@ -39,7 +42,12 @@ class NormalizedDatabaseIntegrationTest {
 
         if (dbAvailable) {
             accountRepo = PostgresAccountRepository(dataSourceProvider)
-            accountService = DefaultAccountService(accountRepo)
+            accountService = DefaultAccountService(
+                accountRepository = accountRepo,
+                passwordHasher = Pbkdf2PasswordHasher(),
+                totpAuthenticator = Rfc6238TotpAuthenticator(),
+                profanityFilter = ConfigurableProfanityFilter(),
+            )
             playerRepo = PostgresPlayerRepository(dataSourceProvider)
             catalogRepo = PostgresCharacterCatalogRepository(dataSourceProvider)
         }
@@ -97,13 +105,13 @@ class NormalizedDatabaseIntegrationTest {
         var accountBId: Int? = null
 
         try {
-            val accountA = accountService.registerAccount(emailA, "hash-a").getOrThrow()
-            val accountB = accountService.registerAccount(emailB, "hash-b").getOrThrow()
+            val accountA = accountService.registerAccount(emailA, "StrongPassA1!").getOrThrow()
+            val accountB = accountService.registerAccount(emailB, "StrongPassB2!").getOrThrow()
             accountAId = accountA.id
             accountBId = accountB.id
 
             // Case-insensitive duplicate email rejected
-            assertTrue(accountService.registerAccount(emailA.uppercase(), "hash-dup").isFailure)
+            assertTrue(accountService.registerAccount(emailA.uppercase(), "StrongPassDup!").isFailure)
 
             // Create 20 characters on accountA
             val createdIds = mutableListOf<Int>()
@@ -128,8 +136,8 @@ class NormalizedDatabaseIntegrationTest {
             val charB = playerRepo.createPlayer(samplePlayer(accountB.id, "OtherHero")).getOrThrow()
 
             // Login accountA on two sessions
-            val session1 = accountService.login(emailA, "127.0.0.1").getOrThrow()
-            val session2 = accountService.login(emailA, "127.0.0.1").getOrThrow()
+            val session1 = accountService.login(emailA, "StrongPassA1!", ipAddress = "127.0.0.1").getOrThrow()
+            val session2 = accountService.login(emailA, "StrongPassA1!", ipAddress = "127.0.0.1").getOrThrow()
 
             // AccountA cannot enter realm with AccountB's character (composite FK rejects it)
             val wrongOwner = accountService.enterRealm(session1.sessionToken, accountA.id, charB.id)

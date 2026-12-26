@@ -2,45 +2,202 @@ package com.mudreimagined.features.authentication
 
 import java.util.UUID
 
+/**
+ * Domain service for account registration, salted password login, TOTP 2FA,
+ * character roster caps (up to 20 per account), and single-character realm entry.
+ */
 interface AccountService {
-    fun registerAccount(email: String, passwordHash: String): Result<Account>
-    fun login(email: String, ipAddress: String? = null): Result<AccountSession>
+    /**
+     * Registers a new account after validating email format, password length,
+     * profanity rules (including the email local-part), and uniqueness.
+     *
+     * @param email User's email address.
+     * @param password Plaintext password to be hashed with a per-user salt.
+     * @param displayName Optional display name; defaults to the email local-part when omitted.
+     * @return [Result.success] with the created [Account], or [Result.failure] on validation error.
+     */
+    fun registerAccount(
+        email: String,
+        password: String,
+        displayName: String? = null,
+    ): Result<Account>
+
+    /**
+     * Authenticates an account with email, password, and optional TOTP 2FA code,
+     * creating a new [AccountSession] on success.
+     *
+     * @param email Account email address.
+     * @param password Plaintext password candidate.
+     * @param totpCode 6-digit TOTP code required when 2FA is enabled on the account.
+     * @param ipAddress Optional client IP address for audit logging.
+     * @return [Result.success] with the newly created [AccountSession], or [Result.failure].
+     */
+    fun login(
+        email: String,
+        password: String,
+        totpCode: String? = null,
+        ipAddress: String? = null,
+    ): Result<AccountSession>
+
+    /**
+     * Initiates TOTP 2FA enrollment for [accountId], storing a pending secret and returning
+     * the Base32 secret plus `otpauth://` provisioning URI.
+     *
+     * @param accountId Account identifier.
+     * @return [Result.success] with [TwoFactorSetup], or [Result.failure] if account not found.
+     */
+    fun enableTwoFactor(accountId: Int): Result<TwoFactorSetup>
+
+    /**
+     * Verifies a 6-digit TOTP [code] against the pending secret and activates 2FA on [accountId].
+     *
+     * @param accountId Account identifier.
+     * @param code 6-digit TOTP verification code from the user's authenticator app.
+     * @return [Result.success] if activated, or [Result.failure] if setup is missing or code invalid.
+     */
+    fun verifyAndActivateTwoFactor(accountId: Int, code: String): Result<Unit>
+
+    /**
+     * Lists all characters belonging to [accountId].
+     */
     fun listCharacters(accountId: Int): List<AccountCharacterSummary>
+
+    /**
+     * Returns `true` if [accountId] has fewer than [MAX_CHARACTERS_PER_ACCOUNT] characters.
+     */
     fun canCreateCharacter(accountId: Int): Boolean
+
+    /**
+     * Binds [sessionToken] to [playerId] so the character enters the live realm,
+     * strictly enforcing at most one active realm character per account.
+     */
     fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession>
+
+    /**
+     * Releases the active realm character bound to [sessionToken] while keeping the session open.
+     */
     fun leaveRealm(sessionToken: String)
+
+    /**
+     * Disconnects [sessionToken] and clears any active realm character binding.
+     */
     fun logout(sessionToken: String)
+
+    /**
+     * Looks up a session by [sessionToken].
+     */
+    fun findSession(sessionToken: String): AccountSession?
 
     companion object {
         const val MAX_CHARACTERS_PER_ACCOUNT = 20
+        const val MIN_PASSWORD_LENGTH = 8
     }
 }
 
+/**
+ * Default implementation of [AccountService] with constructor-injected security and persistence collaborators.
+ */
 class DefaultAccountService(
     private val accountRepository: AccountRepository,
+    private val passwordHasher: PasswordHasher,
+    private val totpAuthenticator: TotpAuthenticator,
+    private val profanityFilter: ProfanityFilter,
 ) : AccountService {
 
-    override fun registerAccount(email: String, passwordHash: String): Result<Account> {
-        val normalized = email.trim().lowercase()
-        if (normalized.isEmpty() || !normalized.contains('@')) {
+    override fun registerAccount(
+        email: String,
+        password: String,
+        displayName: String?,
+    ): Result<Account> {
+        val normalizedEmail = email.trim().lowercase()
+        if (!EMAIL_REGEX.matches(normalizedEmail)) {
             return Result.failure(IllegalArgumentException("A valid email address is required."))
         }
-        if (accountRepository.findByEmail(normalized) != null) {
-            return Result.failure(IllegalStateException("An account with email '$normalized' already exists."))
+        if (password.length < AccountService.MIN_PASSWORD_LENGTH) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Password must be at least ${AccountService.MIN_PASSWORD_LENGTH} characters long.",
+                ),
+            )
         }
-        return Result.success(accountRepository.createAccount(normalized, passwordHash))
+
+        // Reject offensive email local-parts even when no separate display name is provided.
+        val emailCheck = profanityFilter.validateEmailLocalPart(normalizedEmail)
+        if (emailCheck.isFailure) {
+            return Result.failure(emailCheck.exceptionOrNull()!!)
+        }
+
+        val effectiveDisplayName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: normalizedEmail.substringBefore('@')
+        val nameCheck = profanityFilter.validateName(effectiveDisplayName, DISPLAY_NAME_LABEL)
+        if (nameCheck.isFailure) {
+            return Result.failure(nameCheck.exceptionOrNull()!!)
+        }
+
+        if (accountRepository.findByEmail(normalizedEmail) != null) {
+            return Result.failure(
+                IllegalStateException("An account with email '$normalizedEmail' already exists."),
+            )
+        }
+
+        val hashedPassword = passwordHasher.hash(password)
+        val created = accountRepository.createAccount(
+            email = normalizedEmail,
+            passwordHash = hashedPassword,
+            displayName = nameCheck.getOrThrow(),
+        )
+        return Result.success(created)
     }
 
-    override fun login(email: String, ipAddress: String?): Result<AccountSession> {
+    override fun login(
+        email: String,
+        password: String,
+        totpCode: String?,
+        ipAddress: String?,
+    ): Result<AccountSession> {
         val account = accountRepository.findByEmail(email)
-            ?: return Result.failure(IllegalArgumentException("Account not found for email '${email.trim()}'."))
-        if (account.status != "active") {
+            ?: return Result.failure(IllegalArgumentException("Invalid email or password."))
+        if (account.status != Account.ACTIVE_STATUS) {
             return Result.failure(IllegalStateException("Account is currently ${account.status}."))
         }
+        if (!passwordHasher.verify(password, account.passwordHash)) {
+            return Result.failure(IllegalArgumentException("Invalid email or password."))
+        }
+        if (account.totpEnabled) {
+            val secret = account.totpSecret
+            if (secret.isNullOrBlank() || totpCode.isNullOrBlank()) {
+                return Result.failure(IllegalStateException(TOTP_REQUIRED_MESSAGE))
+            }
+            if (!totpAuthenticator.verifyCode(secret, totpCode)) {
+                return Result.failure(IllegalArgumentException("Invalid two-factor authentication code."))
+            }
+        }
+
         accountRepository.updateLastLogin(account.id, ipAddress)
         val token = UUID.randomUUID().toString()
         val session = accountRepository.createSession(account.id, token, ipAddress)
         return Result.success(session)
+    }
+
+    override fun enableTwoFactor(accountId: Int): Result<TwoFactorSetup> {
+        val account = accountRepository.findById(accountId)
+            ?: return Result.failure(IllegalArgumentException("Account $accountId not found."))
+        val secret = totpAuthenticator.generateSecret()
+        val uri = totpAuthenticator.buildProvisioningUri(account.email, secret)
+        accountRepository.updateTwoFactorSecret(accountId, secret, enabled = false)
+        return Result.success(TwoFactorSetup(secret = secret, provisioningUri = uri))
+    }
+
+    override fun verifyAndActivateTwoFactor(accountId: Int, code: String): Result<Unit> {
+        val account = accountRepository.findById(accountId)
+            ?: return Result.failure(IllegalArgumentException("Account $accountId not found."))
+        val secret = account.totpSecret
+            ?: return Result.failure(IllegalStateException("Two-factor setup has not been initiated."))
+        if (!totpAuthenticator.verifyCode(secret, code)) {
+            return Result.failure(IllegalArgumentException("Invalid two-factor verification code."))
+        }
+        accountRepository.updateTwoFactorSecret(accountId, secret, enabled = true)
+        return Result.success(Unit)
     }
 
     override fun listCharacters(accountId: Int): List<AccountCharacterSummary> =
@@ -54,8 +211,8 @@ class DefaultAccountService(
         if (activeRealmSession != null && activeRealmSession.sessionToken != sessionToken) {
             return Result.failure(
                 IllegalStateException(
-                    "Account already has character ${activeRealmSession.playerId} logged into the realm."
-                )
+                    "Account already has character ${activeRealmSession.playerId} logged into the realm.",
+                ),
             )
         }
         return accountRepository.enterRealm(sessionToken, accountId, playerId)
@@ -67,5 +224,14 @@ class DefaultAccountService(
 
     override fun logout(sessionToken: String) {
         accountRepository.disconnectSession(sessionToken)
+    }
+
+    override fun findSession(sessionToken: String): AccountSession? =
+        accountRepository.findSessionByToken(sessionToken)
+
+    companion object {
+        private val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+        private const val DISPLAY_NAME_LABEL = "Account name"
+        const val TOTP_REQUIRED_MESSAGE = "Two-factor authentication code required."
     }
 }
