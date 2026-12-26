@@ -10,10 +10,13 @@ public interface IGameClient
     event Action<CharacterStateEvent>? CharacterStateReceived;
     event Action<ChatMessageEvent>? ChatMessageReceived;
     event Action<CombatSwingEvent>? CombatSwingReceived;
+    event Action<PartyStateEvent>? PartyStateReceived;
+    event Action<AlmanacSearchResponse>? AlmanacSearchResultsReceived;
 
     Task SendCommandAsync(string rawCommand, CancellationToken ct = default);
     Task SelectCharacterAsync(string name, int raceId, int classId, bool lawful = true, CancellationToken ct = default);
     Task SendChatAsync(string channel, string target, string message, CancellationToken ct = default);
+    Task SearchAlmanacAsync(AlmanacSearchRequest request, CancellationToken ct = default);
 }
 
 public sealed class GameClient : IGameClient
@@ -24,6 +27,8 @@ public sealed class GameClient : IGameClient
     public event Action<CharacterStateEvent>? CharacterStateReceived;
     public event Action<ChatMessageEvent>? ChatMessageReceived;
     public event Action<CombatSwingEvent>? CombatSwingReceived;
+    public event Action<PartyStateEvent>? PartyStateReceived;
+    public event Action<AlmanacSearchResponse>? AlmanacSearchResultsReceived;
 
     public GameClient(IClientEventBus eventBus)
     {
@@ -51,6 +56,18 @@ public sealed class GameClient : IGameClient
         {
             var evt = CombatSwingEvent.Parser.ParseFrom(envelope.Payload);
             CombatSwingReceived?.Invoke(evt);
+        });
+
+        _eventBus.Subscribe("party.state", envelope =>
+        {
+            var evt = PartyStateEvent.Parser.ParseFrom(envelope.Payload);
+            PartyStateReceived?.Invoke(evt);
+        });
+
+        _eventBus.Subscribe("almanac.search_results", envelope =>
+        {
+            var evt = AlmanacSearchResponse.Parser.ParseFrom(envelope.Payload);
+            AlmanacSearchResultsReceived?.Invoke(evt);
         });
     }
 
@@ -81,5 +98,10 @@ public sealed class GameClient : IGameClient
             Message = message,
         };
         return _eventBus.PublishAsync("chat.send", req, cancellationToken: ct);
+    }
+
+    public Task SearchAlmanacAsync(AlmanacSearchRequest request, CancellationToken ct = default)
+    {
+        return _eventBus.PublishAsync("almanac.search", request, cancellationToken: ct);
     }
 }

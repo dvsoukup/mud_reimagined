@@ -1,6 +1,9 @@
 using Godot;
 using Microsoft.Extensions.DependencyInjection;
+using MudReimagined.Features.Authentication;
+using MudReimagined.Features.Automation;
 using MudReimagined.Features.Game;
+using MudReimagined.Features.Hub;
 using MudReimagined.Features.UI;
 using MudReimagined.Features.World.Navigation;
 using MudReimagined.Protocol;
@@ -36,16 +39,27 @@ public partial class DioramaWorldController : Node3D
     private IWebSocketClient _webSocket = null!;
     private IWorldNavigationClient _navClient = null!;
     private IGameClient _gameClient = null!;
+    private IAuthClient _authClient = null!;
     private IArtAssetRegistry _art = null!;
     private IObsidianGlassTheme _uiTheme = null!;
     private DioramaRoomRenderer _renderer = null!;
+    private readonly AutoNavigator _autoNavigator = new();
+    private readonly AutomationEngine _automationEngine = new();
+    private AutomationProfile _automationProfile = new();
+    private CharacterStateEvent? _lastCharState;
+    private readonly List<string> _grindLoopWaypoints = new();
+    private float _autoTickAccum;
+    private const float AutomationTickIntervalSec = 1.0f;
 
     // Thread-safe queues for WebSocket callbacks -> Godot main thread
     private readonly ConcurrentQueue<WorldSnapshotPayload> _snapshotQueue = new();
+    private readonly ConcurrentQueue<GlobalMapResponse> _globalMapQueue = new();
     private readonly ConcurrentQueue<MoveDeniedPayload> _deniedQueue = new();
     private readonly ConcurrentQueue<SearchRoomsResponse> _searchQueue = new();
+    private readonly ConcurrentQueue<AlmanacSearchResponse> _almanacQueue = new();
     private readonly ConcurrentQueue<TerminalOutputEvent> _terminalQueue = new();
     private readonly ConcurrentQueue<CharacterStateEvent> _charStateQueue = new();
+    private readonly ConcurrentQueue<PartyStateEvent> _partyStateQueue = new();
     private readonly ConcurrentQueue<ChatMessageEvent> _chatQueue = new();
     private readonly ConcurrentQueue<CombatSwingEvent> _swingQueue = new();
     private readonly ConcurrentQueue<RoomActorEvent> _roomActorQueue = new();
@@ -76,8 +90,12 @@ public partial class DioramaWorldController : Node3D
     private LineEdit? _jumpInput;
     private DioramaCompassControl _compass = null!;
 
-    // 4 Dedicated MUD Panels + Top Developer Tools Bar (Debug-only) + Actor Hover Wheel
+    // 4 Dedicated MUD Panels + Top Developer Tools Bar (Debug-only) + P0 Overlays + Actor Hover Wheel
     private DeveloperToolsBar? _devToolsBar;
+    private TopLeftMenuHub _menuHub = null!;
+    private InventoryEquipmentPanel _inventoryPanel = null!;
+    private ShopVendorPanel _shopPanel = null!;
+    private AuthOverlayPanel _authOverlay = null!;
     private MudTerminalPanel _terminalPanel = null!;
     private CharacterStatsPanel _statsPanel = null!;
     private WorldMapPanel _mapPanel = null!;
@@ -126,6 +144,7 @@ public partial class DioramaWorldController : Node3D
         _webSocket = _services.GetRequiredService<IWebSocketClient>();
         _navClient = _services.GetRequiredService<IWorldNavigationClient>();
         _gameClient = _services.GetRequiredService<IGameClient>();
+        _authClient = _services.GetRequiredService<IAuthClient>();
         _art = _services.GetRequiredService<IArtAssetRegistry>();
         _uiTheme = _services.GetRequiredService<IObsidianGlassTheme>();
         _renderer = new DioramaRoomRenderer(_art);
@@ -137,12 +156,15 @@ public partial class DioramaWorldController : Node3D
         _currentOrbitRad = Mathf.DegToRad(OrbitYawsDeg[_orbitIndex]);
 
         _navClient.SnapshotReceived += snapshot => _snapshotQueue.Enqueue(snapshot);
+        _navClient.GlobalMapReceived += globalMap => _globalMapQueue.Enqueue(globalMap);
         _navClient.MoveDenied += denied => _deniedQueue.Enqueue(denied);
         _navClient.SearchResultsReceived += res => _searchQueue.Enqueue(res);
         _navClient.RoomActorChanged += actor => _roomActorQueue.Enqueue(actor);
         _navClient.ExitRevealed += revealed => _exitRevealedQueue.Enqueue(revealed);
         _gameClient.TerminalOutputReceived += evt => _terminalQueue.Enqueue(evt);
         _gameClient.CharacterStateReceived += state => _charStateQueue.Enqueue(state);
+        _gameClient.PartyStateReceived += party => _partyStateQueue.Enqueue(party);
+        _gameClient.AlmanacSearchResultsReceived += res => _almanacQueue.Enqueue(res);
         _gameClient.ChatMessageReceived += chat => _chatQueue.Enqueue(chat);
         _gameClient.CombatSwingReceived += swing => _swingQueue.Enqueue(swing);
         _webSocket.Disconnected += reason => _statusQueue.Enqueue($"[color=#f87171]Disconnected: {reason}[/color]");
@@ -415,6 +437,11 @@ public partial class DioramaWorldController : Node3D
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
             SizeFlagsStretchRatio = ObsidianGlassTokens.CharacterPaneStretchRatio,
         };
+        _statsPanel.CommandRequested += OnTerminalCommandSubmitted;
+        _statsPanel.OnXpGained += xpGain =>
+        {
+            CombatVfxOverlay.SpawnFloatingXpPopup(_worldViewport, _playerPos, xpGain);
+        };
         rightTopRow.AddChild(_statsPanel);
 
         _mapPanel = new WorldMapPanel(_uiTheme)
@@ -424,6 +451,28 @@ public partial class DioramaWorldController : Node3D
             SizeFlagsStretchRatio = ObsidianGlassTokens.MapPaneStretchRatio,
         };
         _mapPanel.AdjacentExitClicked += dir => TryStep(dir);
+        _mapPanel.OnAutoNavigateRequested += targetRoomId =>
+        {
+            if (_currentRoom is null) return;
+            _autoNavigator.StartNavigateTo(targetRoomId);
+            if (_autoNavigator.State == AutoNavState.Blocked)
+                _terminalPanel.AppendBbcodeLine($"[color=#fbbf24]No known path to room {targetRoomId}. Toggle Global Map to load all realm connections.[/color]");
+            else
+                _terminalPanel.AppendBbcodeLine($"[color=#38bdf8]Auto-navigating to room {targetRoomId}...[/color]");
+        };
+        _mapPanel.OnLoopWaypointAdded += roomId =>
+        {
+            if (!_grindLoopWaypoints.Contains(roomId, StringComparer.OrdinalIgnoreCase))
+                _grindLoopWaypoints.Add(roomId);
+            _terminalPanel.AppendBbcodeLine($"[color=#38bdf8]Added {roomId} to grind loop ({_grindLoopWaypoints.Count} waypoints).[/color]");
+            if (_grindLoopWaypoints.Count >= 2 && _currentRoom is not null)
+                _autoNavigator.StartLoop(_grindLoopWaypoints);
+        };
+        _mapPanel.OnViewModeChanged += isGlobal =>
+        {
+            if (isGlobal && _webSocket.IsConnected)
+                _ = _navClient.RequestGlobalMapAsync();
+        };
         rightTopRow.AddChild(_mapPanel);
 
         // Bottom 46%: Conversation Window (Floating Glass pane)
@@ -435,6 +484,37 @@ public partial class DioramaWorldController : Node3D
         };
         _conversationPanel.ChatSubmitted += OnChatSubmitted;
         rightCol.AddChild(_conversationPanel);
+
+        // P0 Floating Overlay Layer: Expandable Top-Left Menu Hub (F-038), Inventory/Equipment (F-014),
+        // Shop Vendor (F-015), and Account/Character Creation Overlay (F-004/F-005)
+        var overlayLayer = new CanvasLayer { Layer = 10 };
+        AddChild(overlayLayer);
+
+        _menuHub = new TopLeftMenuHub();
+        _menuHub.CommandRequested += OnTerminalCommandSubmitted;
+        _menuHub.OnAlmanacSearchRequested += req =>
+        {
+            if (_webSocket.IsConnected)
+                _ = _gameClient.SearchAlmanacAsync(req);
+        };
+        _menuHub.AutomationProfileChanged += profile => _automationProfile = profile;
+        overlayLayer.AddChild(_menuHub);
+
+        _inventoryPanel = new InventoryEquipmentPanel(_uiTheme) { Visible = false };
+        _inventoryPanel.CommandRequested += OnTerminalCommandSubmitted;
+        overlayLayer.AddChild(_inventoryPanel);
+
+        _shopPanel = new ShopVendorPanel(_uiTheme) { Visible = false };
+        _shopPanel.CommandRequested += OnTerminalCommandSubmitted;
+        overlayLayer.AddChild(_shopPanel);
+
+        _authOverlay = new AuthOverlayPanel(_uiTheme) { Visible = false };
+        _authOverlay.BindAuthClient(_authClient);
+        _authOverlay.OnCharacterEnteredRealm += charName =>
+        {
+            _terminalPanel.AppendBbcodeLine($"[color=#4ade80]Entered realm as {MudColorPalette.EscapeBbcode(charName)}.[/color]");
+        };
+        overlayLayer.AddChild(_authOverlay);
     }
 
     private void BuildWorldOverlayHud(Control worldPane)
@@ -694,6 +774,8 @@ public partial class DioramaWorldController : Node3D
         ApplyBiomeMood(center);
         UpdateHudForRoom(snapshot, center);
         _mapPanel.UpdateSnapshot(snapshot);
+        _autoNavigator.SyncFromSnapshot(snapshot);
+        _inventoryPanel.ApplyGroundItems(center.GroundItems, center.GroundCopper);
         _directionArrows.SetRoomExits(center.Exits);
         RefreshTargetHighlights();
     }
@@ -705,6 +787,7 @@ public partial class DioramaWorldController : Node3D
         {
             if (!IsInstanceValid(ent) || ent.IsDying || ent.IsDeadRemoved) continue;
             bool isTarget = ent.RoomId == _currentRoom.RoomId && (
+                CombatVfxOverlay.IsTargetAoeHighlighted(ent.InstanceId) ||
                 (!string.IsNullOrEmpty(_activeTargetInstanceId) && ent.InstanceId.Equals(_activeTargetInstanceId, StringComparison.OrdinalIgnoreCase)) ||
                 (string.IsNullOrEmpty(_activeTargetInstanceId) && !string.IsNullOrEmpty(_activeTargetName) && ent.EntityName.Equals(_activeTargetName, StringComparison.OrdinalIgnoreCase))
             );
@@ -772,6 +855,11 @@ public partial class DioramaWorldController : Node3D
             _playerAvatar.PlaySwingAnimation(targetPos - _playerPos, swing.WeaponStyle, isCrit);
 
             // 2. Spawn weapon-specific 3D hit VFX & floating left/right damage numbers (or dramatic CRIT banner)!
+            if (swing.IsAoe && !string.IsNullOrEmpty(swing.TargetId))
+            {
+                CombatVfxOverlay.TriggerAoeHighlight(new[] { swing.TargetId });
+                RefreshTargetHighlights();
+            }
             CombatVfxOverlay.SpawnWeaponImpactVfx(_worldViewport, _playerPos, targetPos, swing.WeaponStyle, swing.Outcome, isCrit);
             CombatVfxOverlay.SpawnFloatingDamageNumber(_worldViewport, targetPos, swing.Outcome, swing.SwingVerb, swing.Damage, swing.SwingIndex, isPlayerTarget: false, targetKey: swing.TargetId);
 
@@ -1054,8 +1142,12 @@ public partial class DioramaWorldController : Node3D
 
         while (_charStateQueue.TryDequeue(out var charState))
         {
+            _lastCharState = charState;
             _localPlayerName = charState.Name;
             _statsPanel.ApplyState(charState);
+            _menuHub.ApplyCharacterState(charState);
+            _inventoryPanel.ApplyCharacterState(charState);
+            _shopPanel.SetSellableInventory(charState.Inventory, charState.TotalCopper);
             _actorWheel.UpdateCharacterCapabilities(charState);
             _conversationPanel.SetLocalPlayerName(charState.Name);
             _playerAvatar.UpdateIdentity(charState.Name, charState.Level);
@@ -1063,6 +1155,44 @@ public partial class DioramaWorldController : Node3D
             _activeTargetInstanceId = charState.InCombat ? charState.CombatTargetInstanceId : "";
             _activeTargetName = charState.InCombat ? charState.CombatTargetName : "";
             RefreshTargetHighlights();
+        }
+
+        while (_partyStateQueue.TryDequeue(out var partyEvt))
+            _statsPanel.ApplyPartyState(partyEvt);
+
+        while (_almanacQueue.TryDequeue(out var almanacRes))
+            _menuHub.ApplyAlmanacSearchResults(almanacRes);
+
+        while (_globalMapQueue.TryDequeue(out var globalMap))
+        {
+            _mapPanel.ApplyGlobalMap(globalMap);
+            _autoNavigator.SyncFromGlobalMap(globalMap);
+        }
+
+        // Periodic Auto-Navigator & MegaMUD Automation Engine tick (1.0s cadence)
+        _autoTickAccum += dt;
+        if (_autoTickAccum >= AutomationTickIntervalSec && _webSocket.IsConnected && _currentRoom is not null)
+        {
+            _autoTickAccum = 0f;
+            float hpPct = _lastCharState is not null && _lastCharState.MaxHp > 0
+                ? (_lastCharState.CurrentHp * 100f) / _lastCharState.MaxHp
+                : 100f;
+            bool inCombat = _lastCharState?.InCombat ?? false;
+
+            if (_automationProfile.MasterEnabled && _lastCharState is not null)
+            {
+                var snap = AutomationSnapshot.FromProto(_lastCharState, _currentRoom);
+                var decision = _automationEngine.EvaluateTick(snap, _automationProfile);
+                _menuHub.ApplyAutomationDecision(decision);
+                if (!string.IsNullOrWhiteSpace(decision.Command))
+                    OnTerminalCommandSubmitted(decision.Command);
+            }
+            else if (_autoNavigator.IsActive && !_moveInFlight && _glideProgress >= 1f)
+            {
+                string? nextDir = _autoNavigator.StepNext(_currentRoom.RoomId, inCombat, hpPct);
+                if (!string.IsNullOrEmpty(nextDir))
+                    TryStep(nextDir, silentIfNoExit: true);
+            }
         }
 
         while (_roomActorQueue.TryDequeue(out var actorEvt))
