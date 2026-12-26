@@ -23,7 +23,7 @@ namespace MudReimagined.Features.World.Diorama;
 public partial class DioramaWorldController : Node3D
 {
     [Export]
-    public string ServerWebSocketUrl { get; set; } = "ws://localhost:8080/ws";
+    public string ServerWebSocketUrl { get; set; } = "ws://localhost:8085/ws";
 
     private const float AvatarGroundY = 0.05f;
     private const string DefaultStartRoomId = "1/1382"; // Silvermere East Gate
@@ -587,7 +587,7 @@ public partial class DioramaWorldController : Node3D
                 await Task.Delay(1500);
             }
         }
-        _statusQueue.Enqueue("[color=#f87171]Could not connect to server at ws://localhost:8080/ws. Start the server and relaunch.[/color]");
+        _statusQueue.Enqueue($"[color=#f87171]Could not connect to server at {ServerWebSocketUrl}. Start the server and relaunch.[/color]");
     }
 
     private void OnTerminalCommandSubmitted(string rawCommand)

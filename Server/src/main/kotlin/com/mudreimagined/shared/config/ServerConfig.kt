@@ -21,7 +21,7 @@ data class ServerConfig(
         fun fromEnvironment(env: Map<String, String> = System.getenv()): ServerConfig {
             return ServerConfig(
                 host = env["SERVER_HOST"] ?: "0.0.0.0",
-                port = env["SERVER_PORT"]?.toIntOrNull() ?: 8080,
+                port = env["SERVER_PORT"]?.toIntOrNull() ?: 8085,
                 database = DatabaseConfig(
                     host = env["DB_HOST"] ?: "localhost",
                     port = env["DB_PORT"]?.toIntOrNull() ?: 5432,

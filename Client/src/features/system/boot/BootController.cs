@@ -10,7 +10,7 @@ namespace MudReimagined.Features.System.Boot;
 public partial class BootController : Control
 {
     [Export]
-    public string ServerWebSocketUrl { get; set; } = "ws://localhost:8080/ws";
+    public string ServerWebSocketUrl { get; set; } = "ws://localhost:8085/ws";
 
     private ServiceProvider? _services;
     private IWebSocketClient? _webSocketClient;

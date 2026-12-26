@@ -10,7 +10,7 @@ class ServerConfigTest {
 
     companion object {
         private const val DEFAULT_SERVER_HOST = "0.0.0.0"
-        private const val DEFAULT_SERVER_PORT = 8080
+        private const val DEFAULT_SERVER_PORT = 8085
         private const val DEFAULT_DB_HOST = "localhost"
         private const val DEFAULT_DB_PORT = 5432
         private const val DEFAULT_DB_NAME = "mud_reimagined"

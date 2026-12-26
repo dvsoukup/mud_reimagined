@@ -14,11 +14,11 @@ Cleanly stop any already-running server or client instances for this workspace, 
 
 1. **Stop Any Already-Running Instances**
    - Call `manage_task` with `Action: "list"` and kill any existing server or client background tasks from the current conversation.
-   - Terminate any running Godot game client or `MudReimagined` process and any external process still listening on server port `8080` (run with `BypassSandbox: true`):
+   - Terminate any running Godot game client or `MudReimagined` process and any external process still listening on server port `8085` (run with `BypassSandbox: true`):
      ```powershell
      Get-Process -Name "Godot_v4.3-stable_mono_win64*", "MudReimagined" -ErrorAction SilentlyContinue |
        Stop-Process -Force -ErrorAction SilentlyContinue
-     Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue |
+     Get-NetTCPConnection -LocalPort 8085 -State Listen -ErrorAction SilentlyContinue |
        Select-Object -ExpandProperty OwningProcess -Unique |
        ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
      ```
@@ -28,11 +28,11 @@ Cleanly stop any already-running server or client instances for this workspace, 
    - If the build fails, stop and report the compiler errors without launching Godot.
 
 3. **Start the Kotlin Server**
-   - Start the Ktor server as a background daemon with `IsDaemon: true`, `BypassSandbox: true`, and `WaitMsBeforeAsync: 10000`:
+   - Start the Ktor server on port `8085` as a background daemon with `IsDaemon: true`, `BypassSandbox: true`, and `WaitMsBeforeAsync: 10000`:
      ```powershell
-     .\Server\gradlew.bat -p Server run
+     $env:SERVER_PORT = "8085"; .\Server\gradlew.bat -p Server run
      ```
-   - Verify the server is listening on port `8080` (confirm `http://127.0.0.1:8080/health` returns `200 OK`).
+   - Verify the server is listening on port `8085` (confirm `http://127.0.0.1:8085/health` returns `200 OK`).
 
 4. **Launch Godot 4.3 Directly on `Client/`**
    - Locate `Godot_v4.3-stable_mono_win64.exe` (prefer `Get-Command godot`, falling back to `$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine.Mono*`) and launch it visibly on the desktop as a **background daemon** (`IsDaemon: true`, `BypassSandbox: true`, `WaitMsBeforeAsync: 5000`) so Windows job cleanup does not terminate the Godot window when the command returns:
@@ -48,6 +48,6 @@ Cleanly stop any already-running server or client instances for this workspace, 
 
 5. **Report Status**
    - Confirm:
-     - **Server:** running at `http://127.0.0.1:8080` (WebSocket `ws://localhost:8080/ws`, health `http://127.0.0.1:8080/health`)
+     - **Server:** running at `http://127.0.0.1:8085` (WebSocket `ws://localhost:8085/ws`, health `http://127.0.0.1:8085/health`)
      - **Client:** built `MudReimagined.dll` and verified Godot 4.3 is running visibly on `Client/`
    - Note briefly if any previous server/client processes were restarted.
