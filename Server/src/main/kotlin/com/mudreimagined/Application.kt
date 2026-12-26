@@ -1,5 +1,7 @@
 package com.mudreimagined
 
+import com.mudreimagined.features.almanac.AlmanacTransport
+import com.mudreimagined.features.almanac.almanacModule
 import com.mudreimagined.features.authentication.AuthenticationTransport
 import com.mudreimagined.features.authentication.authenticationModule
 import com.mudreimagined.features.character.CharacterService
@@ -17,6 +19,8 @@ import com.mudreimagined.features.system.health.healthModule
 import com.mudreimagined.features.system.observability.ServerMetricsRegistry
 import com.mudreimagined.features.system.observability.StateSnapshotService
 import com.mudreimagined.features.system.observability.observabilityModule
+import com.mudreimagined.features.world.map.WorldMapTransport
+import com.mudreimagined.features.world.map.worldMapModule
 import com.mudreimagined.features.world.navigation.WorldNavigationService
 import com.mudreimagined.features.world.navigation.WorldNavigationTransport
 import com.mudreimagined.features.world.navigation.worldNavigationModule
@@ -62,6 +66,8 @@ fun Application.module() {
             gameEngineModule,
             realmModule,
             worldNavigationModule,
+            almanacModule,
+            worldMapModule,
         )
     }
 
@@ -77,6 +83,8 @@ fun Application.module() {
     val authenticationTransport by inject<AuthenticationTransport>()
     val healthTransport by inject<HealthTransport>()
     val worldNavigationTransport by inject<WorldNavigationTransport>()
+    val almanacTransport by inject<AlmanacTransport>()
+    val worldMapTransport by inject<WorldMapTransport>()
     val gameTransport by inject<GameTransport>()
     val realmTransport by inject<RealmTransport>()
     val worldNavigationService by inject<WorldNavigationService>()
@@ -89,6 +97,8 @@ fun Application.module() {
     authenticationTransport.registerHandlers()
     healthTransport.registerHandlers()
     worldNavigationTransport.registerHandlers()
+    almanacTransport.registerHandlers()
+    worldMapTransport.registerHandlers()
     gameTransport.registerHandlers()
 
     webSocketTransport.onSessionConnected {
@@ -116,6 +126,8 @@ fun Application.module() {
         healthTransport.installRoutes(this)
         realmTransport.installRoutes(this)
         worldNavigationTransport.installRoutes(this)
+        almanacTransport.installRoutes(this)
+        worldMapTransport.installRoutes(this)
     }
 
     monitor.subscribe(ApplicationStopped) {
