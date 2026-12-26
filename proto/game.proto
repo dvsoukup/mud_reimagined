@@ -118,7 +118,7 @@ message CharacterCreationCatalogResponse {
 
 // Direct chat send from the conversation window or terminal.
 message ChatSendRequest {
-  string channel = 1; // "say", "yell", "gossip", "telepath", "auction", "broadcast", "gangpath"
+  string channel = 1; // "say", "yell", "gossip", "telepath", "auction", "broadcast", "gangpath", "party"
   string target = 2;  // Target player name for telepath
   string message = 3;
 }
@@ -254,9 +254,32 @@ message CombatSwingEvent {
 
 // Chat message rendered in the Conversation Window using MajorMUD channel colors.
 message ChatMessageEvent {
-  string channel = 1;     // "say", "yell", "gossip", "telepath", "telepath_sent", "auction", "broadcast", "gangpath", "npc"
+  string channel = 1;     // "say", "yell", "gossip", "telepath", "telepath_sent", "auction", "broadcast", "gangpath", "party", "npc"
   string sender_name = 2;
   string target_name = 3;
   string message = 4;
   int64 timestamp_epoch_ms = 5;
+}
+
+// A single member in a player party, including tactical formation rank and live vitals.
+message PartyMemberProto {
+  string session_id = 1;
+  string name = 2;
+  string class_name = 3;
+  int32 level = 4;
+  int32 current_hp = 5;
+  int32 max_hp = 6;
+  int32 current_mana = 7;
+  int32 max_mana = 8;
+  string rank = 9; // "FRONT", "MID", "BACK"
+  bool is_leader = 10;
+  string room_id = 11;
+}
+
+// Authoritative party state pushed to all party members whenever membership, leadership,
+// formation ranks, or vitals change (empty party_id/members clears the client party panel).
+message PartyStateEvent {
+  string party_id = 1;
+  string leader_session_id = 2;
+  repeated PartyMemberProto members = 3;
 }

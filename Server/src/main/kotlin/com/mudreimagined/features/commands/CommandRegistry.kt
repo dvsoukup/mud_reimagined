@@ -217,7 +217,15 @@ class CommandRegistry {
             register(CommandDefinition("suicide", emptySet(), "End current character life"))
 
             // Social, Quests & Utilities
-            register(CommandDefinition("who", setOf("scan"), "List online adventurers"))
+            register(CommandDefinition("who", setOf("scan"), "List online adventurers (realm or map)"))
+            register(CommandDefinition("xprate", emptySet(), "Show personal XP-per-hour statistics"))
+            register(CommandDefinition("party", emptySet(), "Manage party invitations, ranks, and members"))
+            register(CommandDefinition("ptell", setOf("psay"), "Send a message to your party"))
+            register(CommandDefinition("gang", emptySet(), "Manage gang membership and rank hierarchy"))
+            register(CommandDefinition("ignore", emptySet(), "Ignore chat messages from a player"))
+            register(CommandDefinition("unignore", emptySet(), "Stop ignoring a player"))
+            register(CommandDefinition("ignores", emptySet(), "List ignored players"))
+            register(CommandDefinition("toggle", emptySet(), "Toggle gossip, telepath, auction, or broadcast channels"))
             register(CommandDefinition("topten", setOf("top"), "Show top adventurers"))
             register(CommandDefinition("say", emptySet(), "Speak to the current room"))
             register(CommandDefinition("yell", emptySet(), "Shout to nearby rooms"))

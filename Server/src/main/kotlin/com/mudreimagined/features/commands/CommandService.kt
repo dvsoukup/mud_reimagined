@@ -24,6 +24,7 @@ import com.mudreimagined.features.progression.TrainerService
 import com.mudreimagined.features.quests.QuestCommandHandler
 import com.mudreimagined.features.skills.LockpickService
 import com.mudreimagined.features.skills.SkillService
+import com.mudreimagined.features.social.SocialCommandHandler
 import com.mudreimagined.features.world.navigation.MoveOutcome
 import com.mudreimagined.features.world.navigation.RoomSecretsService
 import com.mudreimagined.features.world.navigation.WorldNavigationService
@@ -62,6 +63,7 @@ class CommandService(
     private val containerService: ContainerService? = null,
     private val shopService: ShopService? = null,
     private val trainerService: TrainerService? = null,
+    private val socialCommandHandler: SocialCommandHandler? = null,
 ) {
     companion object {
         private val DIRECTION_ALIASES = mapOf(
@@ -403,7 +405,27 @@ class CommandService(
             // =================================================================
             // Social, Chat & Realm Info
             // =================================================================
-            "who", "scan" -> handleWho(sessionId)
+            "who", "scan" -> {
+                if (socialCommandHandler != null) {
+                    socialCommandHandler.handleWho(player, args)
+                } else {
+                    handleWho(sessionId)
+                }
+            }
+            "xprate" -> socialCommandHandler?.handleXpRate(player)
+            "party" -> socialCommandHandler?.handleParty(player, args)
+            "ptell", "psay" -> {
+                if (socialCommandHandler != null) {
+                    socialCommandHandler.handlePartyChat(player, args)
+                } else {
+                    chatService.sendChat(sessionId, "party", "", args)
+                }
+            }
+            "gang" -> socialCommandHandler?.handleGang(player, args)
+            "ignore" -> socialCommandHandler?.handleIgnore(player, args)
+            "unignore" -> socialCommandHandler?.handleUnignore(player, args)
+            "ignores" -> socialCommandHandler?.handleIgnoresList(player)
+            "toggle" -> socialCommandHandler?.handleToggle(player, args)
             "top", "topten" -> handleTopTen(sessionId)
             "say" -> chatService.sendChat(sessionId, "say", "", args)
             "yell" -> chatService.sendChat(sessionId, "yell", "", args)
