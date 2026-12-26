@@ -13,24 +13,53 @@ public partial class ConversationPanel : PanelContainer
     public event Action<string, string, string>? ChatSubmitted; // (channel, target, message)
 
     private const int ChatFontSizePx = 13;
+    private const int FilterTabFontSizePx = 10;
+    private const int MaxHistoryEntries = 500;
+
+    /// <summary>Per-channel filter tab options preserving full underlying chat history (F-021).</summary>
+    public enum ChatFilterTab
+    {
+        All,
+        Room,
+        Party,
+        Gang,
+        Gossip,
+        Tell,
+        Broadcast,
+    }
 
     private readonly IObsidianGlassTheme _theme;
+    private readonly List<ChatMessageEvent> _history = new();
+    private readonly Dictionary<ChatFilterTab, Button> _filterButtons = new();
 
     private RichTextLabel _chatLog = null!;
     private OptionButton _channelPicker = null!;
     private LineEdit _targetInput = null!;
     private LineEdit _messageInput = null!;
     private string _localPlayerName = "";
+    private ChatFilterTab _activeFilter = ChatFilterTab.All;
 
     private static readonly (string Label, string Channel)[] Channels =
     {
         ("Gossip", "gossip"),
         ("Say", "say"),
         ("Yell", "yell"),
+        ("Party", "party"),
         ("Telepath", "telepath"),
         ("Auction", "auction"),
         ("Broadcast", "broadcast"),
         ("Gangpath", "gangpath"),
+    };
+
+    private static readonly (string Label, ChatFilterTab Tab)[] FilterTabs =
+    {
+        ("All", ChatFilterTab.All),
+        ("Room", ChatFilterTab.Room),
+        ("Party", ChatFilterTab.Party),
+        ("Gang", ChatFilterTab.Gang),
+        ("Gossip", ChatFilterTab.Gossip),
+        ("Tell", ChatFilterTab.Tell),
+        ("Broadcast", ChatFilterTab.Broadcast),
     };
 
     public bool HasInputFocus =>
@@ -82,6 +111,25 @@ public partial class ConversationPanel : PanelContainer
         // Frosted Pane Header
         var headerRow = _theme.CreatePaneHeader("CONVERSATIONS", out _, "Realm Channels", ObsidianSpecularAccent.Cyan);
         vbox.AddChild(headerRow);
+
+        // Per-channel Filter Tabs (F-021)
+        var filterRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        filterRow.AddThemeConstantOverride("separation", 3);
+        vbox.AddChild(filterRow);
+
+        foreach (var (label, tab) in FilterTabs)
+        {
+            var btn = new Button
+            {
+                Text = label,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            };
+            btn.AddThemeFontSizeOverride("font_size", FilterTabFontSizePx);
+            btn.Pressed += () => SetActiveFilter(tab);
+            filterRow.AddChild(btn);
+            _filterButtons[tab] = btn;
+        }
+        UpdateFilterButtonStyles();
 
         _chatLog = new RichTextLabel
         {
@@ -145,7 +193,69 @@ public partial class ConversationPanel : PanelContainer
 
     public void AppendChatEvent(ChatMessageEvent evt)
     {
-        _chatLog.AppendText(MudColorPalette.FormatChatEvent(evt, _localPlayerName));
+        if (evt is null) return;
+        _history.Add(evt);
+        if (_history.Count > MaxHistoryEntries)
+        {
+            _history.RemoveAt(0);
+        }
+
+        if (_chatLog is not null && MatchesFilter(evt.Channel, _activeFilter))
+        {
+            _chatLog.AppendText(MudColorPalette.FormatChatEvent(evt, _localPlayerName));
+        }
+    }
+
+    /// <summary>Switches the active channel filter tab and re-renders from retained history.</summary>
+    public void SetActiveFilter(ChatFilterTab filter)
+    {
+        _activeFilter = filter;
+        UpdateFilterButtonStyles();
+        RebuildFilteredLog();
+    }
+
+    /// <summary>Returns true when the given channel name belongs to the specified filter tab.</summary>
+    public static bool MatchesFilter(string? channel, ChatFilterTab filter)
+    {
+        if (filter == ChatFilterTab.All) return true;
+        string norm = (channel ?? string.Empty).Trim().ToLowerInvariant();
+        return filter switch
+        {
+            ChatFilterTab.Room => norm is "say" or "yell" or "npc",
+            ChatFilterTab.Party => norm == "party",
+            ChatFilterTab.Gang => norm == "gangpath",
+            ChatFilterTab.Gossip => norm is "gossip" or "auction",
+            ChatFilterTab.Tell => norm is "telepath" or "telepath_sent",
+            ChatFilterTab.Broadcast => norm == "broadcast",
+            _ => true,
+        };
+    }
+
+    private void UpdateFilterButtonStyles()
+    {
+        foreach (var (tab, btn) in _filterButtons)
+        {
+            _theme.StyleButton(btn, primary: tab == _activeFilter);
+        }
+    }
+
+    private void RebuildFilteredLog()
+    {
+        if (_chatLog is null) return;
+        _chatLog.Clear();
+        if (_history.Count == 0)
+        {
+            _chatLog.AppendText($"[color={ObsidianGlassTokens.TextDimHex}]Realm channels connected. Gossips, telepaths, party, says, and yells appear here.[/color]\n");
+            return;
+        }
+
+        foreach (var evt in _history)
+        {
+            if (MatchesFilter(evt.Channel, _activeFilter))
+            {
+                _chatLog.AppendText(MudColorPalette.FormatChatEvent(evt, _localPlayerName));
+            }
+        }
     }
 
     public void ReleaseInputFocus()

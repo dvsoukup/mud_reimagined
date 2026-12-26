@@ -40,6 +40,7 @@ public static class MudColorPalette
         "encum_light" => "#4ade80",      // Green
         "encum_medium" => "#facc15",     // Yellow
         "encum_heavy" => "#f87171",      // Red
+        "party" => "#38bdf8",            // BrightSkyCyan (Party channel)
         _ => "#e2e8f0",
     };
 
@@ -92,6 +93,7 @@ public static class MudColorPalette
             "telepath_sent" => $"[color=#cbd5e1]--- Telepath Sent to {target} ---[/color]\n",
             "broadcast" => $"[color=#fde047][b]Broadcast from {sender} \"{msg}\"[/b][/color]\n",
             "gangpath" => $"[color=#4ade80]{sender} gangpaths: [/color][color=#facc15]{msg}[/color]\n",
+            "party" => $"[color=#38bdf8][b][Party][/b] {sender}: [/color][color=#bae6fd]{msg}[/color]\n",
             "npc" => $"[color=#4ade80]{sender}: {msg}[/color]\n",
             _ => $"[color=#e2e8f0]{sender}: {msg}[/color]\n",
         };
