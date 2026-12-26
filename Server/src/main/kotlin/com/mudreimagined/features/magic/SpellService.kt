@@ -5,6 +5,9 @@ import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.character.PlayerCharacter
 import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.TerminalEmitter
+import com.mudreimagined.features.messages.InMemoryMessageCatalogRepository
+import com.mudreimagined.features.messages.MessageCatalogRepository
+import com.mudreimagined.features.messages.MessageFormatter
 import com.mudreimagined.features.monsters.MonsterInstance
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.protocol.combatSwingEvent
@@ -25,6 +28,7 @@ class SpellService(
     private val monsterService: MonsterService,
     private val terminal: TerminalEmitter,
     private val messageBus: MessageBus,
+    private val messageCatalog: MessageCatalogRepository = InMemoryMessageCatalogRepository(),
 ) {
     suspend fun castSpell(
         caster: PlayerCharacter,
@@ -203,7 +207,14 @@ class SpellService(
         val line = if (suppressHeader) {
             "${target.name} is seared for $finalDmg damage!"
         } else {
-            "You cast ${spell.name} — ${spell.castMessage} ${target.name} for $finalDmg damage!"
+            MessageFormatter.formatOffensiveSpellCast(
+                catalog = messageCatalog,
+                spellId = spell.id,
+                spellName = spell.name,
+                fallbackCastMessage = spell.castMessage,
+                targetName = target.name,
+                damage = finalDmg,
+            )
         }
         terminal.sendLineToSession(caster.sessionId, line, MudColorRole.SPELL_HOSTILE, "spell")
         val killedNow = !target.isAlive

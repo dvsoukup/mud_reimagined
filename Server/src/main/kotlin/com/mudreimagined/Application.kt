@@ -4,6 +4,8 @@ import com.mudreimagined.features.authentication.authenticationModule
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.commands.GameTransport
 import com.mudreimagined.features.commands.gameEngineModule
+import com.mudreimagined.features.realm.RealmTransport
+import com.mudreimagined.features.realm.realmModule
 import com.mudreimagined.features.system.health.HealthTransport
 import com.mudreimagined.features.system.health.healthModule
 import com.mudreimagined.features.world.navigation.WorldNavigationService
@@ -43,6 +45,7 @@ fun Application.module() {
             authenticationModule,
             healthModule,
             gameEngineModule,
+            realmModule,
             worldNavigationModule,
         )
     }
@@ -59,6 +62,7 @@ fun Application.module() {
     val healthTransport by inject<HealthTransport>()
     val worldNavigationTransport by inject<WorldNavigationTransport>()
     val gameTransport by inject<GameTransport>()
+    val realmTransport by inject<RealmTransport>()
     val worldNavigationService by inject<WorldNavigationService>()
     val characterService by inject<CharacterService>()
     val worldTickEngine by inject<WorldTickEngine>()
@@ -78,6 +82,7 @@ fun Application.module() {
     routing {
         webSocketTransport.installRoutes(this)
         healthTransport.installRoutes(this)
+        realmTransport.installRoutes(this)
         worldNavigationTransport.installRoutes(this)
     }
 

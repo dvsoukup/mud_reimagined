@@ -8,6 +8,9 @@ import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.items.CurrencyHelper
 import com.mudreimagined.features.items.WeaponStyle
+import com.mudreimagined.features.messages.InMemoryMessageCatalogRepository
+import com.mudreimagined.features.messages.MessageCatalogRepository
+import com.mudreimagined.features.messages.MessageFormatter
 import com.mudreimagined.features.monsters.MonsterInstance
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.protocol.combatSwingEvent
@@ -23,6 +26,7 @@ class CombatService(
     private val monsterService: MonsterService,
     private val terminal: TerminalEmitter,
     private val messageBus: MessageBus,
+    private val messageCatalog: MessageCatalogRepository = InMemoryMessageCatalogRepository(),
 ) {
     private val queueStampGen = AtomicLong(1L)
 
@@ -176,7 +180,8 @@ class CombatService(
                 p.combatTargetName = ""
                 p.pendingAction = PendingCombatAction.NONE
             }
-            terminal.sendLineToSession(p.sessionId, "${monster.name} falls dead!", MudColorRole.COMBAT_GOOD, "combat")
+            val deathLine = MessageFormatter.formatMonsterDeath(messageCatalog, monster.templateId, monster.name)
+            terminal.sendLineToSession(p.sessionId, deathLine, MudColorRole.COMBAT_GOOD, "combat")
             terminal.sendLineToSession(p.sessionId, "You gain $share experience.", MudColorRole.DEFAULT, "combat")
             val nextExp = CharacterFormulas.getTotalExpForLevel(p.level + 1, p.race, p.charClass)
             if (p.experience >= nextExp) {
@@ -309,12 +314,23 @@ class CombatService(
                 AttackKind.PUNCH -> "punch"
                 AttackKind.KICK -> "kick"
                 AttackKind.JUMPKICK -> "jumpkick"
-                else -> weaponStyle.pickVerb(res.outcome == AttackOutcomeType.CRITICAL, rng)
+                else -> MessageFormatter.resolveWeaponHitVerb(
+                    catalog = messageCatalog,
+                    itemId = weapon?.id,
+                    fallbackVerb = weaponStyle.pickVerb(res.outcome == AttackOutcomeType.CRITICAL, rng),
+                    rng = rng,
+                )
             }
 
             when (res.outcome) {
-                AttackOutcomeType.MISS ->
-                    terminal.sendLineToSession(player.sessionId, "You try to $verb ${target.name} with your $weaponName, but miss!", MudColorRole.COMBAT_MISS, "combat")
+                AttackOutcomeType.MISS -> {
+                    val missPhrase = if (attackKind == AttackKind.NORMAL) {
+                        MessageFormatter.resolveWeaponMissPhrase(messageCatalog, weapon?.id, verb, rng)
+                    } else {
+                        "try to $verb"
+                    }
+                    terminal.sendLineToSession(player.sessionId, "You $missPhrase ${target.name} with your $weaponName, but miss!", MudColorRole.COMBAT_MISS, "combat")
+                }
                 AttackOutcomeType.DODGED ->
                     terminal.sendLineToSession(player.sessionId, "${target.name} nimbly dodges your $weaponName!", MudColorRole.COMBAT_MISS, "combat")
                 AttackOutcomeType.GLANCED ->
@@ -443,16 +459,26 @@ class CombatService(
         )
 
         when (res.outcome) {
-            AttackOutcomeType.MISS ->
-                terminal.sendLineToSession(target.sessionId, "${monster.name} swings at you, but misses!", MudColorRole.COMBAT_MISS, "combat")
-            AttackOutcomeType.DODGED ->
-                terminal.sendLineToSession(target.sessionId, "You dodge ${monster.name}'s attack!", MudColorRole.COMBAT_MISS, "combat")
+            AttackOutcomeType.MISS -> {
+                val missLine = MessageFormatter.formatMonsterMiss(messageCatalog, monster.templateId, monster.name)
+                terminal.sendLineToSession(target.sessionId, missLine, MudColorRole.COMBAT_MISS, "combat")
+            }
+            AttackOutcomeType.DODGED -> {
+                val dodgeLine = MessageFormatter.formatMonsterDodge(messageCatalog, monster.templateId, monster.name)
+                terminal.sendLineToSession(target.sessionId, dodgeLine, MudColorRole.COMBAT_MISS, "combat")
+            }
             AttackOutcomeType.GLANCED ->
                 terminal.sendLineToSession(target.sessionId, "${monster.name}'s blow glances harmlessly off your armor!", MudColorRole.COMBAT_MISS, "combat")
             AttackOutcomeType.HIT, AttackOutcomeType.CRITICAL -> {
                 target.currentHp -= res.damage
-                val critTag = if (res.outcome == AttackOutcomeType.CRITICAL) " CRITICALLY" else ""
-                terminal.sendLineToSession(target.sessionId, "${monster.name}$critTag hits you for ${res.damage} damage!", MudColorRole.COMBAT_HIT, "combat")
+                val hitLine = MessageFormatter.formatMonsterHit(
+                    catalog = messageCatalog,
+                    monsterId = monster.templateId,
+                    monsterName = monster.name,
+                    damage = res.damage,
+                    isCrit = res.outcome == AttackOutcomeType.CRITICAL,
+                )
+                terminal.sendLineToSession(target.sessionId, hitLine, MudColorRole.COMBAT_HIT, "combat")
 
                 // Venomous monsters can inflict poison with their name recorded as the source
                 val mLower = monster.name.lowercase()

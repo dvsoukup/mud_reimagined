@@ -14,6 +14,8 @@ import com.mudreimagined.features.items.RoomGroundRepository
 import com.mudreimagined.features.magic.InMemorySpellCatalogRepository
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.magic.SpellService
+import com.mudreimagined.features.messages.MessageCatalogRepository
+import com.mudreimagined.features.messages.PostgresMessageCatalogRepository
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.world.tick.WorldTickEngine
 import org.koin.dsl.module
@@ -24,12 +26,13 @@ val gameEngineModule = module {
     single<SpellCatalogRepository> { InMemorySpellCatalogRepository() }
     single<CharacterCatalogRepository> { InMemoryCharacterCatalogRepository() }
     single<PlayerRepository> { PostgresPlayerRepository(get()) }
+    single<MessageCatalogRepository> { PostgresMessageCatalogRepository(get()) }
 
     single { TerminalEmitter(get()) }
     single<CharacterService> { DefaultCharacterService(get(), get(), get(), get()) }
     single { MonsterService(get(), get(), get()) }
-    single { SpellService(get(), get(), get(), get(), get()) }
-    single { CombatService(get(), get(), get(), get()) }
+    single { SpellService(get(), get(), get(), get(), get(), get()) }
+    single { CombatService(get(), get(), get(), get(), get()) }
     single { ChatService(get(), get(), get(), get()) }
     single { RoomFormatter(get(), get(), get(), get(), get(), get()) }
     single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }

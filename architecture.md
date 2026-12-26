@@ -120,7 +120,7 @@ Incoming Request / Event
 - **`mud_reimagined_prod`** — Production database. Never target `prod` during local development.
 
 ### Schemas
-- `content` — Core static game reference data (`rooms`, `room_exits`, `items`, `monsters`, `spells`, `shops`, `character_races`, `character_classes`, and their normalized child tables).
+- `content` — Core static game reference data (`rooms`, `room_exits`, `items`, `monsters`, `spells` [casted player/mob spells only], `abilities` [non-casted item/monster/room/combat abilities], `messages_combat`, `messages_monsters`, `messages_spells`, `messages_items`, `messages_system`, `shops`, `character_races`, `character_classes`, and their normalized child tables).
 - `import` — Raw imported reference tables (read-only staging from legacy `.mdb` exports; never queried by runtime services).
 - `state` — Live account, character, world, and session state (`accounts`, `account_sessions`, `players`, `mobs`, `items`, `rooms`, `shops`, and their normalized child tables).
 

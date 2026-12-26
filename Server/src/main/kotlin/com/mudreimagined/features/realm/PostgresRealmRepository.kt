@@ -1,0 +1,648 @@
+package com.mudreimagined.features.realm
+
+import com.mudreimagined.shared.database.DataSourceProvider
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+
+/**
+ * PostgreSQL implementation of [RealmRepository] powering F-036 fresh realm generation,
+ * repeatable `import -> content` normalization, and non-destructive live content updates.
+ */
+class PostgresRealmRepository(
+    private val dataSourceProvider: DataSourceProvider,
+    private val importScriptPath: Path = Path.of("Database", "scripts", "import_to_content.sql"),
+) : RealmRepository {
+
+    companion object {
+        private const val ROOM_FLOOR_LOCATION_TYPE = 1
+        private const val GRAVEYARD_NAME_PATTERN =
+            "(?i)(graveyard|cemetary|cemetery|sanctuary|temple|shrine|revive|altar)"
+    }
+
+    /**
+     * Executes the repeatable `import_to_content.sql` script transactionally and returns
+     * resulting counts for the normalized `messages_*`, `spells`, and `abilities` tables.
+     */
+    override fun runImportToContentPipeline(): ImportPipelineReport {
+        val resolved = resolveImportScriptPath()
+            ?: error("Import-to-content SQL script not found at $importScriptPath")
+        val rawSql = Files.readString(resolved)
+        // Strip outer BEGIN;/COMMIT; because we control the JDBC transaction explicitly
+        val bodySql = rawSql
+            .replace(Regex("""(?im)^\s*BEGIN\s*;\s*$"""), "")
+            .replace(Regex("""(?im)^\s*COMMIT\s*;\s*$"""), "")
+
+        dataSourceProvider.getConnection().use { conn ->
+            conn.autoCommit = false
+            try {
+                conn.createStatement().use { stmt ->
+                    stmt.execute(bodySql)
+                }
+                val report = ImportPipelineReport(
+                    combatMessagesCount = queryCount(conn, "SELECT count(*) FROM content.messages_combat"),
+                    monsterMessagesCount = queryCount(conn, "SELECT count(*) FROM content.messages_monsters"),
+                    spellMessagesCount = queryCount(conn, "SELECT count(*) FROM content.messages_spells"),
+                    itemMessagesCount = queryCount(conn, "SELECT count(*) FROM content.messages_items"),
+                    systemMessagesCount = queryCount(conn, "SELECT count(*) FROM content.messages_system"),
+                    castedSpellsCount = queryCount(conn, "SELECT count(*) FROM content.spells"),
+                    abilitiesCount = queryCount(conn, "SELECT count(*) FROM content.abilities"),
+                )
+                conn.commit()
+                return report
+            } catch (e: Exception) {
+                conn.rollback()
+                throw e
+            } finally {
+                conn.autoCommit = true
+            }
+        }
+    }
+
+    /**
+     * Performs a transactional fresh realm hydration (F-036.1):
+     * - Preserves `state.accounts`
+     * - Closes active realm sessions cleanly
+     * - Rebuilds `state.rooms`, `state.room_currencies`, `state.shops`, `state.mobs`,
+     *   `state.mob_currencies`, and `state.items` (room-placed items) from `content.*`
+     * - Optionally resets existing `state.players` to starter spawn & full vitals
+     */
+    override fun generateFreshRealm(options: RealmGenerationOptions): RealmGenerationReport {
+        val importReport = if (options.runImportPipeline) runImportToContentPipeline() else null
+
+        dataSourceProvider.getConnection().use { conn ->
+            conn.autoCommit = false
+            try {
+                val preservedAccounts = queryCount(conn, "SELECT count(*) FROM state.accounts")
+
+                // Close any active realm sessions cleanly before rebuilding world state
+                conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        UPDATE state.account_sessions
+                        SET player_id = NULL, disconnected_at = COALESCE(disconnected_at, now())
+                        WHERE disconnected_at IS NULL OR player_id IS NOT NULL
+                        """.trimIndent(),
+                    )
+                    // Clear ephemeral world & combat state while keeping state.accounts intact
+                    stmt.executeUpdate("DELETE FROM state.corpse_currencies")
+                    stmt.executeUpdate("DELETE FROM state.corpses")
+                    stmt.executeUpdate("DELETE FROM state.deaths")
+                    stmt.executeUpdate("DELETE FROM state.gossips")
+                    stmt.executeUpdate("DELETE FROM state.mob_currencies")
+                    stmt.executeUpdate("DELETE FROM state.mobs")
+                    stmt.executeUpdate("DELETE FROM state.room_currencies")
+                    stmt.executeUpdate("DELETE FROM state.rooms")
+                    stmt.executeUpdate("DELETE FROM state.shops")
+                    stmt.executeUpdate("DELETE FROM state.player_worn_items")
+                    stmt.executeUpdate("DELETE FROM state.items")
+                }
+
+                // Refresh existing players to fresh realm spawn while preserving their account linkage
+                val refreshedPlayers = if (options.resetPlayersToSpawn) {
+                    val (spawnMap, spawnRoom) = resolveValidRoom(
+                        conn,
+                        options.defaultSpawnMapId,
+                        options.defaultSpawnRoomId,
+                    )
+                    conn.prepareStatement(
+                        """
+                        UPDATE state.players
+                        SET map_id = ?,
+                            room_id = ?,
+                            lives = ?,
+                            updated_at = now()
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.setInt(1, spawnMap)
+                        stmt.setInt(2, spawnRoom)
+                        stmt.setInt(3, RealmGenerationOptions.DEFAULT_STARTING_LIVES)
+                        stmt.executeUpdate()
+                    }
+                } else {
+                    0
+                }
+
+                // 1. Hydrate state.rooms from content.rooms
+                val hydratedRooms = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        INSERT INTO state.rooms (id, room_id, shop_id)
+                        SELECT r.id, r.id, r.shop_number
+                        FROM content.rooms r
+                        ORDER BY r.id
+                        """.trimIndent(),
+                    )
+                }
+
+                // 2. Hydrate state.room_currencies from content.room_hidden_currencies
+                val hydratedRoomCurrencies = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        INSERT INTO state.room_currencies (room_state_id, currency_type, is_hidden, amount)
+                        SELECT sr.id, rhc.currency_type, true, rhc.amount::bigint
+                        FROM content.room_hidden_currencies rhc
+                        JOIN state.rooms sr ON sr.room_id = rhc.room_id
+                        WHERE rhc.amount > 0
+                        """.trimIndent(),
+                    )
+                }
+
+                // 3. Hydrate state.shops from content.shops
+                val hydratedShops = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        INSERT INTO state.shops (shop_type_id)
+                        SELECT s.id
+                        FROM content.shops s
+                        ORDER BY s.id
+                        """.trimIndent(),
+                    )
+                }
+
+                // 4. Hydrate permanent NPCs into state.mobs from content.rooms + content.monsters
+                val hydratedMobs = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        INSERT INTO state.mobs (
+                            monster_id, map_id, room_id, home_map_id, home_room_id, current_hp, killed_at, name_modifier
+                        )
+                        SELECT
+                            m.id, r.map_number, r.room_number, r.map_number, r.room_number,
+                            GREATEST(m.hit_points, 1), NULL, ''
+                        FROM content.rooms r
+                        JOIN content.monsters m ON m.id = r.perm_npc_id
+                        WHERE r.perm_npc_id > 0
+                        """.trimIndent(),
+                    )
+                }
+
+                // 5. Hydrate state.mob_currencies from content.monster_currencies
+                val hydratedMobCurrencies = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        INSERT INTO state.mob_currencies (mob_id, currency_type, amount)
+                        SELECT sm.id, mc.currency_type, mc.amount::bigint
+                        FROM state.mobs sm
+                        JOIN content.monster_currencies mc ON mc.monster_id = sm.monster_id
+                        WHERE mc.amount > 0
+                        """.trimIndent(),
+                    )
+                }
+
+                // 6. Hydrate placed ground items into state.items from content.room_placed_items
+                val hydratedGroundItems = conn.prepareStatement(
+                    """
+                    INSERT INTO state.items (
+                        item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
+                    )
+                    SELECT
+                        ci.id, GREATEST(ci.uses, 0), ?, sr.id, 0, false
+                    FROM content.room_placed_items rpi
+                    JOIN content.rooms cr ON cr.map_number = rpi.map_number AND cr.room_number = rpi.room_number
+                    JOIN state.rooms sr ON sr.room_id = cr.id
+                    JOIN content.items ci ON ci.id = rpi.item_id
+                    """.trimIndent(),
+                ).use { stmt ->
+                    stmt.setInt(1, ROOM_FLOOR_LOCATION_TYPE)
+                    stmt.executeUpdate()
+                }
+
+                conn.commit()
+                return RealmGenerationReport(
+                    preservedAccounts = preservedAccounts,
+                    refreshedPlayers = refreshedPlayers,
+                    hydratedRooms = hydratedRooms,
+                    hydratedRoomCurrencies = hydratedRoomCurrencies,
+                    hydratedShops = hydratedShops,
+                    hydratedMobs = hydratedMobs,
+                    hydratedMobCurrencies = hydratedMobCurrencies,
+                    hydratedGroundItems = hydratedGroundItems,
+                    importReport = importReport,
+                )
+            } catch (e: Exception) {
+                conn.rollback()
+                throw e
+            } finally {
+                conn.autoCommit = true
+            }
+        }
+    }
+
+    /**
+     * Applies a non-destructive live content update (F-036.2) with full player & item state
+     * reconciliation (F-036.3) inside a single transaction.
+     */
+    override fun applyLiveContentUpdate(
+        defaultGraveyardMapId: Int,
+        defaultGraveyardRoomId: Int,
+    ): LiveContentUpdateReport {
+        dataSourceProvider.getConnection().use { conn ->
+            conn.autoCommit = false
+            try {
+                // 1. Add state.rooms for newly added content.rooms
+                val roomsAdded = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        INSERT INTO state.rooms (id, room_id, shop_id)
+                        SELECT cr.id, cr.id, cr.shop_number
+                        FROM content.rooms cr
+                        WHERE NOT EXISTS (SELECT 1 FROM state.rooms sr WHERE sr.room_id = cr.id)
+                        """.trimIndent(),
+                    )
+                }
+
+                // Sync shop_id on existing state.rooms if content.rooms.shop_number changed
+                conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        UPDATE state.rooms sr
+                        SET shop_id = cr.shop_number
+                        FROM content.rooms cr
+                        WHERE sr.room_id = cr.id AND sr.shop_id <> cr.shop_number
+                        """.trimIndent(),
+                    )
+                }
+
+                // Remove any state.rooms whose content room no longer exists
+                val roomsRemoved = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        DELETE FROM state.rooms sr
+                        WHERE NOT EXISTS (SELECT 1 FROM content.rooms cr WHERE cr.id = sr.room_id)
+                        """.trimIndent(),
+                    )
+                }
+
+                // 2. Reconcile shops (add new, remove deleted)
+                val shopsAdded = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        INSERT INTO state.shops (shop_type_id)
+                        SELECT cs.id
+                        FROM content.shops cs
+                        WHERE NOT EXISTS (SELECT 1 FROM state.shops ss WHERE ss.shop_type_id = cs.id)
+                        """.trimIndent(),
+                    )
+                }
+                val shopsRemoved = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        DELETE FROM state.shops ss
+                        WHERE NOT EXISTS (SELECT 1 FROM content.shops cs WHERE cs.id = ss.shop_type_id)
+                        """.trimIndent(),
+                    )
+                }
+
+                // 3. Reconcile mobs (remove mobs in deleted rooms or with deleted templates; spawn new perm NPCs)
+                val mobsRemoved = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        DELETE FROM state.mobs sm
+                        WHERE NOT EXISTS (SELECT 1 FROM content.monsters cm WHERE cm.id = sm.monster_id)
+                           OR NOT EXISTS (
+                               SELECT 1 FROM content.rooms cr
+                               WHERE cr.map_number = sm.map_id AND cr.room_number = sm.room_id
+                           )
+                        """.trimIndent(),
+                    )
+                }
+                val npcsSpawned = conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        INSERT INTO state.mobs (
+                            monster_id, map_id, room_id, home_map_id, home_room_id, current_hp, killed_at, name_modifier
+                        )
+                        SELECT
+                            cm.id, cr.map_number, cr.room_number, cr.map_number, cr.room_number,
+                            GREATEST(cm.hit_points, 1), NULL, ''
+                        FROM content.rooms cr
+                        JOIN content.monsters cm ON cm.id = cr.perm_npc_id
+                        WHERE cr.perm_npc_id > 0
+                          AND NOT EXISTS (
+                              SELECT 1 FROM state.mobs sm
+                              WHERE sm.monster_id = cm.id
+                                AND sm.home_map_id = cr.map_number
+                                AND sm.home_room_id = cr.room_number
+                          )
+                        """.trimIndent(),
+                    )
+                }
+
+                // 4. F-036.3 Player Room Reconciliation: divert players in invalid/removed rooms to nearest graveyard
+                val playersDiverted = reconcileDisplacedPlayers(conn, defaultGraveyardMapId, defaultGraveyardRoomId)
+
+                // 5. F-036.3 Item Reconciliation: remove deleted items, ungear incompatible worn items, clamp uses
+                val itemsReconciled = reconcileItemsAndEquipment(conn)
+
+                conn.commit()
+                return LiveContentUpdateReport(
+                    roomsAdded = roomsAdded,
+                    roomsRemoved = roomsRemoved,
+                    shopsAdded = shopsAdded,
+                    shopsRemoved = shopsRemoved,
+                    mobsRemoved = mobsRemoved,
+                    npcsSpawned = npcsSpawned,
+                    playersDiverted = playersDiverted,
+                    itemsReconciled = itemsReconciled,
+                )
+            } catch (e: Exception) {
+                conn.rollback()
+                throw e
+            } finally {
+                conn.autoCommit = true
+            }
+        }
+    }
+
+    /**
+     * Returns current counts across `state.*` and normalized `content.*` tables.
+     */
+    override fun getRealmStatus(): RealmStatusReport {
+        dataSourceProvider.getConnection().use { conn ->
+            return RealmStatusReport(
+                accountsCount = queryCount(conn, "SELECT count(*) FROM state.accounts"),
+                playersCount = queryCount(conn, "SELECT count(*) FROM state.players"),
+                stateRoomsCount = queryCount(conn, "SELECT count(*) FROM state.rooms"),
+                stateMobsCount = queryCount(conn, "SELECT count(*) FROM state.mobs"),
+                stateItemsCount = queryCount(conn, "SELECT count(*) FROM state.items"),
+                stateShopsCount = queryCount(conn, "SELECT count(*) FROM state.shops"),
+                contentRoomsCount = queryCount(conn, "SELECT count(*) FROM content.rooms"),
+                contentSpellsCount = queryCount(conn, "SELECT count(*) FROM content.spells"),
+                contentAbilitiesCount = queryCount(conn, "SELECT count(*) FROM content.abilities"),
+                messagesCombatCount = queryCount(conn, "SELECT count(*) FROM content.messages_combat"),
+                messagesMonstersCount = queryCount(conn, "SELECT count(*) FROM content.messages_monsters"),
+                messagesSpellsCount = queryCount(conn, "SELECT count(*) FROM content.messages_spells"),
+                messagesItemsCount = queryCount(conn, "SELECT count(*) FROM content.messages_items"),
+            )
+        }
+    }
+
+    private fun reconcileDisplacedPlayers(
+        conn: Connection,
+        defaultGraveyardMapId: Int,
+        defaultGraveyardRoomId: Int,
+    ): List<PlayerDiversion> {
+        data class DisplacedPlayer(val id: Int, val name: String, val mapId: Int, val roomId: Int)
+
+        val displaced = mutableListOf<DisplacedPlayer>()
+        conn.prepareStatement(
+            """
+            SELECT p.id, p.first_name, p.map_id, p.room_id
+            FROM state.players p
+            WHERE NOT EXISTS (
+                SELECT 1 FROM content.rooms cr
+                WHERE cr.map_number = p.map_id AND cr.room_number = p.room_id
+            )
+            ORDER BY p.id
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    displaced.add(
+                        DisplacedPlayer(
+                            id = rs.getInt("id"),
+                            name = rs.getString("first_name") ?: "Unknown",
+                            mapId = rs.getInt("map_id"),
+                            roomId = rs.getInt("room_id"),
+                        ),
+                    )
+                }
+            }
+        }
+
+        if (displaced.isEmpty()) return emptyList()
+
+        val diversions = mutableListOf<PlayerDiversion>()
+        for (p in displaced) {
+            val (gyMap, gyRoom, gyName) = findNearestGraveyard(
+                conn,
+                p.mapId,
+                p.roomId,
+                defaultGraveyardMapId,
+                defaultGraveyardRoomId,
+            )
+            conn.prepareStatement(
+                "UPDATE state.players SET map_id = ?, room_id = ?, updated_at = now() WHERE id = ?",
+            ).use { stmt ->
+                stmt.setInt(1, gyMap)
+                stmt.setInt(2, gyRoom)
+                stmt.setInt(3, p.id)
+                stmt.executeUpdate()
+            }
+            diversions.add(
+                PlayerDiversion(
+                    playerId = p.id,
+                    playerName = p.name,
+                    previousMapId = p.mapId,
+                    previousRoomId = p.roomId,
+                    graveyardMapId = gyMap,
+                    graveyardRoomId = gyRoom,
+                    graveyardName = gyName,
+                ),
+            )
+        }
+        return diversions
+    }
+
+    private fun findNearestGraveyard(
+        conn: Connection,
+        mapId: Int,
+        roomId: Int,
+        fallbackMapId: Int,
+        fallbackRoomId: Int,
+    ): Triple<Int, Int, String> {
+        // 1. Prefer nearest graveyard/sanctuary room on the same map, then any map
+        conn.prepareStatement(
+            """
+            SELECT map_number, room_number, COALESCE(name, 'Graveyard') AS room_name
+            FROM content.rooms
+            WHERE name ~* ?
+            ORDER BY (map_number = ?) DESC, abs(map_number - ?), abs(room_number - ?)
+            LIMIT 1
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.setString(1, GRAVEYARD_NAME_PATTERN)
+            stmt.setInt(2, mapId)
+            stmt.setInt(3, mapId)
+            stmt.setInt(4, roomId)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) {
+                    return Triple(
+                        rs.getInt("map_number"),
+                        rs.getInt("room_number"),
+                        rs.getString("room_name"),
+                    )
+                }
+            }
+        }
+
+        // 2. Fallback to configured default spawn room if valid, else first existing room
+        val (validMap, validRoom) = resolveValidRoom(conn, fallbackMapId, fallbackRoomId)
+        return Triple(validMap, validRoom, "Sanctuary ($validMap/$validRoom)")
+    }
+
+    private fun reconcileItemsAndEquipment(conn: Connection): List<ItemReconciliationEntry> {
+        val entries = mutableListOf<ItemReconciliationEntry>()
+
+        // 1. Remove state.items whose content.items template was deleted
+        val deletedItemIds = mutableListOf<Int>()
+        conn.prepareStatement(
+            """
+            SELECT si.id, si.item_type_id, w.player_id
+            FROM state.items si
+            LEFT JOIN state.player_worn_items w ON w.item_id = si.id
+            WHERE NOT EXISTS (SELECT 1 FROM content.items ci WHERE ci.id = si.item_type_id)
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val stateId = rs.getInt("id")
+                    val typeId = rs.getInt("item_type_id")
+                    val playerId = rs.getObject("player_id")?.let { (it as Number).toInt() }
+                    deletedItemIds.add(stateId)
+                    entries.add(
+                        ItemReconciliationEntry(
+                            playerId = playerId,
+                            itemStateId = stateId,
+                            itemTypeId = typeId,
+                            itemName = "Deleted Item #$typeId",
+                            action = ItemReconciliationAction.REMOVED_DELETED_ITEM,
+                            reason = "Item template $typeId removed from content.items",
+                        ),
+                    )
+                }
+            }
+        }
+        if (deletedItemIds.isNotEmpty()) {
+            conn.createStatement().use { stmt ->
+                stmt.executeUpdate(
+                    """
+                    DELETE FROM state.items si
+                    WHERE NOT EXISTS (SELECT 1 FROM content.items ci WHERE ci.id = si.item_type_id)
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        // 2. Ungear worn items that are no longer wearable or violate class/race/strength requirements
+        val wornIdsToUngear = mutableListOf<Int>()
+        conn.prepareStatement(
+            """
+            SELECT
+                w.id AS worn_id,
+                w.player_id,
+                si.id AS item_state_id,
+                ci.id AS item_type_id,
+                COALESCE(ci.name, 'Unknown Item') AS item_name,
+                CASE
+                    WHEN COALESCE(ci.worn_on, 0) <= 0 THEN 'Item is no longer wearable'
+                    WHEN EXISTS (SELECT 1 FROM content.item_allowed_classes iac WHERE iac.item_id = ci.id)
+                         AND NOT EXISTS (SELECT 1 FROM content.item_allowed_classes iac WHERE iac.item_id = ci.id AND iac.class_id = p.class_id)
+                         THEN 'Player class no longer permitted to wear item'
+                    WHEN EXISTS (SELECT 1 FROM content.item_allowed_races iar WHERE iar.item_id = ci.id)
+                         AND NOT EXISTS (SELECT 1 FROM content.item_allowed_races iar WHERE iar.item_id = ci.id AND iar.race_id = p.race_id)
+                         THEN 'Player race no longer permitted to wear item'
+                    WHEN ci.req_str > COALESCE(ps.base_value, 0)
+                         THEN 'Player strength below updated item requirement'
+                    ELSE NULL
+                END AS violation_reason
+            FROM state.player_worn_items w
+            JOIN state.players p ON p.id = w.player_id
+            JOIN state.items si ON si.id = w.item_id
+            JOIN content.items ci ON ci.id = si.item_type_id
+            LEFT JOIN state.player_stats ps ON ps.player_id = p.id AND ps.stat_key = 'strength'
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val reason = rs.getString("violation_reason") ?: continue
+                    wornIdsToUngear.add(rs.getInt("worn_id"))
+                    entries.add(
+                        ItemReconciliationEntry(
+                            playerId = rs.getInt("player_id"),
+                            itemStateId = rs.getInt("item_state_id"),
+                            itemTypeId = rs.getInt("item_type_id"),
+                            itemName = rs.getString("item_name"),
+                            action = ItemReconciliationAction.UNWORN_INCOMPATIBLE,
+                            reason = reason,
+                        ),
+                    )
+                }
+            }
+        }
+        if (wornIdsToUngear.isNotEmpty()) {
+            conn.prepareStatement("DELETE FROM state.player_worn_items WHERE id = ?").use { stmt ->
+                for (wornId in wornIdsToUngear) {
+                    stmt.setInt(1, wornId)
+                    stmt.addBatch()
+                }
+                stmt.executeBatch()
+            }
+        }
+
+        // 3. Clamp uses_left on items whose max uses decreased in content.items
+        conn.prepareStatement(
+            """
+            UPDATE state.items si
+            SET uses_left = ci.uses
+            FROM content.items ci
+            WHERE si.item_type_id = ci.id
+              AND ci.uses > 0
+              AND si.uses_left > ci.uses
+            RETURNING si.id, si.item_type_id, COALESCE(ci.name, 'Unknown Item') AS item_name
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    entries.add(
+                        ItemReconciliationEntry(
+                            playerId = null,
+                            itemStateId = rs.getInt("id"),
+                            itemTypeId = rs.getInt("item_type_id"),
+                            itemName = rs.getString("item_name"),
+                            action = ItemReconciliationAction.USES_CLAMPED,
+                            reason = "Clamped uses_left to updated content.items.uses",
+                        ),
+                    )
+                }
+            }
+        }
+
+        return entries
+    }
+
+    private fun resolveValidRoom(conn: Connection, preferredMapId: Int, preferredRoomId: Int): Pair<Int, Int> {
+        conn.prepareStatement(
+            "SELECT map_number, room_number FROM content.rooms WHERE map_number = ? AND room_number = ? LIMIT 1",
+        ).use { stmt ->
+            stmt.setInt(1, preferredMapId)
+            stmt.setInt(2, preferredRoomId)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) return rs.getInt("map_number") to rs.getInt("room_number")
+            }
+        }
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery("SELECT map_number, room_number FROM content.rooms ORDER BY id LIMIT 1").use { rs ->
+                if (rs.next()) return rs.getInt("map_number") to rs.getInt("room_number")
+            }
+        }
+        return preferredMapId to preferredRoomId
+    }
+
+    private fun resolveImportScriptPath(): Path? {
+        val candidates = listOf(
+            importScriptPath,
+            Path.of("..", "Database", "scripts", "import_to_content.sql"),
+        )
+        return candidates.firstOrNull { Files.isRegularFile(it) }
+    }
+
+    private fun queryCount(conn: Connection, sql: String): Int {
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery(sql).use { rs ->
+                return if (rs.next()) rs.getInt(1) else 0
+            }
+        }
+    }
+}

@@ -1,0 +1,253 @@
+package com.mudreimagined.features.database
+
+import com.mudreimagined.features.authentication.DefaultAccountService
+import com.mudreimagined.features.authentication.PostgresAccountRepository
+import com.mudreimagined.features.character.PersistedPlayer
+import com.mudreimagined.features.character.PostgresPlayerRepository
+import com.mudreimagined.features.messages.MessageFormatter
+import com.mudreimagined.features.messages.PostgresMessageCatalogRepository
+import com.mudreimagined.features.realm.DefaultRealmService
+import com.mudreimagined.features.realm.ItemReconciliationAction
+import com.mudreimagined.features.realm.PostgresRealmRepository
+import com.mudreimagined.shared.config.ServerConfig
+import com.mudreimagined.shared.database.HikariDataSourceProvider
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import java.util.UUID
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class RealmAndSchemaIntegrationTest {
+
+    private lateinit var dataSourceProvider: HikariDataSourceProvider
+    private lateinit var messageCatalog: PostgresMessageCatalogRepository
+    private lateinit var realmRepo: PostgresRealmRepository
+    private lateinit var realmService: DefaultRealmService
+    private lateinit var accountService: DefaultAccountService
+    private lateinit var playerRepo: PostgresPlayerRepository
+    private var dbAvailable = false
+
+    @BeforeAll
+    fun setUp() {
+        val config = ServerConfig.fromEnvironment()
+        dataSourceProvider = HikariDataSourceProvider(config.database)
+        dbAvailable = runCatching {
+            dataSourceProvider.getConnection().use { it.isValid(2) }
+        }.getOrDefault(false)
+
+        if (dbAvailable) {
+            messageCatalog = PostgresMessageCatalogRepository(dataSourceProvider)
+            realmRepo = PostgresRealmRepository(dataSourceProvider)
+            realmService = DefaultRealmService(realmRepo, messageCatalog)
+            accountService = DefaultAccountService(PostgresAccountRepository(dataSourceProvider))
+            playerRepo = PostgresPlayerRepository(dataSourceProvider)
+        }
+    }
+
+    @AfterAll
+    fun tearDown() {
+        if (::dataSourceProvider.isInitialized) {
+            dataSourceProvider.close()
+        }
+    }
+
+    @Test
+    fun `messages are normalized into domain tables and spells are separated from abilities`() {
+        assumeTrue(dbAvailable, "PostgreSQL not available")
+
+        val status = realmService.getRealmStatus()
+        assertTrue(status.messagesCombatCount > 1000, "content.messages_combat should be populated")
+        assertTrue(status.messagesMonstersCount > 1000, "content.messages_monsters should be populated")
+        assertTrue(status.messagesSpellsCount > 500, "content.messages_spells should be populated")
+        assertTrue(status.messagesItemsCount > 100, "content.messages_items should be populated")
+        assertTrue(status.contentSpellsCount in 500..800, "content.spells should hold casted player/mob spells only")
+        assertTrue(status.contentAbilitiesCount > 1000, "content.abilities should hold non-casted abilities")
+
+        // Verify legacy flat content.messages table no longer exists
+        dataSourceProvider.getConnection().use { conn ->
+            conn.prepareStatement(
+                "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'content' AND table_name = 'messages'",
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    rs.next()
+                    assertEquals(0, rs.getInt(1), "Legacy content.messages table should be dropped")
+                }
+            }
+        }
+
+        // Verify MessageCatalogRepository resolves real normalized messages from PostgreSQL
+        val spellBinding = messageCatalog.getSpellBinding(1) // magic missile
+        assertNotNull(spellBinding, "Spell #1 binding should be loaded")
+        val deathLine = MessageFormatter.formatMonsterDeath(messageCatalog, 1, "Monster")
+        assertTrue(deathLine.isNotBlank())
+    }
+
+    @Test
+    fun `live content update diverts players in invalid rooms to nearest graveyard and reconciles incompatible worn items`() {
+        assumeTrue(dbAvailable, "PostgreSQL not available")
+
+        val suffix = UUID.randomUUID().toString().take(8)
+        val account = accountService.registerAccount("f036-$suffix@example.com", "hash").getOrThrow()
+        var createdItemStateId: Int? = null
+        var deletedItemStateId: Int? = null
+
+        try {
+            // 1. Create a player placed in a non-existent (removed) room (map 1, room 999999) with low strength (10)
+            val player = playerRepo.createPlayer(
+                PersistedPlayer(
+                    id = 0,
+                    accountId = account.id,
+                    firstName = "Displaced$suffix",
+                    lastName = "Tester",
+                    raceId = 1,
+                    classId = 1,
+                    level = 1,
+                    experience = 0L,
+                    currentHp = 25,
+                    hpRollSum = 10,
+                    currentMana = 0,
+                    maxMana = 0,
+                    mapId = 1,
+                    roomId = 999999,
+                    lives = 9,
+                    characterPoints = 0,
+                    alignment = 0f,
+                    minEvilPoints = 0,
+                    minutesInGame = 0,
+                    kills = 0,
+                    pvpDeaths = 0,
+                    pvpScore = 0,
+                    rerolled = false,
+                    fromReroll = false,
+                    sysPowers = false,
+                    stats = mapOf(
+                        "strength" to 10,
+                        "agility" to 50,
+                        "health" to 50,
+                        "intellect" to 50,
+                        "willpower" to 50,
+                        "charm" to 50,
+                    ),
+                    characteristics = emptyMap(),
+                    settings = emptyMap(),
+                    knownSpellIds = emptySet(),
+                    grantedAbilities = emptyList(),
+                    currencies = emptyMap(),
+                    ignoredPlayerIds = emptySet(),
+                ),
+            ).getOrThrow()
+
+            // 2. Equip a real high-strength item (req_str > 10) AND an item referencing a deleted item_type_id
+            dataSourceProvider.getConnection().use { conn ->
+                var highStrItemTypeId = 0
+                conn.createStatement().use { stmt ->
+                    stmt.executeQuery("SELECT id FROM content.items WHERE req_str > 20 AND worn_on > 0 LIMIT 1").use { rs ->
+                        if (rs.next()) highStrItemTypeId = rs.getInt(1)
+                    }
+                }
+                assertTrue(highStrItemTypeId > 0, "Expected at least one wearable item with req_str > 20")
+
+                conn.prepareStatement(
+                    "INSERT INTO state.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (?, 0, 2, ?, ?, false) RETURNING id",
+                ).use { stmt ->
+                    stmt.setInt(1, highStrItemTypeId)
+                    stmt.setInt(2, player.id)
+                    stmt.setInt(3, player.id)
+                    stmt.executeQuery().use { rs ->
+                        rs.next()
+                        createdItemStateId = rs.getInt(1)
+                    }
+                }
+                conn.prepareStatement(
+                    "INSERT INTO state.player_worn_items (player_id, item_id, wear_slot) VALUES (?, ?, 'worn')",
+                ).use { stmt ->
+                    stmt.setInt(1, player.id)
+                    stmt.setInt(2, createdItemStateId!!)
+                    stmt.executeUpdate()
+                }
+
+                // Also insert a state.items row referencing a deleted item template (-99999)
+                conn.prepareStatement(
+                    "INSERT INTO state.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (-99999, 1, 2, ?, ?, false) RETURNING id",
+                ).use { stmt ->
+                    stmt.setInt(1, player.id)
+                    stmt.setInt(2, player.id)
+                    stmt.executeQuery().use { rs ->
+                        rs.next()
+                        deletedItemStateId = rs.getInt(1)
+                    }
+                }
+            }
+
+            // 3. Run F-036.2 / F-036.3 non-destructive live content update
+            val report = realmService.applyLiveContentUpdate()
+
+            // Verify player was diverted from invalid room 1/999999 to a valid graveyard room
+            val diversion = report.playersDiverted.firstOrNull { it.playerId == player.id }
+            assertNotNull(diversion, "Displaced player should be diverted to nearest graveyard")
+            assertEquals(1, diversion.previousMapId)
+            assertEquals(999999, diversion.previousRoomId)
+            val updatedPlayer = playerRepo.findById(player.id)!!
+            assertEquals(diversion.graveyardMapId, updatedPlayer.mapId)
+            assertEquals(diversion.graveyardRoomId, updatedPlayer.roomId)
+
+            // Verify incompatible worn item was ungeared (removed from player_worn_items) and deleted item was removed
+            assertTrue(
+                report.itemsReconciled.any {
+                    it.itemStateId == createdItemStateId && it.action == ItemReconciliationAction.UNWORN_INCOMPATIBLE
+                },
+                "High-STR item should be ungeared from low-STR player",
+            )
+            assertTrue(
+                report.itemsReconciled.any {
+                    it.itemStateId == deletedItemStateId && it.action == ItemReconciliationAction.REMOVED_DELETED_ITEM
+                },
+                "Item referencing deleted template should be removed",
+            )
+
+            // Verify ungeared item still exists safely in state.items inventory
+            dataSourceProvider.getConnection().use { conn ->
+                conn.prepareStatement("SELECT count(*) FROM state.items WHERE id = ?").use { stmt ->
+                    stmt.setInt(1, createdItemStateId!!)
+                    stmt.executeQuery().use { rs ->
+                        rs.next()
+                        assertEquals(1, rs.getInt(1), "Ungeared item should remain in player inventory")
+                    }
+                }
+                conn.prepareStatement("SELECT count(*) FROM state.player_worn_items WHERE item_id = ?").use { stmt ->
+                    stmt.setInt(1, createdItemStateId!!)
+                    stmt.executeQuery().use { rs ->
+                        rs.next()
+                        assertEquals(0, rs.getInt(1), "Ungeared item should no longer be worn")
+                    }
+                }
+                conn.prepareStatement("SELECT count(*) FROM state.items WHERE id = ?").use { stmt ->
+                    stmt.setInt(1, deletedItemStateId!!)
+                    stmt.executeQuery().use { rs ->
+                        rs.next()
+                        assertFalse(rs.getInt(1) > 0, "Deleted-template item should be removed")
+                    }
+                }
+            }
+        } finally {
+            dataSourceProvider.getConnection().use { conn ->
+                createdItemStateId?.let { id ->
+                    conn.prepareStatement("DELETE FROM state.items WHERE id = ?").use { stmt ->
+                        stmt.setInt(1, id)
+                        stmt.executeUpdate()
+                    }
+                }
+                conn.prepareStatement("DELETE FROM state.accounts WHERE id = ?").use { stmt ->
+                    stmt.setInt(1, account.id)
+                    stmt.executeUpdate()
+                }
+            }
+        }
+    }
+}
