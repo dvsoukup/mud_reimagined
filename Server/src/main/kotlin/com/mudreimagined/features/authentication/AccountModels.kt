@@ -2,18 +2,40 @@ package com.mudreimagined.features.authentication
 
 import java.time.Instant
 
+/**
+ * Core player account entity backing email login, 2FA, and up to 20 characters.
+ */
 data class Account(
     val id: Int,
     val email: String,
     val passwordHash: String,
-    val status: String = "active",
+    val displayName: String = "",
+    val status: String = ACTIVE_STATUS,
     val isSysop: Boolean = false,
+    val totpSecret: String? = null,
+    val totpEnabled: Boolean = false,
     val lastKnownIp: String? = null,
     val createdAt: Instant = Instant.now(),
     val updatedAt: Instant = Instant.now(),
     val lastLoginAt: Instant? = null,
+) {
+    companion object {
+        const val ACTIVE_STATUS = "active"
+    }
+}
+
+/**
+ * Enrollment payload returned when an account initiates TOTP 2FA setup.
+ */
+data class TwoFactorSetup(
+    val secret: String,
+    val provisioningUri: String,
 )
 
+/**
+ * Active or historical authentication session for an account, optionally bound to
+ * at most one character currently logged into the game realm.
+ */
 data class AccountSession(
     val id: Int,
     val accountId: Int,
@@ -25,6 +47,9 @@ data class AccountSession(
     val disconnectedAt: Instant?,
 )
 
+/**
+ * Lightweight character summary displayed on the account character selection screen.
+ */
 data class AccountCharacterSummary(
     val playerId: Int,
     val accountId: Int,

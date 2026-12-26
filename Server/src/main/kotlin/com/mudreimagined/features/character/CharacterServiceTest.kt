@@ -1,5 +1,6 @@
 package com.mudreimagined.features.character
 
+import com.mudreimagined.features.authentication.ConfigurableProfanityFilter
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.WearSlot
 import com.mudreimagined.features.magic.InMemorySpellCatalogRepository
@@ -11,13 +12,16 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Unit tests for [DefaultCharacterService] using in-memory catalog repositories and message bus.
+ * Unit tests for [DefaultCharacterService] and [InMemoryCharacterCatalogRepository]
+ * covering all 11 initial playable races, custom stat validation, appearance persistence,
+ * profanity checks, equipment, consumables, and level-up progression.
  */
 class CharacterServiceTest {
 
@@ -25,7 +29,7 @@ class CharacterServiceTest {
         private const val FIRST_SESSION_ID = "char-sess-1"
         private const val SECOND_SESSION_ID = "char-sess-2"
         private const val CUSTOM_CHARACTER_NAME = "Valen"
-        private const val MAGE_CLASS_ID = 3
+        private const val MAGE_CLASS_ID = 2
         private const val HUMAN_RACE_ID = 1
         private const val TWO_HANDED_AXE_ITEM_ID = 7
         private const val BUCKLER_ITEM_ID = 13
@@ -41,20 +45,187 @@ class CharacterServiceTest {
         private const val LEVEL_TWO = 2
         private const val EXPECTED_CHARACTER_STATE_EVENT = "character.state"
         private const val EVENT_TIMEOUT_MS = 2_000L
+        private const val EXPECTED_INITIAL_RACE_COUNT = 11
+        private const val TEST_ACCOUNT_ID = 42
+        private const val PERSISTED_PLAYER_ID = 700
+    }
+
+    /**
+     * In-memory fake [PlayerRepository] for testing persistence hooks and DB-unavailable fallback.
+     */
+    private class FakePlayerRepository(private val failOnCreate: Boolean = false) : PlayerRepository {
+        val createdPlayers = mutableListOf<PersistedPlayer>()
+
+        override fun findById(playerId: Int): PersistedPlayer? = createdPlayers.firstOrNull { it.id == playerId }
+
+        override fun findByAccountId(accountId: Int): List<PersistedPlayer> =
+            createdPlayers.filter { it.accountId == accountId }
+
+        override fun createPlayer(player: PersistedPlayer): Result<PersistedPlayer> {
+            if (failOnCreate) {
+                throw IllegalStateException("Simulated database outage")
+            }
+            val saved = player.copy(id = PERSISTED_PLAYER_ID + createdPlayers.size)
+            createdPlayers.add(saved)
+            return Result.success(saved)
+        }
+
+        override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String) = Unit
+        override fun upsertCharacteristic(playerId: Int, key: String, value: String) = Unit
+        override fun upsertStat(playerId: Int, statKey: String, baseValue: Int) = Unit
+        override fun addKnownSpell(playerId: Int, spellId: Int) = Unit
+        override fun setCurrency(playerId: Int, currencyType: String, amount: Long) = Unit
     }
 
     /**
      * Builds a fresh [DefaultCharacterService] backed by in-memory catalogs and message bus.
      */
-    private fun createService(): Pair<DefaultCharacterService, InMemoryMessageBus> {
+    private fun createService(
+        playerRepository: PlayerRepository? = null,
+    ): Pair<DefaultCharacterService, InMemoryMessageBus> {
         val bus = InMemoryMessageBus()
         val service = DefaultCharacterService(
             catalog = InMemoryCharacterCatalogRepository(),
             itemCatalog = InMemoryItemCatalogRepository(),
             spellCatalog = InMemorySpellCatalogRepository(),
             messageBus = bus,
+            profanityFilter = ConfigurableProfanityFilter(),
+            playerRepository = playerRepository,
         )
         return service to bus
+    }
+
+    /**
+     * Verifies all 11 initial playable races exist with valid stat bounds and non-zero CP pools.
+     */
+    @Test
+    fun `catalog contains all 11 initial playable races with valid stat bounds`() {
+        val catalog = InMemoryCharacterCatalogRepository()
+        val races = catalog.allRaces()
+        assertEquals(EXPECTED_INITIAL_RACE_COUNT, races.size)
+
+        val expectedNames = listOf(
+            "Human", "Elf", "Half-Elf", "Orc", "Ogre", "Night-Elf",
+            "Gnome", "Dwarf", "Gaunt-One", "Nekojin", "Half-Orc",
+        )
+        for (raceName in expectedNames) {
+            val race = catalog.findRace(raceName)
+            assertNotNull(race, "Expected race '$raceName' to be defined in catalog")
+            assertTrue(race.maxStats.strength > race.minStats.strength)
+            assertTrue(race.maxStats.intellect > race.minStats.intellect)
+            assertTrue(race.maxStats.willpower > race.minStats.willpower)
+            assertTrue(race.maxStats.agility > race.minStats.agility)
+            assertTrue(race.maxStats.health > race.minStats.health)
+            assertTrue(race.maxStats.charm > race.minStats.charm)
+            assertTrue(race.baseCp > 0)
+        }
+    }
+
+    /**
+     * Verifies custom stat allocation validates min/max bounds and race CP pool,
+     * preserves leftover CP, applies appearance, persists to PlayerRepository, and blocks profanity.
+     */
+    @Test
+    fun `createOrReroll validates custom stats, profanity, appearance, and persistence`() {
+        val fakeRepo = FakePlayerRepository()
+        val (service, _) = createService(playerRepository = fakeRepo)
+        val catalog = InMemoryCharacterCatalogRepository()
+        val nekojins = catalog.findRace("Nekojin")!!
+
+        // Offensive character name is rejected
+        assertFailsWith<IllegalArgumentException> {
+            service.createOrReroll(
+                sessionId = FIRST_SESSION_ID,
+                name = "Sh1tLord",
+                raceId = nekojins.id,
+                classId = MAGE_CLASS_ID,
+                lawful = false,
+            )
+        }
+
+        // Stat below race minimum fails
+        val belowMin = nekojins.minStats.copy(strength = nekojins.minStats.strength - 1)
+        assertFailsWith<IllegalArgumentException> {
+            service.createOrReroll(
+                sessionId = FIRST_SESSION_ID,
+                name = "Kira",
+                raceId = nekojins.id,
+                classId = MAGE_CLASS_ID,
+                lawful = false,
+                customStats = belowMin,
+            )
+        }
+
+        // Spending more than race baseCp fails
+        val overBudget = nekojins.minStats.copy(agility = nekojins.minStats.agility + nekojins.baseCp + 1)
+        assertFailsWith<IllegalArgumentException> {
+            service.createOrReroll(
+                sessionId = FIRST_SESSION_ID,
+                name = "Kira",
+                raceId = nekojins.id,
+                classId = MAGE_CLASS_ID,
+                lawful = false,
+                customStats = overBudget,
+            )
+        }
+
+        // Valid custom stats spending 20 of Nekojin's 34 CP leaves 14 unspent CP
+        val validCustomStats = nekojins.minStats.copy(
+            agility = nekojins.minStats.agility + 12,
+            intellect = nekojins.minStats.intellect + 8,
+        )
+        val appearance = CharacterAppearance(
+            gender = "female",
+            hairStyle = "braided",
+            hairColor = "silver",
+            eyeColor = "amber",
+            skinTone = "tawny",
+            build = "lithe",
+        )
+
+        val created = service.createOrReroll(
+            sessionId = FIRST_SESSION_ID,
+            name = "Kira Moonclaw",
+            raceId = nekojins.id,
+            classId = MAGE_CLASS_ID,
+            lawful = true,
+            customStats = validCustomStats,
+            appearance = appearance,
+            accountId = TEST_ACCOUNT_ID,
+        )
+
+        assertEquals("Kira Moonclaw", created.name)
+        assertEquals("Nekojin", created.race.name)
+        assertEquals(validCustomStats, created.baseStats)
+        assertEquals(nekojins.baseCp - 20, created.characterPoints)
+        assertEquals(appearance, created.appearance)
+        assertEquals(DefaultCharacterService.SPAWN_ROOM_ID, created.roomId)
+        assertEquals(PERSISTED_PLAYER_ID, created.persistedPlayerId)
+        assertEquals(1, fakeRepo.createdPlayers.size)
+        assertEquals("silver", fakeRepo.createdPlayers.first().characteristics[CharacterAppearance.KEY_HAIR_COLOR])
+        assertEquals("lithe", fakeRepo.createdPlayers.first().characteristics[CharacterAppearance.KEY_BUILD])
+    }
+
+    /**
+     * Verifies character creation gracefully falls back to in-memory play if PostgreSQL is unavailable.
+     */
+    @Test
+    fun `createOrReroll falls back gracefully when player repository throws`() {
+        val failingRepo = FakePlayerRepository(failOnCreate = true)
+        val (service, _) = createService(playerRepository = failingRepo)
+
+        val created = service.createOrReroll(
+            sessionId = FIRST_SESSION_ID,
+            name = "OfflineHero",
+            raceId = HUMAN_RACE_ID,
+            classId = MAGE_CLASS_ID,
+            lawful = false,
+            accountId = TEST_ACCOUNT_ID,
+        )
+
+        assertEquals("OfflineHero", created.name)
+        assertNull(created.persistedPlayerId)
+        assertEquals(DefaultCharacterService.SPAWN_ROOM_ID, created.roomId)
     }
 
     /**

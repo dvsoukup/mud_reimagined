@@ -1,17 +1,17 @@
 package com.mudreimagined.features.authentication
 
-import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Unit tests for [DefaultAccountService] using an in-memory fake [AccountRepository]
- * so account registration, login, character cap, and realm session rules are verified
- * without a live PostgreSQL database.
+ * Unit tests for [DefaultAccountService] using [InMemoryAccountRepository]
+ * so account registration, salted password verification, TOTP 2FA, profanity filtering,
+ * 20-character cap, and single active realm character rules are verified without PostgreSQL.
  */
 class AccountServiceTest {
 
@@ -19,178 +19,164 @@ class AccountServiceTest {
         private const val VALID_EMAIL = "Hero@Example.com"
         private const val NORMALIZED_EMAIL = "hero@example.com"
         private const val INVALID_EMAIL = "not-an-email"
-        private const val PASSWORD_HASH = "hashed-secret-value"
+        private const val OFFENSIVE_EMAIL = "sh1thead@example.com"
+        private const val VALID_PASSWORD = "DragonPassword#2026"
+        private const val SHORT_PASSWORD = "short"
+        private const val WRONG_PASSWORD = "WrongPassword#2026"
+        private const val VALID_DISPLAY_NAME = "Aldric"
+        private const val OFFENSIVE_DISPLAY_NAME = "f.u.c.k_hero"
         private const val CLIENT_IP = "127.0.0.1"
         private const val FIRST_PLAYER_ID = 101
         private const val SECOND_PLAYER_ID = 102
         private const val SUSPENDED_STATUS = "suspended"
-        private const val BELOW_CAP_CHARACTER_COUNT = AccountService.MAX_CHARACTERS_PER_ACCOUNT - 1
+        private const val TEST_PBKDF2_ITERATIONS = 5_000
+    }
+
+    private fun createFixture(): Triple<DefaultAccountService, InMemoryAccountRepository, Rfc6238TotpAuthenticator> {
+        val repository = InMemoryAccountRepository()
+        val hasher = Pbkdf2PasswordHasher(iterations = TEST_PBKDF2_ITERATIONS)
+        val totp = Rfc6238TotpAuthenticator()
+        val profanityFilter = ConfigurableProfanityFilter()
+        val service = DefaultAccountService(
+            accountRepository = repository,
+            passwordHasher = hasher,
+            totpAuthenticator = totp,
+            profanityFilter = profanityFilter,
+        )
+        return Triple(service, repository, totp)
     }
 
     /**
-     * In-memory fake implementation of [AccountRepository] for deterministic unit testing.
-     */
-    private class FakeAccountRepository : AccountRepository {
-        private var nextAccountId = 1
-        private var nextSessionId = 1
-        val accounts = mutableListOf<Account>()
-        val sessions = mutableListOf<AccountSession>()
-        val characterCounts = mutableMapOf<Int, Int>()
-        val characterSummaries = mutableMapOf<Int, List<AccountCharacterSummary>>()
-        var lastLoginUpdateCount = 0
-
-        override fun createAccount(email: String, passwordHash: String, isSysop: Boolean): Account {
-            val account = Account(
-                id = nextAccountId++,
-                email = email,
-                passwordHash = passwordHash,
-                isSysop = isSysop,
-            )
-            accounts.add(account)
-            return account
-        }
-
-        override fun findById(accountId: Int): Account? = accounts.firstOrNull { it.id == accountId }
-
-        override fun findByEmail(email: String): Account? =
-            accounts.firstOrNull { it.email.equals(email.trim(), ignoreCase = true) }
-
-        override fun updateLastLogin(accountId: Int, ipAddress: String?) {
-            lastLoginUpdateCount += 1
-        }
-
-        override fun countCharacters(accountId: Int): Int = characterCounts[accountId] ?: 0
-
-        override fun listCharacters(accountId: Int): List<AccountCharacterSummary> =
-            characterSummaries[accountId] ?: emptyList()
-
-        override fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession {
-            val now = Instant.now()
-            val session = AccountSession(
-                id = nextSessionId++,
-                accountId = accountId,
-                playerId = null,
-                sessionToken = sessionToken,
-                ipAddress = ipAddress,
-                connectedAt = now,
-                lastActivityAt = now,
-                disconnectedAt = null,
-            )
-            sessions.add(session)
-            return session
-        }
-
-        override fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession> {
-            val index = sessions.indexOfFirst {
-                it.sessionToken == sessionToken && it.accountId == accountId && it.disconnectedAt == null
-            }
-            if (index < 0) {
-                return Result.failure(IllegalStateException("Active session not found for account."))
-            }
-            val updated = sessions[index].copy(playerId = playerId, lastActivityAt = Instant.now())
-            sessions[index] = updated
-            return Result.success(updated)
-        }
-
-        override fun leaveRealm(sessionToken: String) {
-            val index = sessions.indexOfFirst { it.sessionToken == sessionToken && it.disconnectedAt == null }
-            if (index >= 0) {
-                sessions[index] = sessions[index].copy(playerId = null)
-            }
-        }
-
-        override fun disconnectSession(sessionToken: String) {
-            val index = sessions.indexOfFirst { it.sessionToken == sessionToken && it.disconnectedAt == null }
-            if (index >= 0) {
-                sessions[index] = sessions[index].copy(playerId = null, disconnectedAt = Instant.now())
-            }
-        }
-
-        override fun findActiveRealmSession(accountId: Int): AccountSession? =
-            sessions.firstOrNull {
-                it.accountId == accountId && it.disconnectedAt == null && it.playerId != null
-            }
-
-        override fun findSessionByToken(sessionToken: String): AccountSession? =
-            sessions.firstOrNull { it.sessionToken == sessionToken }
-    }
-
-    /**
-     * Verifies that [DefaultAccountService.registerAccount] normalizes valid emails
-     * and rejects blank, malformed, or duplicate emails.
+     * Verifies registration normalizes emails, hashes passwords, enforces profanity checks
+     * on both display name and email local-part, and rejects invalid/duplicate registrations.
      */
     @Test
-    fun `registerAccount normalizes email and rejects invalid or duplicate registrations`() {
-        val repository = FakeAccountRepository()
-        val service = DefaultAccountService(repository)
+    fun `registerAccount validates email, password, profanity, and uniqueness`() {
+        val (service, _, _) = createFixture()
 
-        val invalidResult = service.registerAccount(INVALID_EMAIL, PASSWORD_HASH)
-        assertTrue(invalidResult.isFailure)
+        assertTrue(service.registerAccount(INVALID_EMAIL, VALID_PASSWORD).isFailure)
+        assertTrue(service.registerAccount("   ", VALID_PASSWORD).isFailure)
+        assertTrue(service.registerAccount(VALID_EMAIL, SHORT_PASSWORD).isFailure)
+        assertTrue(service.registerAccount(OFFENSIVE_EMAIL, VALID_PASSWORD).isFailure)
+        assertTrue(service.registerAccount(VALID_EMAIL, VALID_PASSWORD, OFFENSIVE_DISPLAY_NAME).isFailure)
 
-        val blankResult = service.registerAccount("   ", PASSWORD_HASH)
-        assertTrue(blankResult.isFailure)
+        val created = service.registerAccount("  $VALID_EMAIL  ", VALID_PASSWORD, VALID_DISPLAY_NAME).getOrThrow()
+        assertEquals(NORMALIZED_EMAIL, created.email)
+        assertEquals(VALID_DISPLAY_NAME, created.displayName)
+        assertNotEquals(VALID_PASSWORD, created.passwordHash)
+        assertTrue(created.passwordHash.startsWith("pbkdf2_sha256$"))
 
-        val createdResult = service.registerAccount("  $VALID_EMAIL  ", PASSWORD_HASH)
-        assertTrue(createdResult.isSuccess)
-        assertEquals(NORMALIZED_EMAIL, createdResult.getOrThrow().email)
-
-        val duplicateResult = service.registerAccount(NORMALIZED_EMAIL, PASSWORD_HASH)
-        assertTrue(duplicateResult.isFailure)
+        assertTrue(service.registerAccount(NORMALIZED_EMAIL, VALID_PASSWORD).isFailure)
     }
 
     /**
-     * Verifies that [DefaultAccountService.login] succeeds for active accounts,
-     * updates last-login metadata, and rejects missing or non-active accounts.
+     * Verifies login checks salted password hashes and rejects unknown, wrong-password, or suspended accounts.
      */
     @Test
-    fun `login creates session for active account and rejects unknown or suspended accounts`() {
-        val repository = FakeAccountRepository()
-        val service = DefaultAccountService(repository)
+    fun `login verifies password hash and rejects unknown, wrong password, or suspended accounts`() {
+        val (service, repository, _) = createFixture()
 
-        val missingResult = service.login(NORMALIZED_EMAIL, CLIENT_IP)
-        assertTrue(missingResult.isFailure)
+        assertTrue(service.login(NORMALIZED_EMAIL, VALID_PASSWORD, ipAddress = CLIENT_IP).isFailure)
 
-        val activeAccount = service.registerAccount(NORMALIZED_EMAIL, PASSWORD_HASH).getOrThrow()
-        val loginResult = service.login(VALID_EMAIL, CLIENT_IP)
+        val activeAccount = service.registerAccount(NORMALIZED_EMAIL, VALID_PASSWORD).getOrThrow()
+        assertTrue(service.login(NORMALIZED_EMAIL, WRONG_PASSWORD, ipAddress = CLIENT_IP).isFailure)
+
+        val loginResult = service.login(VALID_EMAIL, VALID_PASSWORD, ipAddress = CLIENT_IP)
         assertTrue(loginResult.isSuccess)
         assertEquals(activeAccount.id, loginResult.getOrThrow().accountId)
-        assertEquals(1, repository.lastLoginUpdateCount)
 
-        val suspendedIndex = repository.accounts.indexOfFirst { it.id == activeAccount.id }
-        repository.accounts[suspendedIndex] = activeAccount.copy(status = SUSPENDED_STATUS)
-        val suspendedResult = service.login(NORMALIZED_EMAIL, CLIENT_IP)
-        assertTrue(suspendedResult.isFailure)
+        repository.updateAccountStatus(activeAccount.id, SUSPENDED_STATUS)
+        assertTrue(service.login(NORMALIZED_EMAIL, VALID_PASSWORD, ipAddress = CLIENT_IP).isFailure)
     }
 
     /**
-     * Verifies that [DefaultAccountService.canCreateCharacter] enforces the maximum
-     * character cap per account.
+     * Verifies TOTP 2FA setup, verification activation, and enforcement during login.
      */
     @Test
-    fun `canCreateCharacter enforces maximum characters per account`() {
-        val repository = FakeAccountRepository()
-        val service = DefaultAccountService(repository)
-        val account = service.registerAccount(NORMALIZED_EMAIL, PASSWORD_HASH).getOrThrow()
+    fun `enableTwoFactor and verifyAndActivateTwoFactor enforce 6-digit TOTP on login`() {
+        val (service, _, totp) = createFixture()
+        val account = service.registerAccount(NORMALIZED_EMAIL, VALID_PASSWORD).getOrThrow()
 
-        repository.characterCounts[account.id] = BELOW_CAP_CHARACTER_COUNT
-        assertTrue(service.canCreateCharacter(account.id))
+        // Verifying before setup fails
+        assertTrue(service.verifyAndActivateTwoFactor(account.id, "000000").isFailure)
 
-        repository.characterCounts[account.id] = AccountService.MAX_CHARACTERS_PER_ACCOUNT
-        assertFalse(service.canCreateCharacter(account.id))
+        val setup = service.enableTwoFactor(account.id).getOrThrow()
+        assertTrue(setup.provisioningUri.startsWith("otpauth://totp/"))
+        assertTrue(setup.secret.isNotBlank())
+
+        // Wrong code does not activate 2FA
+        assertTrue(service.verifyAndActivateTwoFactor(account.id, "000000").isFailure)
+
+        val validCode = totp.generateCode(setup.secret)
+        assertTrue(service.verifyAndActivateTwoFactor(account.id, validCode).isSuccess)
+
+        // Login without code or with invalid code must fail once 2FA is active
+        val missingCodeLogin = service.login(NORMALIZED_EMAIL, VALID_PASSWORD, totpCode = null, ipAddress = CLIENT_IP)
+        assertTrue(missingCodeLogin.isFailure)
+        assertEquals(DefaultAccountService.TOTP_REQUIRED_MESSAGE, missingCodeLogin.exceptionOrNull()?.message)
+
+        assertTrue(service.login(NORMALIZED_EMAIL, VALID_PASSWORD, totpCode = "000000", ipAddress = CLIENT_IP).isFailure)
+
+        // Login with valid TOTP code succeeds
+        val freshCode = totp.generateCode(setup.secret)
+        val okLogin = service.login(NORMALIZED_EMAIL, VALID_PASSWORD, totpCode = freshCode, ipAddress = CLIENT_IP)
+        assertTrue(okLogin.isSuccess)
     }
 
     /**
-     * Verifies that [DefaultAccountService.enterRealm], [DefaultAccountService.leaveRealm],
-     * and [DefaultAccountService.logout] enforce the single active realm character constraint.
+     * Verifies [DefaultAccountService.canCreateCharacter] enforces the 20-character cap per account.
+     */
+    @Test
+    fun `canCreateCharacter enforces maximum 20 characters per account`() {
+        val (service, repository, _) = createFixture()
+        val account = service.registerAccount(NORMALIZED_EMAIL, VALID_PASSWORD).getOrThrow()
+
+        for (index in 1 until AccountService.MAX_CHARACTERS_PER_ACCOUNT) {
+            repository.addCharacter(
+                AccountCharacterSummary(
+                    playerId = index,
+                    accountId = account.id,
+                    firstName = "Hero$index",
+                    lastName = "",
+                    raceId = 1,
+                    classId = 1,
+                    level = 1,
+                    mapId = 1,
+                    roomId = 1382,
+                ),
+            )
+        }
+        assertTrue(service.canCreateCharacter(account.id))
+        assertEquals(AccountService.MAX_CHARACTERS_PER_ACCOUNT - 1, service.listCharacters(account.id).size)
+
+        repository.addCharacter(
+            AccountCharacterSummary(
+                playerId = AccountService.MAX_CHARACTERS_PER_ACCOUNT,
+                accountId = account.id,
+                firstName = "Hero20",
+                lastName = "",
+                raceId = 1,
+                classId = 1,
+                level = 1,
+                mapId = 1,
+                roomId = 1382,
+            ),
+        )
+        assertFalse(service.canCreateCharacter(account.id))
+        assertEquals(AccountService.MAX_CHARACTERS_PER_ACCOUNT, service.listCharacters(account.id).size)
+    }
+
+    /**
+     * Verifies [DefaultAccountService.enterRealm], [DefaultAccountService.leaveRealm],
+     * and [DefaultAccountService.logout] enforce strictly at most 1 active character per account.
      */
     @Test
     fun `enterRealm allows one active realm character per account and clears on leave or logout`() {
-        val repository = FakeAccountRepository()
-        val service = DefaultAccountService(repository)
-        val account = service.registerAccount(NORMALIZED_EMAIL, PASSWORD_HASH).getOrThrow()
+        val (service, repository, _) = createFixture()
+        val account = service.registerAccount(NORMALIZED_EMAIL, VALID_PASSWORD).getOrThrow()
 
-        val firstSession = service.login(NORMALIZED_EMAIL, CLIENT_IP).getOrThrow()
-        val secondSession = service.login(NORMALIZED_EMAIL, CLIENT_IP).getOrThrow()
+        val firstSession = service.login(NORMALIZED_EMAIL, VALID_PASSWORD, ipAddress = CLIENT_IP).getOrThrow()
+        val secondSession = service.login(NORMALIZED_EMAIL, VALID_PASSWORD, ipAddress = CLIENT_IP).getOrThrow()
 
         val firstEnter = service.enterRealm(firstSession.sessionToken, account.id, FIRST_PLAYER_ID)
         assertTrue(firstEnter.isSuccess)

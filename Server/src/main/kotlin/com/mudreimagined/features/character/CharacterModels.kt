@@ -12,7 +12,81 @@ data class PrimaryStats(
     val agility: Int,
     val health: Int,
     val charm: Int,
-)
+) {
+    /**
+     * Converts primary stats into the normalized `state.player_stats` key-value map.
+     */
+    fun toStatsMap(): Map<String, Int> = mapOf(
+        KEY_STRENGTH to strength,
+        KEY_INTELLECT to intellect,
+        KEY_WILLPOWER to willpower,
+        KEY_AGILITY to agility,
+        KEY_HEALTH to health,
+        KEY_CHARM to charm,
+    )
+
+    companion object {
+        const val KEY_STRENGTH = "strength"
+        const val KEY_INTELLECT = "intellect"
+        const val KEY_WILLPOWER = "willpower"
+        const val KEY_AGILITY = "agility"
+        const val KEY_HEALTH = "health"
+        const val KEY_CHARM = "charm"
+    }
+}
+
+/**
+ * Cosmetic appearance customization persisted in `state.player_characteristics`.
+ */
+data class CharacterAppearance(
+    val gender: String = DEFAULT_GENDER,
+    val hairStyle: String = DEFAULT_HAIR_STYLE,
+    val hairColor: String = DEFAULT_HAIR_COLOR,
+    val eyeColor: String = DEFAULT_EYE_COLOR,
+    val skinTone: String = DEFAULT_SKIN_TONE,
+    val build: String = DEFAULT_BUILD,
+) {
+    /**
+     * Converts appearance fields into the normalized `state.player_characteristics` map.
+     */
+    fun toCharacteristicsMap(): Map<String, String> = mapOf(
+        KEY_GENDER to gender,
+        KEY_HAIR_STYLE to hairStyle,
+        KEY_HAIR_COLOR to hairColor,
+        KEY_EYE_COLOR to eyeColor,
+        KEY_SKIN_TONE to skinTone,
+        KEY_BUILD to build,
+    )
+
+    companion object {
+        const val KEY_GENDER = "gender"
+        const val KEY_HAIR_STYLE = "hair_style"
+        const val KEY_HAIR_COLOR = "hair_color"
+        const val KEY_EYE_COLOR = "eye_color"
+        const val KEY_SKIN_TONE = "skin_tone"
+        const val KEY_BUILD = "build"
+
+        const val DEFAULT_GENDER = "unspecified"
+        const val DEFAULT_HAIR_STYLE = "short"
+        const val DEFAULT_HAIR_COLOR = "brown"
+        const val DEFAULT_EYE_COLOR = "hazel"
+        const val DEFAULT_SKIN_TONE = "fair"
+        const val DEFAULT_BUILD = "average"
+
+        /**
+         * Reconstructs a [CharacterAppearance] from a `state.player_characteristics` map.
+         */
+        fun fromCharacteristicsMap(characteristics: Map<String, String>): CharacterAppearance =
+            CharacterAppearance(
+                gender = characteristics[KEY_GENDER]?.takeIf { it.isNotBlank() } ?: DEFAULT_GENDER,
+                hairStyle = characteristics[KEY_HAIR_STYLE]?.takeIf { it.isNotBlank() } ?: DEFAULT_HAIR_STYLE,
+                hairColor = characteristics[KEY_HAIR_COLOR]?.takeIf { it.isNotBlank() } ?: DEFAULT_HAIR_COLOR,
+                eyeColor = characteristics[KEY_EYE_COLOR]?.takeIf { it.isNotBlank() } ?: DEFAULT_EYE_COLOR,
+                skinTone = characteristics[KEY_SKIN_TONE]?.takeIf { it.isNotBlank() } ?: DEFAULT_SKIN_TONE,
+                build = characteristics[KEY_BUILD]?.takeIf { it.isNotBlank() } ?: DEFAULT_BUILD,
+            )
+    }
+}
 
 data class RaceDefinition(
     val id: Int,
@@ -89,6 +163,9 @@ class PlayerCharacter(
     var totalCopper: Long = 100L,
     var roomId: String = "1/1382",
     var deathRoomId: String = "1/1382",
+    var appearance: CharacterAppearance = CharacterAppearance(),
+    var accountId: Int? = null,
+    var persistedPlayerId: Int? = null,
 ) {
     val inventory: MutableList<ItemInstance> = mutableListOf()
     val equipped: MutableMap<String, ItemInstance> = ConcurrentHashMap() // slotId -> ItemInstance

@@ -13,8 +13,8 @@ class PostgresCharacterCatalogRepository(
     private val dataSourceProvider: DataSourceProvider,
 ) : CharacterCatalogRepository {
 
-    private val racesById: Map<Int, RaceDefinition> by lazy { loadRaces() }
-    private val classesById: Map<Int, ClassDefinition> by lazy { loadClasses() }
+    private val racesById: Map<Int, RaceDefinition> by lazy { loadRacesOrFallback() }
+    private val classesById: Map<Int, ClassDefinition> by lazy { loadClassesOrFallback() }
 
     override fun getRace(id: Int): RaceDefinition? = racesById[id]
 
@@ -35,6 +35,28 @@ class PostgresCharacterCatalogRepository(
     }
 
     override fun allClasses(): List<ClassDefinition> = classesById.values.toList()
+
+    /**
+     * Loads playable races from PostgreSQL, falling back to the canonical 11 initial playable races
+     * in [InMemoryCharacterCatalogRepository.INITIAL_PLAYABLE_RACES] if the database is unavailable or empty.
+     */
+    private fun loadRacesOrFallback(): Map<Int, RaceDefinition> {
+        val loaded = runCatching { loadRaces() }.getOrDefault(emptyMap())
+        return loaded.ifEmpty {
+            InMemoryCharacterCatalogRepository.INITIAL_PLAYABLE_RACES.associateBy { it.id }
+        }
+    }
+
+    /**
+     * Loads playable classes from PostgreSQL, falling back to [InMemoryCharacterCatalogRepository.INITIAL_PLAYABLE_CLASSES]
+     * if the database is unavailable or empty.
+     */
+    private fun loadClassesOrFallback(): Map<Int, ClassDefinition> {
+        val loaded = runCatching { loadClasses() }.getOrDefault(emptyMap())
+        return loaded.ifEmpty {
+            InMemoryCharacterCatalogRepository.INITIAL_PLAYABLE_CLASSES.associateBy { it.id }
+        }
+    }
 
     private fun loadRaces(): Map<Int, RaceDefinition> {
         val statBoundsByRace = mutableMapOf<Int, MutableMap<String, Pair<Int, Int>>>()

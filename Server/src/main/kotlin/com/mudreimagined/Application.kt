@@ -1,5 +1,6 @@
 package com.mudreimagined
 
+import com.mudreimagined.features.authentication.AuthenticationTransport
 import com.mudreimagined.features.authentication.authenticationModule
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.commands.GameTransport
@@ -67,6 +68,7 @@ fun Application.module() {
     }
 
     val webSocketTransport by inject<WebSocketTransport>()
+    val authenticationTransport by inject<AuthenticationTransport>()
     val healthTransport by inject<HealthTransport>()
     val worldNavigationTransport by inject<WorldNavigationTransport>()
     val gameTransport by inject<GameTransport>()
@@ -78,6 +80,7 @@ fun Application.module() {
     val metricsRegistry by inject<ServerMetricsRegistry>()
     val dataSourceProvider by inject<DataSourceProvider>()
 
+    authenticationTransport.registerHandlers()
     healthTransport.registerHandlers()
     worldNavigationTransport.registerHandlers()
     gameTransport.registerHandlers()
@@ -87,6 +90,7 @@ fun Application.module() {
     }
     webSocketTransport.onSessionDisconnected { sessionId ->
         metricsRegistry.decrementActiveSessions()
+        authenticationTransport.clearSocketSession(sessionId)
         worldNavigationService.clearSession(sessionId)
         characterService.removeSession(sessionId)
     }
@@ -102,6 +106,7 @@ fun Application.module() {
 
     routing {
         webSocketTransport.installRoutes(this)
+        authenticationTransport.installRoutes(this)
         healthTransport.installRoutes(this)
         realmTransport.installRoutes(this)
         worldNavigationTransport.installRoutes(this)

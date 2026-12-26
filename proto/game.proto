@@ -15,12 +15,105 @@ message CommandRequest {
   string raw_command = 1;
 }
 
-// Create or reroll the active session's character with chosen name, race, and class.
+// Primary stat allocation for character creation and catalog bounds.
+message PrimaryStatsProto {
+  int32 strength = 1;
+  int32 intellect = 2;
+  int32 willpower = 3;
+  int32 agility = 4;
+  int32 health = 5;
+  int32 charm = 6;
+}
+
+// Cosmetic appearance customization persisted in state.player_characteristics.
+message CharacterAppearanceProto {
+  string gender = 1;
+  string hair_style = 2;
+  string hair_color = 3;
+  string eye_color = 4;
+  string skin_tone = 5;
+  string build = 6;
+}
+
+// Create or reroll the active session's character with chosen name, race, class, stats, and appearance.
 message SelectCharacterRequest {
   string name = 1;
   int32 race_id = 2;
   int32 class_id = 3;
   bool lawful = 4;
+  PrimaryStatsProto custom_stats = 5;
+  CharacterAppearanceProto appearance = 6;
+  int32 existing_player_id = 7;
+}
+
+// Account registration over WebSocket.
+message AuthRegisterRequest {
+  string email = 1;
+  string password = 2;
+  string display_name = 3;
+}
+
+// Account login over WebSocket (with optional 6-digit TOTP 2FA code).
+message AuthLoginRequest {
+  string email = 1;
+  string password = 2;
+  string totp_code = 3;
+}
+
+// Summary of a character belonging to an authenticated account.
+message AccountCharacterSummaryProto {
+  int32 player_id = 1;
+  string full_name = 2;
+  int32 race_id = 3;
+  int32 class_id = 4;
+  int32 level = 5;
+  int32 map_id = 6;
+  int32 room_id = 7;
+}
+
+// Response to WebSocket auth.register and auth.login requests.
+message AuthLoginResponse {
+  bool success = 1;
+  string error_message = 2;
+  string session_token = 3;
+  int32 account_id = 4;
+  bool totp_required = 5;
+  bool totp_enabled = 6;
+  repeated AccountCharacterSummaryProto characters = 7;
+}
+
+// Playable race metadata returned for the character creation screen.
+message RaceCatalogEntryProto {
+  int32 id = 1;
+  string name = 2;
+  PrimaryStatsProto min_stats = 3;
+  PrimaryStatsProto max_stats = 4;
+  int32 hp_per_level = 5;
+  int32 exp_table_percent = 6;
+  int32 base_cp = 7;
+  bool has_race_stealth = 8;
+  int32 natural_ac = 9;
+  int32 night_vision = 10;
+}
+
+// Playable class metadata returned for the character creation screen.
+message ClassCatalogEntryProto {
+  int32 id = 1;
+  string name = 2;
+  int32 min_hits = 3;
+  int32 hit_delta = 4;
+  int32 exp_table_percent = 5;
+  string magery_school = 6;
+  int32 magery_level = 7;
+  int32 combat_level = 8;
+  bool has_class_stealth = 9;
+  bool is_martial_artist = 10;
+}
+
+// Full character creation catalog (all playable races and classes).
+message CharacterCreationCatalogResponse {
+  repeated RaceCatalogEntryProto races = 1;
+  repeated ClassCatalogEntryProto classes = 2;
 }
 
 // Direct chat send from the conversation window or terminal.

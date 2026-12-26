@@ -29,7 +29,7 @@ val gameEngineModule = module {
     single<MessageCatalogRepository> { PostgresMessageCatalogRepository(get()) }
 
     single { TerminalEmitter(get()) }
-    single<CharacterService> { DefaultCharacterService(get(), get(), get(), get()) }
+    single<CharacterService> { DefaultCharacterService(get(), get(), get(), get(), get(), get()) }
     single { MonsterService(get(), get(), get()) }
     single { SpellService(get(), get(), get(), get(), get(), get()) }
     single { CombatService(get(), get(), get(), get(), get()) }
