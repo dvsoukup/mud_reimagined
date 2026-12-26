@@ -312,9 +312,9 @@ class CharacterServiceTest {
         val player = service.getOrCreateCharacter(FIRST_SESSION_ID) // Human (1) Paladin (6), STR=60
 
         val ring1 = itemCatalog.createInstance(19)!! // silver ring of warding
-        val ring2 = itemCatalog.createInstance(43)!! // emerald signet ring
-        val bracer1 = itemCatalog.createInstance(42)!! // bronze bracer
-        val bracer2 = itemCatalog.createInstance(42)!! // bronze bracer
+        val ring2 = itemCatalog.createInstance(63)!! // emerald signet ring
+        val bracer1 = itemCatalog.createInstance(62)!! // bronze bracer
+        val bracer2 = itemCatalog.createInstance(62)!! // bronze bracer
         val heavyAxe = itemCatalog.createInstance(TWO_HANDED_AXE_ITEM_ID)!! // strReq = 70
         val mageOnlyRobe = com.mudreimagined.features.items.ItemInstance(
             template = com.mudreimagined.features.items.ItemTemplate(
