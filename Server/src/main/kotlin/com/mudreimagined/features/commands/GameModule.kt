@@ -102,6 +102,7 @@ val gameEngineModule = module {
             shopService = getOrNull(),
             trainerService = getOrNull(),
             socialCommandHandler = getOrNull(),
+            sysopCommandService = getOrNull(),
         )
     }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }

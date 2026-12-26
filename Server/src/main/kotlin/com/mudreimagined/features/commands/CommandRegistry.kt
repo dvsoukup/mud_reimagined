@@ -247,6 +247,9 @@ class CommandRegistry {
             register(CommandDefinition("unalias", emptySet(), "Remove a personal command alias"))
             register(CommandDefinition("aliases", emptySet(), "List personal command aliases"))
             register(CommandDefinition("queue", emptySet(), "Inspect or clear queued commands"))
+
+            // Admin / Sysop Commands
+            register(CommandDefinition("sysop", setOf("sys"), "Execute a sysop administration command"))
         }
     }
 }

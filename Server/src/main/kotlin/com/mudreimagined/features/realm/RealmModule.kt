@@ -7,5 +7,5 @@ val realmModule = module {
     single<ImportSchemaValidator> { DefaultImportSchemaValidator(get()) }
     single<RealmRepository> { PostgresRealmRepository(get()) }
     single<RealmService> { DefaultRealmService(get(), get(), get()) }
-    single { RealmTransport(get()) }
+    single { RealmTransport(get(), getOrNull()) }
 }

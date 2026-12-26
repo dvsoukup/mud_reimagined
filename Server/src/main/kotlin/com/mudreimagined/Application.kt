@@ -1,5 +1,6 @@
 package com.mudreimagined
 
+import com.mudreimagined.features.admin.sysop.sysopModule
 import com.mudreimagined.features.almanac.AlmanacTransport
 import com.mudreimagined.features.almanac.almanacModule
 import com.mudreimagined.features.authentication.AuthenticationTransport
@@ -77,6 +78,7 @@ fun Application.module() {
             worldNavigationModule,
             almanacModule,
             worldMapModule,
+            sysopModule,
         )
     }
 

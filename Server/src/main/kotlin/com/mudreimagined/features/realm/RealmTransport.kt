@@ -1,7 +1,11 @@
 package com.mudreimagined.features.realm
 
+import com.mudreimagined.features.admin.sysop.AdminHttpAuthOutcome
+import com.mudreimagined.features.admin.sysop.SysopAuthorizationService
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
@@ -11,9 +15,13 @@ import io.ktor.server.routing.route
 /**
  * HTTP admin/ops transport layer for F-036 Realm Generation, F-041 Import Pipeline Validation,
  * and Live Content Updates. Delegates all business logic strictly to [RealmService].
+ *
+ * When [sysopAuthorizationService] is provided and `ServerConfig.adminToken` is configured,
+ * all `/api/admin/realm` routes require a valid `X-Sysop-Token` or `Authorization: Bearer <token>` header.
  */
 class RealmTransport(
     private val realmService: RealmService,
+    private val sysopAuthorizationService: SysopAuthorizationService? = null,
 ) {
     /**
      * Installs the `/api/admin/realm` endpoints on the Ktor [Routing] tree.
@@ -21,6 +29,7 @@ class RealmTransport(
     fun installRoutes(routing: Routing) {
         routing.route("/api/admin/realm") {
             get("/status") {
+                if (!authorizeRequest(call, "/api/admin/realm/status")) return@get
                 val status = realmService.getRealmStatus()
                 val json = buildString {
                     append("{")
@@ -43,6 +52,7 @@ class RealmTransport(
             }
 
             get("/validate-import") {
+                if (!authorizeRequest(call, "/api/admin/realm/validate-import")) return@get
                 val report = realmService.validateImportSchema()
                 call.respondText(
                     serializeValidationReport(report),
@@ -52,6 +62,7 @@ class RealmTransport(
             }
 
             post("/import-content") {
+                if (!authorizeRequest(call, "/api/admin/realm/import-content")) return@post
                 val report = realmService.runImportToContent()
                 call.respondText(
                     serializeImportReport(report),
@@ -61,6 +72,7 @@ class RealmTransport(
             }
 
             post("/generate") {
+                if (!authorizeRequest(call, "/api/admin/realm/generate")) return@post
                 val runImport = call.request.queryParameters["runImport"]?.toBooleanStrictOrNull() ?: false
                 val resetPlayers = call.request.queryParameters["resetPlayers"]?.toBooleanStrictOrNull() ?: true
                 val report = realmService.generateFreshRealm(
@@ -97,6 +109,7 @@ class RealmTransport(
             }
 
             post("/live-update") {
+                if (!authorizeRequest(call, "/api/admin/realm/live-update")) return@post
                 val report = realmService.applyLiveContentUpdate()
                 val json = buildString {
                     append("{")
@@ -161,10 +174,51 @@ class RealmTransport(
         append("}")
     }
 
+    private suspend fun authorizeRequest(call: ApplicationCall, endpoint: String): Boolean {
+        val auth = sysopAuthorizationService ?: return true
+        val token = extractAdminToken(call)
+        return when (auth.authorizeAdminHttpRequest(token, endpoint)) {
+            AdminHttpAuthOutcome.ALLOWED -> true
+            AdminHttpAuthOutcome.MISSING_TOKEN -> {
+                call.respondText(
+                    """{"error":"Missing admin authorization token."}""",
+                    ContentType.Application.Json,
+                    HttpStatusCode.Unauthorized,
+                )
+                false
+            }
+            AdminHttpAuthOutcome.INVALID_TOKEN -> {
+                call.respondText(
+                    """{"error":"Invalid admin authorization token."}""",
+                    ContentType.Application.Json,
+                    HttpStatusCode.Forbidden,
+                )
+                false
+            }
+        }
+    }
+
+    private fun extractAdminToken(call: ApplicationCall): String? {
+        val explicitHeader = call.request.headers[SYSOP_TOKEN_HEADER]?.trim()
+        if (!explicitHeader.isNullOrEmpty()) return explicitHeader
+
+        val authHeader = call.request.headers[HttpHeaders.Authorization]?.trim() ?: return null
+        return if (authHeader.startsWith(BEARER_PREFIX, ignoreCase = true)) {
+            authHeader.substring(BEARER_PREFIX.length).trim().takeIf { it.isNotEmpty() }
+        } else {
+            authHeader.takeIf { it.isNotEmpty() }
+        }
+    }
+
     private fun escapeJson(value: String): String =
         value
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
             .replace("\n", "\\n")
             .replace("\r", "\\r")
+
+    companion object {
+        const val SYSOP_TOKEN_HEADER = "X-Sysop-Token"
+        private const val BEARER_PREFIX = "Bearer "
+    }
 }

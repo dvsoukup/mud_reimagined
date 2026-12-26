@@ -365,6 +365,72 @@ class MonsterService(
         getMonstersInRoom(roomId).firstOrNull { it.instanceId == instanceId }
 
     /**
+     * Spawns a monster directly into [roomId] from a template ID and display parameters (e.g., sysop spawn).
+     *
+     * @param roomId Target room identifier.
+     * @param templateId Monster template/entity ID.
+     * @param name Display name of the monster.
+     * @param hostile Whether the monster is hostile to players.
+     * @param artKey Visual art key used by the client.
+     * @return The spawned [MonsterInstance], or `null` if [roomId] does not exist or is at capacity.
+     */
+    fun spawnMonsterInRoom(
+        roomId: String,
+        templateId: Int,
+        name: String,
+        hostile: Boolean = true,
+        artKey: String = "orc_rogue",
+    ): MonsterInstance? {
+        val room = worldRepository.getRoom(roomId) ?: return null
+        ensureRoomSpawned(roomId)
+        val list = monstersByRoom.computeIfAbsent(roomId) { mutableListOf() }
+        synchronized(list) {
+            if (list.count { it.isAlive } >= MAX_MONSTERS_PER_ROOM) return null
+            val instance = spawnFromEntity(room, templateId, name, hostile, artKey)
+            list.add(instance)
+            return instance
+        }
+    }
+
+    /**
+     * Immediately removes [monster] from its current room without dropping loot or queueing a respawn.
+     *
+     * @param monster Active monster instance to despawn.
+     * @return `true` if the monster was found and removed.
+     */
+    fun despawnMonster(monster: MonsterInstance): Boolean {
+        val list = monstersByRoom[monster.roomId] ?: return false
+        synchronized(list) {
+            val removed = list.removeIf { it.instanceId == monster.instanceId }
+            if (removed) {
+                monster.currentHp = 0
+                monster.lockedTargetSessionId = null
+            }
+            return removed
+        }
+    }
+
+    /**
+     * Clears all current monsters and pending respawns in [roomId] and re-spawns its static room entities.
+     *
+     * @param roomId Target room identifier.
+     * @return Number of monsters freshly spawned into the room.
+     */
+    fun resetRoomSpawns(roomId: String): Int {
+        val room = worldRepository.getRoom(roomId) ?: return 0
+        pendingRespawns.removeIf { it.roomId == roomId }
+        val list = monstersByRoom.computeIfAbsent(roomId) { mutableListOf() }
+        initializedRooms.add(roomId)
+        synchronized(list) {
+            list.clear()
+            for (ent in room.entities) {
+                list.add(spawnFromEntity(room, ent.entityId, ent.name, ent.hostile, ent.artKey, ent.regenTimeSeconds))
+            }
+            return list.size
+        }
+    }
+
+    /**
      * Lazily spawns all static entities defined in [roomId] if not yet initialized.
      */
     fun ensureRoomSpawned(roomId: String) {
