@@ -265,8 +265,11 @@ class DefaultCharacterService(
         for (itemId in charClass.starterItemIds) {
             val inst = itemCatalog.createInstance(itemId) ?: continue
             val slot = inst.template.wearSlot
-            if (slot != null && !player.equipped.containsKey(slot.slotId)) {
-                player.equipped[slot.slotId] = inst
+            val targetSlotKey = slot?.let { ws ->
+                WearSlot.candidateSlotKeys(ws).firstOrNull { !player.equipped.containsKey(it) }
+            }
+            if (targetSlotKey != null) {
+                player.equipped[targetSlotKey] = inst
             } else {
                 player.inventory.add(inst)
             }
@@ -328,6 +331,15 @@ class DefaultCharacterService(
         return PrimaryStats(str, intel, wil, agi, hlt, chm)
     }
 
+    /**
+     * Equips an inventory item matching [query], enforcing strength, class, and race restrictions
+     * as well as two-handed conflicts and multi-slot ring (`finger_left`/`finger_right`) and
+     * wrist (`wrist_left`/`wrist_right`) allocation.
+     *
+     * @param player Acting player character.
+     * @param query Exact or partial item name in the player's inventory.
+     * @return [Result.success] with the equipped [ItemInstance], or [Result.failure] with a reason.
+     */
     override fun equipItem(player: PlayerCharacter, query: String): Result<ItemInstance> {
         val q = query.trim().lowercase()
         val idx = player.inventory.indexOfFirst { it.template.name.equals(q, ignoreCase = true) }
@@ -336,11 +348,36 @@ class DefaultCharacterService(
         if (idx < 0) return Result.failure(IllegalArgumentException("You don't seem to be carrying '$query'."))
 
         val item = player.inventory[idx]
-        val slot = item.template.wearSlot
-            ?: return Result.failure(IllegalArgumentException("You cannot equip ${item.template.name}."))
+        val template = item.template
+        val slot = template.wearSlot
+            ?: return Result.failure(IllegalArgumentException("You cannot equip ${template.name}."))
+
+        // Enforce class restriction
+        if (template.allowedClassIds.isNotEmpty() && player.charClass.id !in template.allowedClassIds) {
+            return Result.failure(
+                IllegalArgumentException("Your class (${player.charClass.name}) cannot equip ${template.name}."),
+            )
+        }
+
+        // Enforce race restriction
+        if (template.allowedRaceIds.isNotEmpty() && player.race.id !in template.allowedRaceIds) {
+            return Result.failure(
+                IllegalArgumentException("Your race (${player.race.name}) cannot equip ${template.name}."),
+            )
+        }
+
+        // Enforce strength requirement
+        val effectiveStr = player.effectiveStats().strength
+        if (template.strReq > 0 && effectiveStr < template.strReq) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "You need at least ${template.strReq} Strength to equip ${template.name} (you have $effectiveStr).",
+                ),
+            )
+        }
 
         // If equipping a two-handed weapon, unequip off-hand
-        if (item.template.twoHanded) {
+        if (template.twoHanded) {
             player.equipped.remove(WearSlot.OFF_HAND.slotId)?.let { player.inventory.add(it) }
         }
         // If equipping off-hand while holding a two-handed weapon, unequip weapon
@@ -348,11 +385,15 @@ class DefaultCharacterService(
             player.equipped.remove(WearSlot.WEAPON.slotId)?.let { player.inventory.add(it) }
         }
 
+        // Resolve target slot: prefer an empty slot for multi-slot rings/wrists before replacing the primary slot
+        val candidates = WearSlot.candidateSlotKeys(slot)
+        val targetSlotKey = candidates.firstOrNull { !player.equipped.containsKey(it) } ?: candidates.first()
+
         player.inventory.removeAt(idx)
-        player.equipped.put(slot.slotId, item)?.let { previous ->
+        player.equipped.put(targetSlotKey, item)?.let { previous ->
             player.inventory.add(previous)
         }
-        if (item.template.itemType == com.mudreimagined.features.items.ItemType.LIGHT) {
+        if (template.itemType == com.mudreimagined.features.items.ItemType.LIGHT) {
             item.isLit = true
         }
         return Result.success(item)
@@ -438,6 +479,7 @@ class DefaultCharacterService(
         player.currentMana = player.maxMana
         player.characterPoints += cpGain
         player.lives = (player.lives + 5).coerceAtMost(9)
+        player.title = PlayerCharacter.computeClassTitle(player.level, player.charClass)
 
         // Unlock any school spells now eligible by level
         val newlyLearned = mutableListOf<String>()
@@ -571,8 +613,8 @@ class DefaultCharacterService(
                         itemId = item.template.id
                         name = item.template.name
                         itemType = item.template.itemType.displayName
-                        wornSlot = item.template.wearSlot?.displayName ?: slot
-                        weight = item.template.weight
+                        wornSlot = WearSlot.resolveSlotDisplayName(slot)
+                        weight = item.totalWeight()
                         armorClass = item.template.armorClassTenths / 10
                         damageResist = item.template.damageResistTenths / 10
                         minDamage = item.template.minDamage
@@ -589,7 +631,7 @@ class DefaultCharacterService(
                         name = item.template.name
                         itemType = item.template.itemType.displayName
                         wornSlot = item.template.wearSlot?.displayName ?: ""
-                        weight = item.template.weight
+                        weight = item.totalWeight()
                         armorClass = item.template.armorClassTenths / 10
                         damageResist = item.template.damageResistTenths / 10
                         minDamage = item.template.minDamage

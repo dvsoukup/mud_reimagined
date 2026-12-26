@@ -518,6 +518,7 @@ class DefaultQuestService(
     private fun toCopper(currencyKey: String, amount: Int): Long {
         val qty = amount.toLong().coerceAtLeast(0L)
         return when (currencyKey.trim().lowercase()) {
+            "iridium" -> qty * CurrencyHelper.COPPER_PER_IRIDIUM
             "runic" -> qty * CurrencyHelper.COPPER_PER_RUNIC
             "platinum" -> qty * CurrencyHelper.COPPER_PER_PLATINUM
             "gold" -> qty * CurrencyHelper.COPPER_PER_GOLD

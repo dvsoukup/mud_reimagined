@@ -84,8 +84,8 @@ object CharacterFormulas {
         if (strength <= 100) 48 * strength else (84 * strength) - 3600
 
     fun calculateCurrentEncumbrance(player: PlayerCharacter): Int {
-        val invWeight = player.inventory.sumOf { it.template.weight }
-        val eqWeight = player.equipped.values.sumOf { it.template.weight }
+        val invWeight = player.inventory.sumOf { it.totalWeight() }
+        val eqWeight = player.equipped.values.sumOf { it.totalWeight() }
         val coinWeight = CurrencyHelper.breakdown(player.totalCopper).weight
         return invWeight + eqWeight + coinWeight
     }

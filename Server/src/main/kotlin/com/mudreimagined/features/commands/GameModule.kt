@@ -12,6 +12,8 @@ import com.mudreimagined.features.combat.CorpseRepository
 import com.mudreimagined.features.combat.CorpseService
 import com.mudreimagined.features.combat.InMemoryCorpseRepository
 import com.mudreimagined.features.combat.InterleavedRoundScheduler
+import com.mudreimagined.features.items.ContainerService
+import com.mudreimagined.features.items.DefaultContainerService
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.ItemCatalogRepository
 import com.mudreimagined.features.items.RoomGroundRepository
@@ -28,6 +30,7 @@ import org.koin.dsl.module
 
 val gameEngineModule = module {
     single<ItemCatalogRepository> { InMemoryItemCatalogRepository() }
+    single<ContainerService> { DefaultContainerService() }
     single { RoomGroundRepository(get()) }
     single<SpellCatalogRepository> { PostgresSpellCatalogRepository(get()) }
     single<CharacterCatalogRepository> { InMemoryCharacterCatalogRepository() }
@@ -86,6 +89,9 @@ val gameEngineModule = module {
             monsterAiService = getOrNull(),
             skillService = getOrNull(),
             lockpickService = getOrNull(),
+            containerService = getOrNull(),
+            shopService = getOrNull(),
+            trainerService = getOrNull(),
         )
     }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }

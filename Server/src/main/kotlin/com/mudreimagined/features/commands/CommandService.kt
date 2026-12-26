@@ -8,15 +8,19 @@ import com.mudreimagined.features.character.PlayerCharacter
 import com.mudreimagined.features.character.PrimaryStats
 import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.combat.CombatService
+import com.mudreimagined.features.economy.ShopService
+import com.mudreimagined.features.items.ContainerService
 import com.mudreimagined.features.items.CurrencyHelper
 import com.mudreimagined.features.items.ItemCatalogRepository
 import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.items.ItemType
 import com.mudreimagined.features.items.RoomGroundRepository
+import com.mudreimagined.features.items.WearSlot
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.magic.SpellService
 import com.mudreimagined.features.monsters.MonsterAiService
 import com.mudreimagined.features.monsters.MonsterService
+import com.mudreimagined.features.progression.TrainerService
 import com.mudreimagined.features.quests.QuestCommandHandler
 import com.mudreimagined.features.skills.LockpickService
 import com.mudreimagined.features.skills.SkillService
@@ -55,6 +59,9 @@ class CommandService(
     private val monsterAiService: MonsterAiService? = null,
     private val skillService: SkillService? = null,
     private val lockpickService: LockpickService? = null,
+    private val containerService: ContainerService? = null,
+    private val shopService: ShopService? = null,
+    private val trainerService: TrainerService? = null,
 ) {
     companion object {
         private val DIRECTION_ALIASES = mapOf(
@@ -278,6 +285,7 @@ class CommandService(
             // Items, Inventory, Lights, Shops & Banking
             // =================================================================
             "g", "get", "take" -> handleGet(player, args)
+            "put" -> handlePut(player, args)
             "drop" -> handleDrop(player, args)
             "give" -> handleGive(player, args)
             "eq", "equip", "wear", "wield", "arm", "ready" -> {
@@ -455,6 +463,28 @@ class CommandService(
 
         val sessionId = player.sessionId
         val lower = target.lowercase()
+
+        // 0. Look inside a carried/worn container: 'look in <bag>'
+        if (lower.startsWith("in ") && containerService != null) {
+            val containerQuery = target.substring(3).trim()
+            val result = containerService.inspectContainer(player, containerQuery)
+            result.onSuccess { info ->
+                val itemsText = if (info.contents.isEmpty()) {
+                    "empty"
+                } else {
+                    info.contents.joinToString(", ") { it.template.name }
+                }
+                terminal.sendLineToSession(
+                    sessionId,
+                    "${info.container.template.name} (${info.usedWeight}/${info.capacityWeight} wt): $itemsText",
+                    MudColorRole.STAT_VALUE,
+                    "loot",
+                )
+            }.onFailure { err ->
+                terminal.sendLineToSession(sessionId, err.message ?: "Cannot look in '$containerQuery'.", MudColorRole.DEFAULT, "loot")
+            }
+            return
+        }
 
         // 1. Look at self
         if (lower in listOf("me", "self", "myself", player.name.lowercase())) {
@@ -818,6 +848,24 @@ class CommandService(
             terminal.sendLineToSession(player.sessionId, "There is no merchant here to sell to.", MudColorRole.DEFAULT, "system")
             return
         }
+        // Support 'sell junk' / 'sell all junk' QoL command (F-015.3)
+        if (query.trim().lowercase() in listOf("junk", "all junk") && shopService != null) {
+            val res = shopService.sellAllJunk(player, room.shopId)
+            res.onSuccess { summary ->
+                val earnedText = CurrencyHelper.breakdown(summary.totalEarnedCopper).formatText()
+                terminal.sendLineToSession(
+                    player.sessionId,
+                    "Sold ${summary.soldItems.size} junk item(s) at ${summary.shopName} for $earnedText.",
+                    MudColorRole.COMBAT_GOOD,
+                    "loot",
+                )
+                characterService.publishState(player)
+            }.onFailure { err ->
+                terminal.sendLineToSession(player.sessionId, err.message ?: "No junk items to sell.", MudColorRole.DEFAULT, "loot")
+            }
+            return
+        }
+
         val idx = player.inventory.indexOfFirst { it.template.name.contains(query, ignoreCase = true) }
         if (idx < 0) {
             terminal.sendLineToSession(player.sessionId, "You aren't carrying '$query' to sell (unequip worn gear first).", MudColorRole.DEFAULT, "loot")
@@ -1133,8 +1181,51 @@ class CommandService(
         }
     }
 
+    private suspend fun handlePut(player: PlayerCharacter, rawArgs: String) {
+        val svc = containerService
+        if (svc == null) {
+            terminal.sendLineToSession(player.sessionId, "Container storage is not available right now.", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val inIdx = rawArgs.lowercase().indexOf(" in ")
+        if (inIdx <= 0) {
+            terminal.sendLineToSession(player.sessionId, "Usage: put <item> in <container>", MudColorRole.DEFAULT, "loot")
+            return
+        }
+        val itemQuery = rawArgs.substring(0, inIdx).trim()
+        val containerQuery = rawArgs.substring(inIdx + 4).trim()
+        svc.putInContainer(player, itemQuery, containerQuery).onSuccess { res ->
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You put ${res.item.template.name} into ${res.container.template.name} (${res.containerUsedWeight}/${res.containerCapacityWeight} wt).",
+                MudColorRole.ROOM_NOTICE,
+                "loot",
+            )
+            characterService.publishState(player)
+        }.onFailure { err ->
+            terminal.sendLineToSession(player.sessionId, err.message ?: "Cannot put that in there.", MudColorRole.DEFAULT, "loot")
+        }
+    }
+
     private suspend fun handleGet(player: PlayerCharacter, query: String) {
         val q = query.trim().lowercase()
+        val fromIdx = q.indexOf(" from ")
+        if (fromIdx > 0 && containerService != null) {
+            val itemQuery = query.trim().substring(0, fromIdx).trim()
+            val containerQuery = query.trim().substring(fromIdx + 6).trim()
+            containerService.getFromContainer(player, itemQuery, containerQuery).onSuccess { res ->
+                terminal.sendLineToSession(
+                    player.sessionId,
+                    "You take ${res.item.template.name} from ${res.container.template.name}.",
+                    MudColorRole.ROOM_NOTICE,
+                    "loot",
+                )
+                characterService.publishState(player)
+            }.onFailure { err ->
+                terminal.sendLineToSession(player.sessionId, err.message ?: "Cannot retrieve that item.", MudColorRole.DEFAULT, "loot")
+            }
+            return
+        }
         if (q.isEmpty() || q == "all") {
             val coins = groundRepository.takeAllCopper(player.roomId)
             if (coins > 0L) {
@@ -1215,7 +1306,9 @@ class CommandService(
             else -> MudColorRole.ENCUM_HEAVY
         }
 
-        val eqList = player.equipped.values.joinToString(", ") { "${it.template.name} (${it.template.wearSlot?.displayName ?: "Worn"})" }
+        val eqList = player.equipped.entries.joinToString(", ") { (slotKey, item) ->
+            "${item.template.name} (${WearSlot.resolveSlotDisplayName(slotKey)})"
+        }
         val invList = player.inventory.joinToString(", ") { it.template.name }
         terminal.sendLineToSession(player.sessionId, "Equipped: ${eqList.ifEmpty { "nothing" }}", MudColorRole.STAT_VALUE, "system")
         terminal.sendLineToSession(player.sessionId, "Carrying: ${invList.ifEmpty { "nothing" }}", MudColorRole.DEFAULT, "system")
