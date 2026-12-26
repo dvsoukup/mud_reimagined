@@ -25,10 +25,10 @@ data class ServerConfig(
                 database = DatabaseConfig(
                     host = env["DB_HOST"] ?: "localhost",
                     port = env["DB_PORT"]?.toIntOrNull() ?: 5432,
-                    // Defaults to mud_reimagined_test for all local development
-                    database = env["DB_NAME"] ?: "mud_reimagined_test",
+                    // Defaults to local development PostgreSQL database (override via DB_* env vars)
+                    database = env["DB_NAME"] ?: "mud_reimagined",
                     username = env["DB_USER"] ?: "postgres",
-                    password = env["DB_PASSWORD"] ?: "",
+                    password = env["DB_PASSWORD"] ?: "postgres",
                 ),
             )
         }

@@ -1,0 +1,214 @@
+package com.mudreimagined.features.database
+
+import com.mudreimagined.features.authentication.DefaultAccountService
+import com.mudreimagined.features.authentication.PostgresAccountRepository
+import com.mudreimagined.features.character.PersistedPlayer
+import com.mudreimagined.features.character.PlayerSetting
+import com.mudreimagined.features.character.PostgresCharacterCatalogRepository
+import com.mudreimagined.features.character.PostgresPlayerRepository
+import com.mudreimagined.shared.config.ServerConfig
+import com.mudreimagined.shared.database.HikariDataSourceProvider
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
+import java.util.UUID
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class NormalizedDatabaseIntegrationTest {
+
+    private lateinit var dataSourceProvider: HikariDataSourceProvider
+    private lateinit var accountRepo: PostgresAccountRepository
+    private lateinit var accountService: DefaultAccountService
+    private lateinit var playerRepo: PostgresPlayerRepository
+    private lateinit var catalogRepo: PostgresCharacterCatalogRepository
+    private var dbAvailable = false
+
+    @BeforeAll
+    fun setUp() {
+        val config = ServerConfig.fromEnvironment()
+        dataSourceProvider = HikariDataSourceProvider(config.database)
+        dbAvailable = runCatching {
+            dataSourceProvider.getConnection().use { it.isValid(2) }
+        }.getOrDefault(false)
+
+        if (dbAvailable) {
+            accountRepo = PostgresAccountRepository(dataSourceProvider)
+            accountService = DefaultAccountService(accountRepo)
+            playerRepo = PostgresPlayerRepository(dataSourceProvider)
+            catalogRepo = PostgresCharacterCatalogRepository(dataSourceProvider)
+        }
+    }
+
+    @AfterAll
+    fun tearDown() {
+        if (::dataSourceProvider.isInitialized) {
+            dataSourceProvider.close()
+        }
+    }
+
+    @Test
+    fun `migrated player data is loaded from normalized state tables`() {
+        assumeTrue(dbAvailable, "PostgreSQL not available")
+
+        val player = playerRepo.findById(1)
+        assertNotNull(player, "Migrated player #1 should exist")
+        assertEquals("Node", player.firstName)
+        assertEquals(6, player.stats.size, "All 6 primary stats should be in state.player_stats")
+        assertEquals(160, player.stats["strength"])
+        assertTrue(player.characteristics.containsKey("gender"))
+        assertEquals("m", player.characteristics["gender"])
+        assertEquals(13, player.settings.size, "All 13 migrated settings should be in state.player_settings")
+        assertEquals("true", player.settings["allow_gossips"]?.value)
+        assertTrue(player.knownSpellIds.isNotEmpty(), "Migrated spells should be in state.player_spells")
+        assertTrue(player.grantedAbilities.isNotEmpty(), "Migrated abilities should be in state.player_granted_abilities")
+        assertEquals(99L, player.currencies["runic"])
+    }
+
+    @Test
+    fun `content character catalog reads normalized races, stat bounds, and classes`() {
+        assumeTrue(dbAvailable, "PostgreSQL not available")
+
+        val races = catalogRepo.allRaces()
+        val classes = catalogRepo.allClasses()
+        assertEquals(13, races.size)
+        assertEquals(15, classes.size)
+
+        val dwarf = catalogRepo.findRace("Dwarf")
+        assertNotNull(dwarf)
+        assertEquals(75, dwarf.nightVision)
+        assertEquals(10, dwarf.naturalAc)
+        assertTrue(dwarf.maxStats.health > dwarf.minStats.health)
+    }
+
+    @Test
+    fun `account enforces max 20 characters, ownership, and at most 1 active realm character`() {
+        assumeTrue(dbAvailable, "PostgreSQL not available")
+
+        val suffix = UUID.randomUUID().toString().take(8)
+        val emailA = "test-a-$suffix@example.com"
+        val emailB = "test-b-$suffix@example.com"
+        var accountAId: Int? = null
+        var accountBId: Int? = null
+
+        try {
+            val accountA = accountService.registerAccount(emailA, "hash-a").getOrThrow()
+            val accountB = accountService.registerAccount(emailB, "hash-b").getOrThrow()
+            accountAId = accountA.id
+            accountBId = accountB.id
+
+            // Case-insensitive duplicate email rejected
+            assertTrue(accountService.registerAccount(emailA.uppercase(), "hash-dup").isFailure)
+
+            // Create 20 characters on accountA
+            val createdIds = mutableListOf<Int>()
+            for (i in 1..20) {
+                assertTrue(accountService.canCreateCharacter(accountA.id))
+                val created = playerRepo.createPlayer(samplePlayer(accountA.id, "Hero$i")).getOrThrow()
+                createdIds.add(created.id)
+            }
+            assertEquals(20, accountService.listCharacters(accountA.id).size)
+            assertFalse(accountService.canCreateCharacter(accountA.id))
+
+            // 21st character must be rejected by PostgreSQL trigger trg_players_max_per_account
+            val twentyFirst = playerRepo.createPlayer(samplePlayer(accountA.id, "Hero21"))
+            assertTrue(twentyFirst.isFailure, "21st character on an account must fail")
+
+            // Add a brand-new setting key as a row without any schema change
+            playerRepo.upsertSetting(createdIds[0], "ui_compact_bars", "true", "boolean")
+            val reloaded = playerRepo.findById(createdIds[0])!!
+            assertEquals("true", reloaded.settings["ui_compact_bars"]?.value)
+
+            // Create 1 character on accountB to verify cross-account ownership protection
+            val charB = playerRepo.createPlayer(samplePlayer(accountB.id, "OtherHero")).getOrThrow()
+
+            // Login accountA on two sessions
+            val session1 = accountService.login(emailA, "127.0.0.1").getOrThrow()
+            val session2 = accountService.login(emailA, "127.0.0.1").getOrThrow()
+
+            // AccountA cannot enter realm with AccountB's character (composite FK rejects it)
+            val wrongOwner = accountService.enterRealm(session1.sessionToken, accountA.id, charB.id)
+            assertTrue(wrongOwner.isFailure, "Account must not log into realm with another account's character")
+
+            // AccountA enters realm with Hero1 on session1 -> succeeds
+            val entered1 = accountService.enterRealm(session1.sessionToken, accountA.id, createdIds[0])
+            assertTrue(entered1.isSuccess)
+            assertEquals(createdIds[0], entered1.getOrThrow().playerId)
+
+            // AccountA tries to enter realm with Hero2 on session2 simultaneously -> rejected!
+            val entered2 = accountService.enterRealm(session2.sessionToken, accountA.id, createdIds[1])
+            assertTrue(entered2.isFailure, "Account must not have 2 characters in realm simultaneously")
+
+            // Also verify raw repository call hits the DB partial unique index directly
+            val rawEntered2 = accountRepo.enterRealm(session2.sessionToken, accountA.id, createdIds[1])
+            assertTrue(rawEntered2.isFailure, "DB partial unique index must block 2nd active realm character")
+
+            // Once session1 leaves realm, session2 can enter realm with Hero2
+            accountService.leaveRealm(session1.sessionToken)
+            val enteredAfterLeave = accountService.enterRealm(session2.sessionToken, accountA.id, createdIds[1])
+            assertTrue(enteredAfterLeave.isSuccess)
+            assertEquals(createdIds[1], enteredAfterLeave.getOrThrow().playerId)
+
+            accountService.logout(session1.sessionToken)
+            accountService.logout(session2.sessionToken)
+        } finally {
+            dataSourceProvider.getConnection().use { conn ->
+                listOfNotNull(accountAId, accountBId).forEach { id ->
+                    conn.prepareStatement("DELETE FROM state.accounts WHERE id = ?").use { stmt ->
+                        stmt.setInt(1, id)
+                        stmt.executeUpdate()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun samplePlayer(accountId: Int, firstName: String): PersistedPlayer = PersistedPlayer(
+        id = 0,
+        accountId = accountId,
+        firstName = firstName,
+        lastName = "Tester",
+        raceId = 1,
+        classId = 1,
+        level = 1,
+        experience = 0L,
+        currentHp = 25,
+        hpRollSum = 10,
+        currentMana = 0,
+        maxMana = 0,
+        mapId = 1,
+        roomId = 3,
+        lives = 9,
+        characterPoints = 0,
+        alignment = 0f,
+        minEvilPoints = 0,
+        minutesInGame = 0,
+        kills = 0,
+        pvpDeaths = 0,
+        pvpScore = 0,
+        rerolled = false,
+        fromReroll = false,
+        sysPowers = false,
+        stats = mapOf(
+            "strength" to 50,
+            "agility" to 50,
+            "health" to 50,
+            "intellect" to 50,
+            "willpower" to 50,
+            "charm" to 50,
+        ),
+        characteristics = mapOf("gender" to "m", "hair_color" to "brown"),
+        settings = mapOf(
+            "allow_gossips" to PlayerSetting("allow_gossips", "true", "boolean"),
+        ),
+        knownSpellIds = emptySet(),
+        grantedAbilities = emptyList(),
+        currencies = mapOf("copper" to 100L),
+        ignoredPlayerIds = emptySet(),
+    )
+}

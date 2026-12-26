@@ -39,6 +39,8 @@ mud_reimagined/
 │           └── authentication/
 │               └── login/   # Transport, Service, Repository, and models specific to login
 ├── content/                 # Local game content & reference database files
+├── Database/                # Versioned PostgreSQL SQL migrations (V001__*.sql, ...)
+│   └── migrations/
 ├── architecture.md          # This document
 └── README.md                # Repo overview & roadmap link
 ```
@@ -100,18 +102,43 @@ Incoming Request / Event
 ## 5. Database Architecture (PostgreSQL)
 
 ### Environments
-- **`mud_reimagined_test`** — Primary database for **all development and testing work**.
+- **`mud_reimagined`** (or `mud_reimagined_test` via `DB_NAME`) — Primary local database for **all development and testing work**.
 - **`mud_reimagined_prod`** — Production database. Never target `prod` during local development.
 
 ### Schemas
-- `content` — Core static game reference data (`rooms`, `roomexits`, `items`, `monsters`, `spells`, `shops`, etc.).
-- `import` — Raw imported reference tables.
-- `state` — Live world and player state (`players`, `mobs`, `items`, `rooms`, `shops`, etc.).
+- `content` — Core static game reference data (`rooms`, `room_exits`, `items`, `monsters`, `spells`, `shops`, `character_races`, `character_classes`, and their normalized child tables).
+- `import` — Raw imported reference tables (read-only staging from legacy `.mdb` exports; never queried by runtime services).
+- `state` — Live account, character, world, and session state (`accounts`, `account_sessions`, `players`, `mobs`, `items`, `rooms`, `shops`, and their normalized child tables).
 
-### Normalization (3NF)
-- Design and maintain database tables in **Third Normal Form (3NF)** as much as possible.
-- Eliminate transitive dependencies and duplicated attributes across tables.
-- Use explicit **join tables** for many-to-many relationships (e.g., player-to-spells, character-to-items/equipment, room-to-exits, loot tables) rather than denormalized arrays, CSV strings, or repeated columns.
+### Schema Design & Normalization Rules (Required for All New Tables)
+Every new or modified table in both `content` and `state` **must** follow these rules:
+
+1. **Third Normal Form (3NF) & Lean Core Entities**
+   - Keep core entity tables (`state.players`, `content.items`, `content.monsters`, `content.spells`, `content.shops`, etc.) focused strictly on the entity's immutable identity and core scalar state.
+   - Eliminate transitive dependencies and duplicated attributes across tables.
+
+2. **Extensible Key-Value / Tall Child Tables Over Wide Columns**
+   - **NEVER** add a new column to a core table every time a new setting, characteristic, stat, or currency is introduced.
+   - Model open-ended or extensible attributes as **rows in a dedicated child table** keyed by `(entity_id, attribute_key)`:
+     - `state.player_settings` (`player_id`, `setting_key`, `setting_value`, `value_type`) — adding a new player setting is an `INSERT`, never an `ALTER TABLE`.
+     - `state.player_stats` (`player_id`, `stat_key`, `base_value`) and `content.character_race_stat_bounds` (`race_id`, `stat_key`, `min_value`, `max_value`).
+     - `state.player_characteristics` (`player_id`, `characteristic_key`, `characteristic_value`) — gender, hair, eye color, and any future RP traits.
+     - `state.player_currencies`, `state.room_currencies`, `state.mob_currencies`, `state.corpse_currencies`, `content.item_open_currencies`, `content.monster_currencies`, `content.room_hidden_currencies` — store one row per `(entity_id, currency_type)` rather than separate `copper`/`silver`/`gold`/`platinum`/`runic` columns (and omit zero rows for sparse entities like rooms/mobs).
+
+3. **No Numbered Repeating Columns & No Delimited Strings**
+   - **NEVER** create repeating numbered columns (`ability0..19`, `class0..9`, `item0..19`, `attacktype0..4`, etc.). Extract them into proper child tables (`content.item_abilities`, `content.monster_attacks`, `content.monster_loot_items`, `content.monster_spells`, `content.shop_items`, `content.spell_abilities`, `content.character_class_abilities`, `content.character_race_abilities`).
+   - **NEVER** store lists, sets, or key-value pairs as comma-separated text (`spells`, `grantedabilities`, `ignorelist`, `bankaccounts`). Use explicit **join / child tables** (`state.player_spells`, `state.player_granted_abilities`, `state.player_ignores`, `state.player_bank_accounts`, `state.player_worn_items`, `content.item_allowed_classes`, `content.item_allowed_races`, `content.item_negated_spells`).
+
+4. **Accounts, Characters & Realm Session Constraints**
+   - **`state.accounts`**: Users log in with a single email-based account (`UNIQUE` case-insensitive on `lower(email)`).
+   - **Max 20 Characters per Account**: `state.players.account_id` references `state.accounts(id)`. A database trigger (`state.enforce_max_characters_per_account`) and the service layer both enforce a hard cap of **20 characters per account**.
+   - **Max 1 Active Realm Character per Account**: `state.account_sessions` tracks active sessions with a composite foreign key `(player_id, account_id) REFERENCES state.players(id, account_id)` (guaranteeing an account can only enter the realm with a character it owns) and a partial unique index `UNIQUE (account_id) WHERE disconnected_at IS NULL AND player_id IS NOT NULL` (guaranteeing at most **1 character per account** is logged into the realm at any time).
+
+5. **Naming, Keys, Constraints & Migrations**
+   - Use lowercase `snake_case` for all table and column names (plural table names, singular `_id` foreign keys).
+   - Every table must have an explicit `PRIMARY KEY` (using `GENERATED BY DEFAULT AS IDENTITY` for surrogate integer PKs) and real `FOREIGN KEY` constraints (`ON DELETE CASCADE` for owned child rows).
+   - Add indexes on foreign-key lookup columns and common query predicates.
+   - All schema changes and data migrations live as versioned, transactional SQL files in `Database/migrations/` (e.g., `V001__*.sql`, `V002__*.sql`) and record their application in `public.schema_migrations`.
 
 ---
 

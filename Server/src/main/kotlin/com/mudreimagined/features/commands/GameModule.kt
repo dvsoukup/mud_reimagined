@@ -4,6 +4,8 @@ import com.mudreimagined.features.character.CharacterCatalogRepository
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.character.DefaultCharacterService
 import com.mudreimagined.features.character.InMemoryCharacterCatalogRepository
+import com.mudreimagined.features.character.PlayerRepository
+import com.mudreimagined.features.character.PostgresPlayerRepository
 import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.combat.CombatService
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
@@ -21,6 +23,7 @@ val gameEngineModule = module {
     single { RoomGroundRepository(get()) }
     single<SpellCatalogRepository> { InMemorySpellCatalogRepository() }
     single<CharacterCatalogRepository> { InMemoryCharacterCatalogRepository() }
+    single<PlayerRepository> { PostgresPlayerRepository(get()) }
 
     single { TerminalEmitter(get()) }
     single<CharacterService> { DefaultCharacterService(get(), get(), get(), get()) }

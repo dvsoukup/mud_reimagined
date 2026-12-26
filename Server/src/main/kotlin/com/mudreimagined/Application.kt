@@ -1,5 +1,6 @@
 package com.mudreimagined
 
+import com.mudreimagined.features.authentication.authenticationModule
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.commands.GameTransport
 import com.mudreimagined.features.commands.gameEngineModule
@@ -39,6 +40,7 @@ fun Application.module() {
         slf4jLogger()
         modules(
             sharedModule,
+            authenticationModule,
             healthModule,
             gameEngineModule,
             worldNavigationModule,
