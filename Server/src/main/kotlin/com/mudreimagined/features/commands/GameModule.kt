@@ -17,6 +17,7 @@ import com.mudreimagined.features.magic.SpellService
 import com.mudreimagined.features.messages.MessageCatalogRepository
 import com.mudreimagined.features.messages.PostgresMessageCatalogRepository
 import com.mudreimagined.features.monsters.MonsterService
+import com.mudreimagined.features.world.tick.RoomResetService
 import com.mudreimagined.features.world.tick.WorldTickEngine
 import org.koin.dsl.module
 
@@ -30,12 +31,51 @@ val gameEngineModule = module {
 
     single { TerminalEmitter(get()) }
     single<CharacterService> { DefaultCharacterService(get(), get(), get(), get(), get(), get()) }
-    single { MonsterService(get(), get(), get()) }
+    single { MonsterService(get(), get(), get(), get()) }
     single { SpellService(get(), get(), get(), get(), get(), get()) }
     single { CombatService(get(), get(), get(), get(), get()) }
     single { ChatService(get(), get(), get(), get()) }
     single { RoomFormatter(get(), get(), get(), get(), get(), get()) }
-    single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), getOrNull()) }
+    single { CommandRegistry.createDefault() }
+    single { PlayerAliasService() }
+    single { CommandQueueService() }
+    single {
+        CommandService(
+            characterService = get(),
+            characterCatalog = get(),
+            worldNavigationService = get(),
+            worldRepository = get(),
+            combatService = get(),
+            spellService = get(),
+            spellCatalog = get(),
+            itemCatalog = get(),
+            groundRepository = get(),
+            chatService = get(),
+            roomFormatter = get(),
+            terminal = get(),
+            messageBus = get(),
+            roomSecretsService = get(),
+            monsterService = get(),
+            questCommandHandler = getOrNull(),
+            commandRegistry = get(),
+            playerAliasService = get(),
+            commandQueueService = get(),
+        )
+    }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }
-    single { WorldTickEngine(get(), get(), get(), get(), get(), get(), getOrNull()) }
+    single { RoomResetService(get(), get(), get(), get()) }
+    single {
+        WorldTickEngine(
+            characterService = get(),
+            monsterService = get(),
+            combatService = get(),
+            spellService = get(),
+            terminal = get(),
+            messageBus = get(),
+            metricsRegistry = getOrNull(),
+            gameplayConfig = get(),
+            worldRepository = getOrNull(),
+            roomResetService = getOrNull(),
+        )
+    }
 }

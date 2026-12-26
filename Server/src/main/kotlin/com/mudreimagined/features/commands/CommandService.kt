@@ -46,6 +46,9 @@ class CommandService(
     private val roomSecretsService: RoomSecretsService,
     private val monsterService: MonsterService,
     private val questCommandHandler: QuestCommandHandler? = null,
+    private val commandRegistry: CommandRegistry = CommandRegistry.createDefault(),
+    private val playerAliasService: PlayerAliasService = PlayerAliasService(),
+    private val commandQueueService: CommandQueueService = CommandQueueService(),
 ) {
     companion object {
         private val DIRECTION_ALIASES = mapOf(
@@ -73,18 +76,77 @@ class CommandService(
             return
         }
 
+        // Semicolon-separated multi-command queue (skip for chat prefixes and alias definitions)
+        val isChatPrefix = trimmed.startsWith(".") || trimmed.startsWith("\"") ||
+            trimmed.startsWith("/") || trimmed.startsWith("'")
+        val isAliasDefinition = trimmed.lowercase().startsWith("alias ")
+        if (!isChatPrefix && !isAliasDefinition && trimmed.contains(CommandQueueService.COMMAND_DELIMITER)) {
+            val enqueueResult = commandQueueService.splitAndEnqueue(sessionId, trimmed)
+            if (enqueueResult.droppedCount > 0) {
+                terminal.sendLineToSession(
+                    sessionId,
+                    "Command queue cap reached (${enqueueResult.droppedCount} command(s) dropped).",
+                    MudColorRole.COMBAT_HIT,
+                    "system",
+                )
+            }
+            for (queued in commandQueueService.drainAll(sessionId)) {
+                executeSingleCommand(context, player, queued, allowMacroQueue = true)
+            }
+            return
+        }
+
+        executeSingleCommand(context, player, trimmed, allowMacroQueue = true)
+    }
+
+    private suspend fun executeSingleCommand(
+        context: ClientEventContext,
+        player: PlayerCharacter,
+        rawCommand: String,
+        allowMacroQueue: Boolean,
+    ) {
+        val sessionId = context.sessionId
+        val trimmed = rawCommand.trim()
+        if (trimmed.isEmpty()) return
+
+        // Expand user-defined aliases / macros with cycle and depth protection
+        val effectiveInput = when (val expanded = playerAliasService.expand(sessionId, trimmed)) {
+            is AliasExpansionResult.CycleOrDepthExceeded -> {
+                terminal.sendLineToSession(sessionId, expanded.reason, MudColorRole.COMBAT_HIT, "system")
+                return
+            }
+            is AliasExpansionResult.Success -> {
+                if (expanded.wasExpanded && allowMacroQueue && expanded.expandedCommand.contains(CommandQueueService.COMMAND_DELIMITER)) {
+                    val enqueueResult = commandQueueService.splitAndEnqueue(sessionId, expanded.expandedCommand)
+                    if (enqueueResult.droppedCount > 0) {
+                        terminal.sendLineToSession(
+                            sessionId,
+                            "Macro command queue cap reached (${enqueueResult.droppedCount} command(s) dropped).",
+                            MudColorRole.COMBAT_HIT,
+                            "system",
+                        )
+                    }
+                    for (queued in commandQueueService.drainAll(sessionId)) {
+                        executeSingleCommand(context, player, queued, allowMacroQueue = false)
+                    }
+                    return
+                }
+                expanded.expandedCommand
+            }
+        }
+
         // MajorMUD chat prefix shortcuts (., ", /, ')
         when {
-            trimmed.startsWith(".") -> {
-                chatService.sendChat(sessionId, "say", "", trimmed.drop(1))
+            effectiveInput.startsWith(".") -> {
+                chatService.sendChat(sessionId, "say", "", effectiveInput.drop(1))
                 return
             }
-            trimmed.startsWith("\"") -> {
-                chatService.sendChat(sessionId, "yell", "", trimmed.drop(1))
+            effectiveInput.startsWith("\"") -> {
+                chatService.sendChat(sessionId, "yell", "", effectiveInput.drop(1))
                 return
             }
-            trimmed.startsWith("/") -> {
-                val rest = trimmed.drop(1).trim()
+            effectiveInput.startsWith("/") -> {
+                val rest = effectiveInput.drop(1).trim()
                 val spaceIdx = rest.indexOf(' ')
                 if (spaceIdx > 0) {
                     chatService.sendChat(sessionId, "telepath", rest.substring(0, spaceIdx), rest.substring(spaceIdx + 1))
@@ -93,26 +155,41 @@ class CommandService(
                 }
                 return
             }
-            trimmed.startsWith("'") -> {
-                chatService.sendChat(sessionId, "broadcast", "", trimmed.drop(1))
+            effectiveInput.startsWith("'") -> {
+                chatService.sendChat(sessionId, "broadcast", "", effectiveInput.drop(1))
                 return
             }
         }
 
-        val parts = trimmed.split(Regex("\\s+"), limit = 2)
-        val verb = parts[0].lowercase()
+        val parts = effectiveInput.split(Regex("\\s+"), limit = 2)
+        val rawVerb = parts[0].lowercase()
         val args = parts.getOrElse(1) { "" }.trim()
 
         // Directional movement
-        val dir = DIRECTION_ALIASES[verb]
+        val dir = DIRECTION_ALIASES[rawVerb]
         if (dir != null) {
             handleMoveCommand(context, player, dir)
             return
         }
 
         // Room-scoped world triggers (e.g. 'pull lever', 'pray shrine', 'ring bell')
-        if (questCommandHandler?.tryHandleWorldTrigger(player, trimmed) == true) {
+        if (questCommandHandler?.tryHandleWorldTrigger(player, effectiveInput) == true) {
             return
+        }
+
+        // Resolve canonical command via exact match, alias, or unambiguous prefix abbreviation
+        val verb = when (val resolution = commandRegistry.resolve(rawVerb)) {
+            is CommandResolution.Resolved -> resolution.canonicalCommand
+            is CommandResolution.Ambiguous -> {
+                terminal.sendLineToSession(
+                    sessionId,
+                    "Ambiguous command '$rawVerb'. Did you mean: ${resolution.candidates.joinToString(", ")}?",
+                    MudColorRole.DEFAULT,
+                    "system",
+                )
+                return
+            }
+            is CommandResolution.Unknown -> rawVerb
         }
 
         when (verb) {
@@ -307,6 +384,10 @@ class CommandService(
             "complete" -> questCommandHandler?.handleComplete(player, args)
             "abandon" -> questCommandHandler?.handleAbandon(player, args)
             "rep", "reputation" -> questCommandHandler?.handleReputation(player)
+            "alias" -> handleAlias(sessionId, args)
+            "unalias" -> handleUnalias(sessionId, args)
+            "aliases" -> handleAliasesList(sessionId)
+            "queue" -> handleQueueCommand(sessionId, args)
             "help", "?" -> handleHelp(sessionId, args)
 
             else -> {
@@ -1268,6 +1349,64 @@ class CommandService(
                 if (idx == 0) MudColorRole.ROOM_NAME else MudColorRole.STAT_VALUE,
                 "system",
             )
+        }
+    }
+
+    private suspend fun handleAlias(sessionId: String, args: String) {
+        if (args.isBlank()) {
+            handleAliasesList(sessionId)
+            return
+        }
+        val parts = args.split(Regex("\\s+"), limit = 2)
+        if (parts.size < 2 || parts[1].isBlank()) {
+            terminal.sendLineToSession(sessionId, "Usage: alias <name> <expansion>", MudColorRole.DEFAULT, "system")
+            return
+        }
+        playerAliasService.setAlias(sessionId, parts[0], parts[1])
+            .onSuccess { (name, expansion) ->
+                terminal.sendLineToSession(sessionId, "Alias set: $name -> $expansion", MudColorRole.STAT_VALUE, "system")
+            }
+            .onFailure { err ->
+                terminal.sendLineToSession(sessionId, err.message ?: "Unable to set alias.", MudColorRole.COMBAT_HIT, "system")
+            }
+    }
+
+    private suspend fun handleUnalias(sessionId: String, args: String) {
+        val name = args.trim()
+        if (name.isEmpty()) {
+            terminal.sendLineToSession(sessionId, "Usage: unalias <name>", MudColorRole.DEFAULT, "system")
+            return
+        }
+        if (playerAliasService.removeAlias(sessionId, name)) {
+            terminal.sendLineToSession(sessionId, "Alias '$name' removed.", MudColorRole.STAT_VALUE, "system")
+        } else {
+            terminal.sendLineToSession(sessionId, "No alias named '$name' is defined.", MudColorRole.DEFAULT, "system")
+        }
+    }
+
+    private suspend fun handleAliasesList(sessionId: String) {
+        val aliases = playerAliasService.listAliases(sessionId)
+        if (aliases.isEmpty()) {
+            terminal.sendLineToSession(sessionId, "No aliases defined. Usage: alias <name> <expansion>", MudColorRole.DEFAULT, "system")
+            return
+        }
+        terminal.sendLineToSession(sessionId, "=== Personal Aliases (${aliases.size}) ===", MudColorRole.ROOM_NAME, "system")
+        for ((name, expansion) in aliases) {
+            terminal.sendLineToSession(sessionId, "  ${name.padEnd(12)} -> $expansion", MudColorRole.STAT_VALUE, "system")
+        }
+    }
+
+    private suspend fun handleQueueCommand(sessionId: String, args: String) {
+        if (args.equals("clear", ignoreCase = true)) {
+            commandQueueService.clearSession(sessionId)
+            terminal.sendLineToSession(sessionId, "Command queue cleared.", MudColorRole.STAT_VALUE, "system")
+            return
+        }
+        val pending = commandQueueService.peekAll(sessionId)
+        if (pending.isEmpty()) {
+            terminal.sendLineToSession(sessionId, "Command queue is empty.", MudColorRole.DEFAULT, "system")
+        } else {
+            terminal.sendLineToSession(sessionId, "Queued (${pending.size}): ${pending.joinToString("; ")}", MudColorRole.STAT_VALUE, "system")
         }
     }
 
