@@ -47,6 +47,13 @@ class PostgresRealmRepository(
                     systemMessagesCount = queryCount(conn, "SELECT count(*) FROM content.messages_system"),
                     castedSpellsCount = queryCount(conn, "SELECT count(*) FROM content.spells"),
                     abilitiesCount = queryCount(conn, "SELECT count(*) FROM content.abilities"),
+                    roomsCount = queryCount(conn, "SELECT count(*) FROM content.rooms"),
+                    roomExitsCount = queryCount(conn, "SELECT count(*) FROM content.room_exits"),
+                    roomPlacedItemsCount = queryCount(conn, "SELECT count(*) FROM content.room_placed_items"),
+                    shopsCount = queryCount(conn, "SELECT count(*) FROM content.shops"),
+                    shopItemsCount = queryCount(conn, "SELECT count(*) FROM content.shop_items"),
+                    textBlocksCount = queryCount(conn, "SELECT count(*) FROM content.text_blocks"),
+                    actionsCount = queryCount(conn, "SELECT count(*) FROM content.actions"),
                 )
                 conn.commit()
                 return report
