@@ -25,5 +25,5 @@ val worldNavigationModule = module {
             movementCooldownTracker = get(),
         )
     }
-    single { WorldNavigationTransport(get(), get(), get(), get(), get(), get()) }
+    single { WorldNavigationTransport(get(), get(), get(), get(), get(), get(), getOrNull()) }
 }

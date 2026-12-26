@@ -103,6 +103,7 @@ val gameEngineModule = module {
             trainerService = getOrNull(),
             socialCommandHandler = getOrNull(),
             sysopCommandService = getOrNull(),
+            movementCooldownTracker = getOrNull(),
         )
     }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }
@@ -121,6 +122,7 @@ val gameEngineModule = module {
             roomResetService = getOrNull(),
             corpseService = getOrNull(),
             monsterAiService = getOrNull(),
+            onCommandQueueTick = { get<CommandService>().processAllPendingQueues() },
         )
     }
 }

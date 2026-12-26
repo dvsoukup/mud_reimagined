@@ -260,4 +260,93 @@ class CommandRegistryTest {
         assertEquals(ROOM_A, player.roomId)
         assertTrue(player.briefMode)
     }
+
+    /**
+     * Verifies commands queue up to 15 items and movement commands wait patiently while on
+     * movement cooldown, executing in FIFO order only once the cooldown expires.
+     */
+    @Test
+    fun `command queue caps at 15 and defers queued moves until movement cooldown expires`() = runBlocking {
+        assertEquals(15, CommandQueueService.DEFAULT_MAX_QUEUE_SIZE)
+
+        var nowMs = 10_000L
+        val cooldownTracker = com.mudreimagined.features.world.tick.MovementCooldownTracker(clock = { nowMs }, enabled = true)
+        val bus = InMemoryMessageBus()
+        val worldRepo = SimpleWorldRepository()
+        val charCatalog = InMemoryCharacterCatalogRepository()
+        val itemCatalog = InMemoryItemCatalogRepository()
+        val spellCatalog = InMemorySpellCatalogRepository()
+        val groundRepo = RoomGroundRepository(itemCatalog)
+        val secretsService = RoomSecretsService()
+        val navService = DefaultWorldNavigationService(
+            worldRepository = worldRepo,
+            roomSecretsService = secretsService,
+            movementCooldownTracker = cooldownTracker,
+        )
+        val charService = DefaultCharacterService(charCatalog, itemCatalog, spellCatalog, bus)
+        val monsterService = MonsterService(worldRepo, itemCatalog, groundRepo)
+        val terminal = TerminalEmitter(bus)
+        val combatService = CombatService(charService, monsterService, terminal, bus)
+        val spellService = SpellService(spellCatalog, charService, monsterService, terminal, bus)
+        val chatService = ChatService(charService, worldRepo, bus, terminal)
+        val roomFormatter = RoomFormatter(worldRepo, monsterService, groundRepo, charService, terminal, secretsService)
+        val queueService = CommandQueueService()
+
+        val commandService = CommandService(
+            characterService = charService,
+            characterCatalog = charCatalog,
+            worldNavigationService = navService,
+            worldRepository = worldRepo,
+            combatService = combatService,
+            spellService = spellService,
+            spellCatalog = spellCatalog,
+            itemCatalog = itemCatalog,
+            groundRepository = groundRepo,
+            chatService = chatService,
+            roomFormatter = roomFormatter,
+            terminal = terminal,
+            messageBus = bus,
+            roomSecretsService = secretsService,
+            monsterService = monsterService,
+            commandRegistry = CommandRegistry.createDefault(),
+            playerAliasService = PlayerAliasService(),
+            commandQueueService = queueService,
+            movementCooldownTracker = cooldownTracker,
+        )
+
+        navService.enterWorld(SESSION_ID, ROOM_A)
+        val ctx = CapturingContext(SESSION_ID)
+        val player = charService.getOrCreateCharacter(SESSION_ID)
+
+        // First move executes immediately (ROOM_A -> ROOM_B) and starts movement cooldown (~3000ms)
+        commandService.executeCommand(ctx, "e")
+        assertEquals(ROOM_B, player.roomId)
+        assertTrue(cooldownTracker.remainingCooldownMs(SESSION_ID, nowMs) > 0L)
+
+        // Queue a return move + brief while still on cooldown: neither should fire yet!
+        commandService.executeCommand(ctx, "w")
+        commandService.executeCommand(ctx, "brief")
+        assertEquals(ROOM_B, player.roomId)
+        assertFalse(player.briefMode)
+        assertEquals(2, queueService.size(SESSION_ID))
+
+        // Ticking while still on cooldown does NOT trigger the queued move
+        nowMs += 1_000L
+        commandService.processAllPendingQueues()
+        assertEquals(ROOM_B, player.roomId)
+        assertEquals(2, queueService.size(SESSION_ID))
+
+        // Once cooldown expires, draining executes 'w' (ROOM_B -> ROOM_A) and then 'brief' in FIFO order
+        nowMs += 5_000L
+        commandService.processAllPendingQueues()
+        assertEquals(ROOM_A, player.roomId)
+        assertTrue(player.briefMode)
+        assertEquals(0, queueService.size(SESSION_ID))
+
+        // Enqueuing 17 commands while on cooldown caps at 15 and clearqueue flushes them immediately
+        repeat(17) { commandService.executeCommand(ctx, "e") }
+        assertEquals(15, queueService.size(SESSION_ID))
+        commandService.executeCommand(ctx, "cq")
+        assertEquals(0, queueService.size(SESSION_ID))
+    }
 }

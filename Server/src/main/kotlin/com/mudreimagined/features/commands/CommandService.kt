@@ -30,6 +30,7 @@ import com.mudreimagined.features.world.navigation.MoveOutcome
 import com.mudreimagined.features.world.navigation.RoomSecretsService
 import com.mudreimagined.features.world.navigation.WorldNavigationService
 import com.mudreimagined.features.world.navigation.WorldRepository
+import com.mudreimagined.features.world.tick.MovementCooldownTracker
 import com.mudreimagined.protocol.eventEnvelope
 import com.mudreimagined.protocol.exitRevealedEvent
 import com.mudreimagined.protocol.roomActorEvent
@@ -66,7 +67,9 @@ class CommandService(
     private val trainerService: TrainerService? = null,
     private val socialCommandHandler: SocialCommandHandler? = null,
     private val sysopCommandService: SysopCommandService? = null,
+    private val movementCooldownTracker: MovementCooldownTracker? = null,
 ) {
+    private val drainingSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     companion object {
         private val DIRECTION_ALIASES = mapOf(
             "n" to "N", "north" to "N",
@@ -82,10 +85,23 @@ class CommandService(
         )
     }
 
+    /**
+     * Returns `true` when [rawCommand] is a room-movement command (cardinal/diagonal/vertical alias or `go <dir>`).
+     */
+    fun isMovementCommand(rawCommand: String): Boolean {
+        val trimmed = rawCommand.trim()
+        if (trimmed.isEmpty()) return false
+        val parts = trimmed.split(Regex("\\s+"))
+        val verb = parts[0].lowercase()
+        if (DIRECTION_ALIASES.containsKey(verb)) return true
+        return verb == "go" && parts.size >= 2 && DIRECTION_ALIASES.containsKey(parts[1].lowercase())
+    }
+
     suspend fun executeCommand(context: ClientEventContext, rawInput: String) {
         val sessionId = context.sessionId
         val player = characterService.getOrCreateCharacter(sessionId)
         val trimmed = rawInput.trim()
+        commandQueueService.storeContext(sessionId, context)
 
         // Blank line redisplays current room (classic MajorMUD behavior)
         if (trimmed.isEmpty()) {
@@ -93,27 +109,100 @@ class CommandService(
             return
         }
 
-        // Semicolon-separated multi-command queue (skip for chat prefixes and alias definitions)
-        val isChatPrefix = trimmed.startsWith(".") || trimmed.startsWith("\"") ||
-            trimmed.startsWith("/") || trimmed.startsWith("'")
-        val isAliasDefinition = trimmed.lowercase().startsWith("alias ")
-        if (!isChatPrefix && !isAliasDefinition && trimmed.contains(CommandQueueService.COMMAND_DELIMITER)) {
-            val enqueueResult = commandQueueService.splitAndEnqueue(sessionId, trimmed)
-            if (enqueueResult.droppedCount > 0) {
-                terminal.sendLineToSession(
-                    sessionId,
-                    "Command queue cap reached (${enqueueResult.droppedCount} command(s) dropped).",
-                    MudColorRole.COMBAT_HIT,
-                    "system",
-                )
-            }
-            for (queued in commandQueueService.drainAll(sessionId)) {
-                executeSingleCommand(context, player, queued, allowMacroQueue = true)
-            }
+        // Immediate queue flush commands bypass the FIFO queue
+        val lower = trimmed.lowercase()
+        if (lower == "clearqueue" || lower == "cq") {
+            val cleared = commandQueueService.clearQueue(sessionId)
+            terminal.sendLineToSession(
+                sessionId,
+                if (cleared > 0) "Cleared $cleared queued command(s)." else "Your command queue is already empty.",
+                MudColorRole.DEFAULT,
+                "system",
+            )
             return
         }
 
-        executeSingleCommand(context, player, trimmed, allowMacroQueue = true)
+        // Enqueue single or semicolon-separated commands into the 15-command FIFO queue
+        val isChatPrefix = trimmed.startsWith(".") || trimmed.startsWith("\"") ||
+            trimmed.startsWith("/") || trimmed.startsWith("'")
+        val isAliasDefinition = lower.startsWith("alias ")
+        val enqueueResult = if (!isChatPrefix && !isAliasDefinition && trimmed.contains(CommandQueueService.COMMAND_DELIMITER)) {
+            commandQueueService.splitAndEnqueue(sessionId, trimmed)
+        } else {
+            val accepted = commandQueueService.enqueue(sessionId, trimmed)
+            CommandEnqueueResult(
+                enqueuedCount = if (accepted) 1 else 0,
+                droppedCount = if (accepted) 0 else 1,
+                currentQueueSize = commandQueueService.size(sessionId),
+            )
+        }
+
+        if (enqueueResult.droppedCount > 0) {
+            terminal.sendLineToSession(
+                sessionId,
+                "Command queue full (max ${CommandQueueService.DEFAULT_MAX_QUEUE_SIZE}; ${enqueueResult.droppedCount} command(s) dropped).",
+                MudColorRole.COMBAT_HIT,
+                "system",
+            )
+        }
+
+        val queueBeforeDrain = enqueueResult.currentQueueSize
+        val wasWaitingOnMoveCooldown = movementCooldownTracker != null &&
+            movementCooldownTracker.remainingCooldownMs(sessionId) > MovementCooldownTracker.NO_COOLDOWN_MS
+
+        processPendingQueue(sessionId)
+
+        // If the command stayed queued (waiting on cooldown/earlier queued move), give subtle confirmation
+        val remaining = commandQueueService.size(sessionId)
+        if (remaining > 0 && enqueueResult.enqueuedCount > 0 && (wasWaitingOnMoveCooldown || queueBeforeDrain > 1)) {
+            terminal.sendLineToSession(
+                sessionId,
+                "Queued ($remaining/${CommandQueueService.DEFAULT_MAX_QUEUE_SIZE}): $trimmed",
+                MudColorRole.DEFAULT,
+                "system",
+            )
+        }
+    }
+
+    /**
+     * Drains queued commands for [sessionId] in strict FIFO order, pausing whenever the head
+     * command is a movement command still waiting on movement cooldown or the player is knocked down.
+     */
+    suspend fun processPendingQueue(sessionId: String) {
+        if (!drainingSessions.add(sessionId)) return
+        try {
+            val context = commandQueueService.getContext(sessionId) ?: return
+            val player = characterService.getOrCreateCharacter(sessionId)
+            while (true) {
+                val head = commandQueueService.peek(sessionId) ?: break
+                val headIsMove = isMovementCommand(head)
+                if (headIsMove && movementCooldownTracker != null) {
+                    val remainingMs = movementCooldownTracker.remainingCooldownMs(sessionId)
+                    if (remainingMs > MovementCooldownTracker.NO_COOLDOWN_MS) {
+                        // Still on movement cooldown: keep head queued until ready
+                        break
+                    }
+                }
+                if (player.smashKnockdownTicks > 0 && headIsMove) {
+                    break
+                }
+
+                val next = commandQueueService.dequeue(sessionId) ?: break
+                executeSingleCommand(context, player, next, allowMacroQueue = true)
+            }
+        } finally {
+            drainingSessions.remove(sessionId)
+        }
+    }
+
+    /**
+     * Processes pending command queues for all sessions that currently have queued commands.
+     * Invoked periodically by [com.mudreimagined.features.world.tick.WorldTickEngine].
+     */
+    suspend fun processAllPendingQueues() {
+        for (sessionId in commandQueueService.activeSessions()) {
+            processPendingQueue(sessionId)
+        }
     }
 
     private suspend fun executeSingleCommand(

@@ -127,10 +127,12 @@ class WorldTickEngine(
     private val onRoomEnvironmentTick: (suspend (nowMs: Long) -> Unit)? = null,
     private val corpseService: CorpseService? = null,
     private val monsterAiService: MonsterAiService? = null,
+    private val onCommandQueueTick: (suspend () -> Unit)? = null,
 ) {
     private val logger = LoggerFactory.getLogger(WorldTickEngine::class.java)
     private var scope: CoroutineScope? = null
     private var tickJob: Job? = null
+    private var queueDrainJob: Job? = null
 
     private var mediumAccumulatorMs = ZERO_MS
     private var combatAccumulatorMs = ZERO_MS
@@ -176,14 +178,26 @@ class WorldTickEngine(
                 }
             }
         }
+        queueDrainJob = newScope.launch {
+            while (isActive) {
+                delay(QUEUE_DRAIN_INTERVAL_MS)
+                try {
+                    onCommandQueueTick?.invoke()
+                } catch (ex: Exception) {
+                    logger.error("Error in command queue drain tick: {}", ex.message, ex)
+                }
+            }
+        }
     }
 
     /**
      * Stops the background tick loop and cancels its coroutine scope. Idempotent.
      */
     fun stop() {
+        queueDrainJob?.cancel()
         tickJob?.cancel()
         scope?.cancel()
+        queueDrainJob = null
         tickJob = null
         scope = null
         logger.info("WorldTickEngine stopped.")
@@ -250,6 +264,7 @@ class WorldTickEngine(
     }
 
     private suspend fun runFastTick() {
+        onCommandQueueTick?.invoke()
         monsterService.tickKnockdowns()
         for (player in characterService.allCharacters()) {
             if (player.smashKnockdownTicks > 0) {
@@ -501,6 +516,7 @@ class WorldTickEngine(
 
     companion object {
         const val ZERO_MS = 0L
+        const val QUEUE_DRAIN_INTERVAL_MS = 200L
         const val FAST_TICK_INTERVAL_MS = 1_000L
         const val MEDIUM_TICK_INTERVAL_MS = 3_000L
         const val MOB_PATROL_TICK_INTERVAL_MS = 6_000L

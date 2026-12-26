@@ -1,5 +1,6 @@
 package com.mudreimagined.features.commands
 
+import com.mudreimagined.shared.bus.ClientEventContext
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 
@@ -26,6 +27,39 @@ class CommandQueueService(
     private val maxQueueSize: Int = DEFAULT_MAX_QUEUE_SIZE,
 ) {
     private val queuesBySession = ConcurrentHashMap<String, ArrayDeque<String>>()
+    private val contextsBySession = ConcurrentHashMap<String, ClientEventContext>()
+
+    /**
+     * Associates the latest [ClientEventContext] with [sessionId] so background tick loops
+     * can execute deferred queued commands once cooldowns expire.
+     */
+    fun storeContext(sessionId: String, context: ClientEventContext) {
+        contextsBySession[sessionId] = context
+    }
+
+    /**
+     * Returns the stored [ClientEventContext] for [sessionId], or `null` if none is registered.
+     */
+    fun getContext(sessionId: String): ClientEventContext? = contextsBySession[sessionId]
+
+    /**
+     * Returns the head command currently waiting for [sessionId] without removing it, or `null` if empty.
+     */
+    fun peek(sessionId: String): String? {
+        val queue = queuesBySession[sessionId] ?: return null
+        synchronized(queue) {
+            return queue.peekFirst()
+        }
+    }
+
+    /**
+     * Returns a snapshot of all session IDs that currently have at least one queued command.
+     */
+    fun activeSessions(): Set<String> =
+        queuesBySession.entries
+            .filter { (_, q) -> synchronized(q) { q.isNotEmpty() } }
+            .map { it.key }
+            .toSet()
 
     /**
      * Splits [rawInput] on [COMMAND_DELIMITER] (`;`) and enqueues each non-blank command up to [maxQueueSize].
@@ -143,10 +177,26 @@ class CommandQueueService(
      */
     fun clearSession(sessionId: String) {
         queuesBySession.remove(sessionId)
+        contextsBySession.remove(sessionId)
+    }
+
+    /**
+     * Clears only the pending queued commands for [sessionId] while retaining the session context.
+     *
+     * @param sessionId Active player session identifier.
+     * @return Number of queued commands removed.
+     */
+    fun clearQueue(sessionId: String): Int {
+        val queue = queuesBySession[sessionId] ?: return 0
+        synchronized(queue) {
+            val count = queue.size
+            queue.clear()
+            return count
+        }
     }
 
     companion object {
-        const val DEFAULT_MAX_QUEUE_SIZE = 20
+        const val DEFAULT_MAX_QUEUE_SIZE = 15
         const val COMMAND_DELIMITER = ';'
     }
 }

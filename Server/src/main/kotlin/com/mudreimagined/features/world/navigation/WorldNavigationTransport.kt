@@ -3,6 +3,7 @@ package com.mudreimagined.features.world.navigation
 import com.mudreimagined.features.character.CharacterFormulas
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.combat.CombatService
+import com.mudreimagined.features.commands.CommandService
 import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.RoomFormatter
 import com.mudreimagined.features.commands.TerminalEmitter
@@ -25,6 +26,7 @@ class WorldNavigationTransport(
     private val combatService: CombatService,
     private val roomFormatter: RoomFormatter,
     private val terminal: TerminalEmitter,
+    private val commandService: CommandService? = null,
 ) {
     fun registerHandlers() {
         messageBus.registerHandler("world.enter") { context, envelope ->
@@ -57,6 +59,11 @@ class WorldNavigationTransport(
 
         messageBus.registerHandler("world.move") { context, envelope ->
             val request = MoveRequest.parseFrom(envelope.payload)
+            if (commandService != null) {
+                commandService.executeCommand(context, request.direction)
+                return@registerHandler
+            }
+
             val player = characterService.getOrCreateCharacter(context.sessionId)
             val stats = player.effectiveStats()
             val encum = CharacterFormulas.calculateCurrentEncumbrance(player)

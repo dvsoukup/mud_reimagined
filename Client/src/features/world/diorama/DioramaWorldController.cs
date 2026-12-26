@@ -752,7 +752,15 @@ public partial class DioramaWorldController : Node3D
 
     private void TryStep(string dir, bool silentIfNoExit = false)
     {
-        if (_currentRoom is null || _glideProgress < 1f || _moveInFlight || !_webSocket.IsConnected) return;
+        if (_currentRoom is null || !_webSocket.IsConnected) return;
+
+        // Always forward moves to the server so rapid taps queue cleanly (up to 15 commands)
+        // even while gliding or waiting on movement cooldown.
+        if (_glideProgress < 1f || _moveInFlight)
+        {
+            _ = _navClient.MoveAsync(dir);
+            return;
+        }
 
         var exit = _currentRoom.Exits.FirstOrDefault(e =>
             e.Direction.Equals(dir, StringComparison.OrdinalIgnoreCase) && (!e.IsHidden || e.IsRevealed));
@@ -762,21 +770,6 @@ public partial class DioramaWorldController : Node3D
                 _terminalPanel.AppendBbcodeLine($"[color=#94a3b8]There is no path leading {dir}.[/color]");
             return;
         }
-
-        _glideFrom = _playerPos;
-        _glideTo = new Vector3(0, AvatarGroundY, 0) + DioramaRoomRenderer.DirectionStep(dir);
-        _glideProgress = 0f;
-        _glideTargetRoomId = exit.TargetRoomId;
-        _glideFromAdjIds = new HashSet<string>(_currentRoom.Exits.Select(e => e.TargetRoomId), StringComparer.OrdinalIgnoreCase);
-        _glideToAdjIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var destRoom = _currentSnapshot?.VisibleRooms.FirstOrDefault(r => r.RoomId.Equals(exit.TargetRoomId, StringComparison.OrdinalIgnoreCase));
-        if (destRoom is not null)
-        {
-            foreach (var ex in destRoom.Exits) _glideToAdjIds.Add(ex.TargetRoomId);
-        }
-
-        _pendingSnapshotAfterGlide = null;
-        _moveInFlight = true;
 
         _ = _navClient.MoveAsync(dir);
     }
