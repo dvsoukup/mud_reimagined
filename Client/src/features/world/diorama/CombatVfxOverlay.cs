@@ -11,8 +11,31 @@ namespace MudReimagined.Features.World.Diorama;
 /// </summary>
 public static partial class CombatVfxOverlay
 {
+    /// <summary>Default duration in seconds for multi-mob AoE target highlights (F-012.3).</summary>
+    public const float DefaultAoeHighlightDurationSec = 1.2f;
+
+    private const ulong MillisecondsPerSecond = 1000UL;
+    private const float MinAoeHighlightDurationSec = 0.1f;
+
     private static Shader? _sharedSlashShader;
+    private static Node? _defaultVfxParent;
     private static readonly Dictionary<string, (ulong LastMs, int Slot)> TargetBurstSlots = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, ulong> ActiveAoeHighlightsUntilMs = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Raised whenever a room AoE spell highlights one or more monster targets simultaneously (F-012.3).
+    /// Diorama controllers subscribe to apply synchronized visual highlights across all affected mob cutouts.
+    /// </summary>
+    public static event Action<IReadOnlyList<string>, float>? AoeHighlightTriggered;
+
+    /// <summary>
+    /// Registers a default 3D parent node used by overload methods such as
+    /// <see cref="SpawnFloatingXpPopup(Vector3, long)"/> when no explicit parent is supplied.
+    /// </summary>
+    public static void SetDefaultParent(Node? parent)
+    {
+        _defaultVfxParent = parent;
+    }
 
     private static int NextBranchSlot(string targetKey)
     {
@@ -57,6 +80,119 @@ public static partial class CombatVfxOverlay
         var popup = new FloatingCombatTextNode();
         popup.Configure(targetPos, outcome, swingVerb, damage, branchSlot, isPlayerTarget);
         parent.AddChild(popup);
+    }
+
+    /// <summary>
+    /// Spawns a golden/cyan floating <c>+{xpAmount:N0} XP</c> popup rising over the player's avatar
+    /// in the 2.5D diorama scene (F-016.2) using the registered default VFX parent node.
+    /// </summary>
+    public static void SpawnFloatingXpPopup(Vector3 worldPos, long xpAmount)
+    {
+        if (_defaultVfxParent is null) return;
+        SpawnFloatingXpPopup(_defaultVfxParent, worldPos, xpAmount);
+    }
+
+    /// <summary>
+    /// Spawns a golden/cyan floating <c>+{xpAmount:N0} XP</c> popup rising over the player's avatar
+    /// under the specified 3D parent node (F-016.2).
+    /// </summary>
+    public static void SpawnFloatingXpPopup(Node parent, Vector3 worldPos, long xpAmount)
+    {
+        if (parent is null || xpAmount <= 0) return;
+
+        var popup = new FloatingXpPopupNode();
+        popup.Configure(worldPos, xpAmount);
+        parent.AddChild(popup);
+    }
+
+    /// <summary>
+    /// Triggers synchronized multi-mob AoE highlighting for all affected monster instance IDs (F-012.3),
+    /// recording active highlight expiry timestamps and notifying subscribed diorama renderers via
+    /// <see cref="AoeHighlightTriggered"/>.
+    /// </summary>
+    public static void TriggerAoeHighlight(
+        IEnumerable<string> targetInstanceIds,
+        float durationSec = DefaultAoeHighlightDurationSec)
+    {
+        if (targetInstanceIds is null) return;
+
+        var targets = targetInstanceIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (targets.Count == 0) return;
+
+        float clampedDuration = MathF.Max(MinAoeHighlightDurationSec, durationSec);
+        ulong nowMs = Time.GetTicksMsec();
+        ulong expiresAtMs = nowMs + (ulong)MathF.Round(clampedDuration * MillisecondsPerSecond);
+
+        PruneExpiredAoeHighlights(nowMs);
+        foreach (string id in targets)
+        {
+            ActiveAoeHighlightsUntilMs[id] = expiresAtMs;
+        }
+
+        AoeHighlightTriggered?.Invoke(targets, clampedDuration);
+    }
+
+    /// <summary>
+    /// Returns true when the given monster instance ID is currently highlighted by an active AoE spell.
+    /// </summary>
+    public static bool IsTargetAoeHighlighted(string targetInstanceId)
+    {
+        if (string.IsNullOrWhiteSpace(targetInstanceId)) return false;
+
+        ulong nowMs = Time.GetTicksMsec();
+        if (ActiveAoeHighlightsUntilMs.TryGetValue(targetInstanceId, out ulong expiresAtMs))
+        {
+            if (nowMs < expiresAtMs) return true;
+            ActiveAoeHighlightsUntilMs.Remove(targetInstanceId);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns all currently active AoE-highlighted monster instance IDs.
+    /// </summary>
+    public static IReadOnlyCollection<string> GetActiveAoeHighlightedTargets()
+    {
+        PruneExpiredAoeHighlights(Time.GetTicksMsec());
+        return ActiveAoeHighlightsUntilMs.Keys.ToList();
+    }
+
+    /// <summary>Clears all tracked AoE target highlight timers.</summary>
+    public static void ClearAoeHighlights()
+    {
+        ActiveAoeHighlightsUntilMs.Clear();
+    }
+
+    /// <summary>
+    /// Spawns a luminous arcane AoE highlight ring at the target monster's feet for the given duration (F-012.3).
+    /// </summary>
+    public static void SpawnAoeGroundRing(
+        Node parent,
+        Vector3 worldPos,
+        float durationSec = DefaultAoeHighlightDurationSec)
+    {
+        if (parent is null) return;
+        var ring = new AoeGroundRingNode();
+        ring.Configure(worldPos, MathF.Max(MinAoeHighlightDurationSec, durationSec));
+        parent.AddChild(ring);
+    }
+
+    private static void PruneExpiredAoeHighlights(ulong nowMs)
+    {
+        var expired = ActiveAoeHighlightsUntilMs
+            .Where(kv => nowMs >= kv.Value)
+            .Select(kv => kv.Key)
+            .ToList();
+
+        foreach (string key in expired)
+        {
+            ActiveAoeHighlightsUntilMs.Remove(key);
+        }
     }
 
     private partial class WeaponImpactNode : Node3D
@@ -372,6 +508,138 @@ public static partial class CombatVfxOverlay
                 var so = _subLabel.OutlineModulate;
                 _subLabel.OutlineModulate = new Color(so.R, so.G, so.B, alpha);
             }
+
+            if (_age >= _duration) QueueFree();
+        }
+    }
+
+    /// <summary>
+    /// Self-animating 3D floating XP gain popup rising smoothly above the player's avatar (F-016.2).
+    /// Renders golden-amber text with a crisp cyan specular outline.
+    /// </summary>
+    private partial class FloatingXpPopupNode : Node3D
+    {
+        private const float DurationSec = 1.65f;
+        private const float StartOffsetY = 2.65f;
+        private const float RiseSpeedY = 1.30f;
+        private const float SwayAmplitudeX = 0.14f;
+        private const float SwayFrequencyRad = 3.2f;
+        private const float PopInEndFraction = 0.16f;
+        private const float FadeStartFraction = 0.65f;
+        private const float MinScale = 0.45f;
+        private const float PeakScale = 1.18f;
+        private const float RestScale = 1.0f;
+        private const int FontSizePx = 46;
+        private const int OutlineSizePx = 10;
+        private const float LabelPixelSize = 0.0115f;
+        private const int LabelRenderPriority = 26;
+
+        private static readonly Color GoldFillColor = new(1.0f, 0.86f, 0.30f, 1.0f);
+        private static readonly Color CyanOutlineColor = new(0.14f, 0.68f, 0.88f, 1.0f);
+
+        private Label3D _xpLabel = null!;
+        private Vector3 _origin;
+        private float _age;
+
+        public void Configure(Vector3 worldPos, long xpAmount)
+        {
+            _origin = worldPos + new Vector3(0f, StartOffsetY, 0f);
+            Position = _origin;
+
+            _xpLabel = new Label3D
+            {
+                Text = $"+{xpAmount:N0} XP",
+                FontSize = FontSizePx,
+                PixelSize = LabelPixelSize,
+                Modulate = GoldFillColor,
+                OutlineModulate = CyanOutlineColor,
+                OutlineSize = OutlineSizePx,
+                Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+                NoDepthTest = true,
+                RenderPriority = LabelRenderPriority,
+            };
+            AddChild(_xpLabel);
+        }
+
+        public override void _Process(double delta)
+        {
+            _age += (float)delta;
+            float t = Mathf.Clamp(_age / DurationSec, 0f, 1f);
+
+            float swayX = MathF.Sin(_age * SwayFrequencyRad) * SwayAmplitudeX * (1f - t);
+            Position = _origin + new Vector3(swayX, RiseSpeedY * _age, 0f);
+
+            float scale = t < PopInEndFraction
+                ? Mathf.Lerp(MinScale, PeakScale, t / PopInEndFraction)
+                : Mathf.Lerp(PeakScale, RestScale, Mathf.Clamp((t - PopInEndFraction) / PopInEndFraction, 0f, 1f));
+            Scale = new Vector3(scale, scale, scale);
+
+            float alpha = t > FadeStartFraction
+                ? Mathf.Clamp(1f - ((t - FadeStartFraction) / (1f - FadeStartFraction)), 0f, 1f)
+                : 1f;
+
+            _xpLabel.Modulate = new Color(GoldFillColor.R, GoldFillColor.G, GoldFillColor.B, alpha);
+            _xpLabel.OutlineModulate = new Color(CyanOutlineColor.R, CyanOutlineColor.G, CyanOutlineColor.B, alpha);
+
+            if (_age >= DurationSec) QueueFree();
+        }
+    }
+
+    /// <summary>
+    /// Luminous pulsing ground ring displayed beneath each monster struck by a room AoE spell (F-012.3).
+    /// </summary>
+    private partial class AoeGroundRingNode : Node3D
+    {
+        private const float GroundOffsetY = 0.08f;
+        private const float RingOuterRadius = 1.25f;
+        private const float RingInnerRadius = 0.92f;
+        private const float PulseFrequencyRad = 9.0f;
+        private const float BaseEmissionEnergy = 2.4f;
+        private const float PulseEmissionDelta = 0.9f;
+
+        private static readonly Color RingColor = new(0.22f, 0.74f, 0.97f, 0.85f);
+
+        private StandardMaterial3D _material = null!;
+        private float _age;
+        private float _duration = DefaultAoeHighlightDurationSec;
+
+        public void Configure(Vector3 worldPos, float durationSec)
+        {
+            _duration = durationSec;
+            Position = worldPos + new Vector3(0f, GroundOffsetY, 0f);
+
+            _material = new StandardMaterial3D
+            {
+                AlbedoColor = RingColor,
+                EmissionEnabled = true,
+                Emission = RingColor,
+                EmissionEnergyMultiplier = BaseEmissionEnergy,
+                Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            };
+
+            var mesh = new MeshInstance3D
+            {
+                Mesh = new TorusMesh
+                {
+                    InnerRadius = RingInnerRadius,
+                    OuterRadius = RingOuterRadius,
+                },
+                MaterialOverride = _material,
+            };
+            AddChild(mesh);
+        }
+
+        public override void _Process(double delta)
+        {
+            _age += (float)delta;
+            float t = Mathf.Clamp(_age / _duration, 0f, 1f);
+            float pulse = MathF.Sin(_age * PulseFrequencyRad) * PulseEmissionDelta;
+            float alpha = RingColor.A * (1f - t * t);
+
+            _material.AlbedoColor = new Color(RingColor.R, RingColor.G, RingColor.B, alpha);
+            _material.EmissionEnergyMultiplier = MathF.Max(0f, (BaseEmissionEnergy + pulse) * (1f - t));
 
             if (_age >= _duration) QueueFree();
         }

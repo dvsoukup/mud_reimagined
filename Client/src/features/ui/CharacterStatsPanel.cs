@@ -11,6 +11,12 @@ namespace MudReimagined.Features.UI;
 /// </summary>
 public partial class CharacterStatsPanel : PanelContainer
 {
+    /// <summary>Raised whenever <see cref="CharacterStateEvent.Experience"/> increases (F-016.2).</summary>
+    public event Action<long>? OnXpGained;
+
+    /// <summary>Raised when a child control (such as the embedded Party rank selector) emits a command.</summary>
+    public event Action<string>? CommandRequested;
+
     private const int SectionSeparationPx = 7;
     private const int VitalBarHeightPx = 20;
     private const int XpBarHeightPx = 15;
@@ -35,6 +41,9 @@ public partial class CharacterStatsPanel : PanelContainer
 
     private VBoxContainer _statusEffectsList = null!;
     private Label _partySummaryLabel = null!;
+    private PartyPanel _partyPanel = null!;
+    private long? _lastExperience;
+    private string _localPlayerName = "";
 
     /// <summary>Parameterless constructor required by Godot node instantiation.</summary>
     public CharacterStatsPanel() : this(ObsidianGlassStyleFactory.Default) { }
@@ -165,7 +174,7 @@ public partial class CharacterStatsPanel : PanelContainer
 
         vbox.AddChild(_theme.CreateDivider());
 
-        // Compact Party Section (integration point for F-029.5)
+        // Compact Party Section (F-029.5)
         var partyHeaderRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         var partyTitle = new Label
         {
@@ -176,16 +185,41 @@ public partial class CharacterStatsPanel : PanelContainer
         partyTitle.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
         partyHeaderRow.AddChild(partyTitle);
 
-        _partySummaryLabel = new Label { Text = "Solo (1/10)" };
+        _partySummaryLabel = new Label { Text = $"Solo (1/{PartyRankPositioner.MaxPartySize})" };
         _partySummaryLabel.AddThemeFontSizeOverride("font_size", 10);
         _partySummaryLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
         partyHeaderRow.AddChild(_partySummaryLabel);
         vbox.AddChild(partyHeaderRow);
+
+        _partyPanel = new PartyPanel(_theme);
+        _partyPanel.CommandRequested += cmd => CommandRequested?.Invoke(cmd);
+        vbox.AddChild(_partyPanel);
+    }
+
+    /// <summary>Updates the embedded compact Party pane (F-029.5) from server party state.</summary>
+    public void ApplyPartyState(PartyStateEvent? state)
+    {
+        if (_partyPanel is null) return;
+        int memberCount = _partyPanel.ApplyPartyState(state, _localPlayerName);
+        if (_partySummaryLabel is not null)
+        {
+            _partySummaryLabel.Text = memberCount <= 1
+                ? $"Solo (1/{PartyRankPositioner.MaxPartySize})"
+                : $"Party ({memberCount}/{PartyRankPositioner.MaxPartySize})";
+        }
     }
 
     /// <summary>Updates all character vitals, identity, pills, and status effects from server state.</summary>
     public void ApplyState(CharacterStateEvent s)
     {
+        if (_lastExperience.HasValue && s.Experience > _lastExperience.Value)
+        {
+            OnXpGained?.Invoke(s.Experience - _lastExperience.Value);
+        }
+        _lastExperience = s.Experience;
+        _localPlayerName = s.Name;
+        _partyPanel?.SetLocalPlayerName(s.Name);
+
         _levelBadge.Text = $"Lvl {s.Level}";
         _nameLabel.Text = s.Name;
         _subLabel.Text = $"{s.RaceName} {s.ClassName} • {s.Title} • {s.AlignmentName}";
@@ -244,7 +278,7 @@ public partial class CharacterStatsPanel : PanelContainer
         _xpBar.SetProgress(xpRatio, $"XP  {s.Experience:N0} / {s.NextLevelExperience:N0}", animateTrail: false);
 
         // Compact recessed stat pills
-        _wealthValueLabel.Text = FormatCopper(s.TotalCopper);
+        _wealthValueLabel.Text = ItemComparisonFormatter.FormatCurrency(s.TotalCopper);
         int encumPct = s.MaxEncumbrance > 0 ? (int)MathF.Round((float)s.Encumbrance / s.MaxEncumbrance * 100f) : 0;
         _encumValueLabel.Text = $"{encumPct}%";
         _encumValueLabel.AddThemeColorOverride("font_color", encumPct >= 80
@@ -361,19 +395,5 @@ public partial class CharacterStatsPanel : PanelContainer
 
             _statusEffectsList.AddChild(badge);
         }
-    }
-
-    private static string FormatCopper(long totalCopper)
-    {
-        long rem = Math.Max(0, totalCopper);
-        long plat = rem / 10_000; rem %= 10_000;
-        long gold = rem / 100; rem %= 100;
-        long silver = rem / 10; rem %= 10;
-        var parts = new List<string>();
-        if (plat > 0) parts.Add($"{plat}p");
-        if (gold > 0) parts.Add($"{gold}g");
-        if (silver > 0) parts.Add($"{silver}s");
-        if (rem > 0 || parts.Count == 0) parts.Add($"{rem}c");
-        return string.Join(" ", parts);
     }
 }
