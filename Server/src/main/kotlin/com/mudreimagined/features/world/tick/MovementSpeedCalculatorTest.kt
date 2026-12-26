@@ -68,25 +68,33 @@ class MovementSpeedCalculatorTest {
     }
 
     /**
-     * Verifies heavier encumbrance (> 33%) progressively slows movement up to 2x at 100% encumbrance.
+     * Verifies non-heavy encumbrance is capped at 3000ms while Heavy encumbrance (>= 67%)
+     * always forces 4000ms regardless of agility, quickness, or haste.
      */
     @Test
-    fun `heavy encumbrance slows movement dynamically`() {
+    fun `heavy encumbrance forces 4000ms no matter what while non-heavy caps at 3000ms`() {
         val calc = MovementSpeedCalculator()
-        val normal = calc.calculateCooldownMs(agility = 60, encumbrancePercent = 33)
-        val medium = calc.calculateCooldownMs(agility = 60, encumbrancePercent = 66)
-        val full = calc.calculateCooldownMs(agility = 60, encumbrancePercent = 100)
+        val fastNormal = calc.calculateCooldownMs(agility = 100, encumbrancePercent = 20)
+        val fastMedium = calc.calculateCooldownMs(agility = 100, encumbrancePercent = 60)
+        val lowAgiMedium = calc.calculateCooldownMs(agility = 20, encumbrancePercent = 66)
+        val heavyBaseline = calc.calculateCooldownMs(agility = 60, encumbrancePercent = 67)
+        val heavyMaxAgiAndHaste = calc.calculateCooldownMs(
+            agility = 200,
+            encumbrancePercent = 85,
+            modifiers = MovementModifiers(quicknessBonusPercent = 30, hasHaste = true),
+        )
 
-        assertTrue(medium > normal, "Expected medium encumbrance ($medium) > normal ($normal)")
-        assertTrue(full > medium, "Expected full encumbrance ($full) > medium ($medium)")
-        assertEquals(6_000L, full)
+        assertTrue(fastMedium > fastNormal, "Expected medium encumbrance ($fastMedium) > normal ($fastNormal)")
+        assertEquals(3_000L, lowAgiMedium, "Non-heavy movement cooldown should cap at 3000ms")
+        assertEquals(4_000L, heavyBaseline, "Heavy encumbrance (>= 67%) should be 4000ms")
+        assertEquals(4_000L, heavyMaxAgiAndHaste, "Heavy encumbrance should remain 4000ms even with high agility, quickness, and haste")
     }
 
     /**
-     * Verifies higher agility reduces movement cooldown and lower agility increases it.
+     * Verifies higher agility reduces movement cooldown while non-heavy slow agility caps at 3000ms.
      */
     @Test
-    fun `agility dynamically speeds up or slows down movement`() {
+    fun `agility dynamically speeds up movement while non-heavy caps at 3000ms`() {
         val calc = MovementSpeedCalculator()
         val fast = calc.calculateCooldownMs(agility = 100, encumbrancePercent = 10)
         val baseline = calc.calculateCooldownMs(agility = 60, encumbrancePercent = 10)
@@ -94,7 +102,7 @@ class MovementSpeedCalculatorTest {
 
         assertEquals(2_000L, fast)
         assertEquals(3_000L, baseline)
-        assertEquals(4_000L, slow)
+        assertEquals(3_000L, slow)
     }
 
     /**
@@ -104,10 +112,12 @@ class MovementSpeedCalculatorTest {
     fun `cooldown is clamped to min and max bounds`() {
         val calc = MovementSpeedCalculator()
         val extremeFast = calc.calculateCooldownMs(agility = 300, encumbrancePercent = 0)
-        val extremeSlow = calc.calculateCooldownMs(agility = 0, encumbrancePercent = 150)
+        val extremeSlowNonHeavy = calc.calculateCooldownMs(agility = 0, encumbrancePercent = 50)
+        val extremeHeavy = calc.calculateCooldownMs(agility = 0, encumbrancePercent = 150)
 
         assertEquals(MovementSpeedCalculator.DEFAULT_MIN_COOLDOWN_MS, extremeFast)
-        assertEquals(MovementSpeedCalculator.DEFAULT_MAX_COOLDOWN_MS, extremeSlow)
+        assertEquals(MovementSpeedCalculator.DEFAULT_MAX_COOLDOWN_MS, extremeSlowNonHeavy)
+        assertEquals(MovementSpeedCalculator.HEAVY_FIXED_COOLDOWN_MS, extremeHeavy)
     }
 
     /**
@@ -170,13 +180,15 @@ class MovementSpeedCalculatorTest {
             modifiers = MovementModifiers(quicknessBonusPercent = 15, hasHaste = true),
         )
         val withSlow = calc.calculateCooldownMs(
-            agility = 60,
+            agility = 100,
             encumbrancePercent = 20,
             modifiers = MovementModifiers(isSlowed = true),
         )
+        val fastBaseline = calc.calculateCooldownMs(agility = 100, encumbrancePercent = 20)
 
         assertTrue(withBoots < baseline, "Quickness boots ($withBoots ms) should be faster than baseline ($baseline ms)")
         assertTrue(withHasteAndBoots < withBoots, "Haste + boots ($withHasteAndBoots ms) should be faster than boots alone ($withBoots ms)")
-        assertTrue(withSlow > baseline, "Slow debuff ($withSlow ms) should be slower than baseline ($baseline ms)")
+        assertTrue(withSlow > fastBaseline, "Slow debuff ($withSlow ms) should be slower than fast baseline ($fastBaseline ms)")
+        assertTrue(withSlow <= MovementSpeedCalculator.DEFAULT_MAX_COOLDOWN_MS, "Non-heavy slow debuff should still cap at 3000ms")
     }
 }

@@ -36,29 +36,38 @@ class MovementSpeedCalculator(
     private val baseIntervalMs: Long = RealmGameplayConfig.DEFAULT_BASE_MOVEMENT_INTERVAL_MS,
     private val minCooldownMs: Long = DEFAULT_MIN_COOLDOWN_MS,
     private val maxCooldownMs: Long = DEFAULT_MAX_COOLDOWN_MS,
+    private val heavyCooldownMs: Long = HEAVY_FIXED_COOLDOWN_MS,
 ) {
     /**
-     * Computes the movement cooldown in milliseconds for the given [agility] and [encumbrancePercent].
+     * Computes the movement cooldown in milliseconds for the given [agility], [encumbrancePercent],
+     * and special [modifiers] (quickness gear, Haste, Slow).
      *
-     * @param agility Effective character agility stat.
-     * @param encumbrancePercent Current carried weight percentage (`0..100+`).
-     * @return Movement cooldown duration in milliseconds, clamped to [[minCooldownMs], [maxCooldownMs]].
+     * Rules:
+     * - When Heavy encumbrance (>= [HEAVY_ENCUMBRANCE_THRESHOLD_PERCENT]%), movement cooldown is
+     *   fixed at [heavyCooldownMs] (4,000ms) regardless of agility, quickness, or buffs.
+     * - Otherwise (None/Light/Medium encumbrance), movement cooldown scales dynamically with
+     *   agility, encumbrance, and quickness/haste/slow modifiers, capped at [maxCooldownMs] (3,000ms).
      */
     fun calculateCooldownMs(
         agility: Int,
         encumbrancePercent: Int,
         modifiers: MovementModifiers = MovementModifiers(),
     ): Long {
+        // Heavy encumbrance always enforces a flat 4-second movement cooldown no matter what.
+        if (encumbrancePercent >= HEAVY_ENCUMBRANCE_THRESHOLD_PERCENT) {
+            return heavyCooldownMs
+        }
+
         val agilityDelta = agility - BASELINE_AGILITY
         val agilityAdjustedMs = (baseIntervalMs - (agilityDelta * AGILITY_MS_PER_POINT)).toDouble()
 
-        val clampedEncumbrance = encumbrancePercent.coerceIn(MIN_ENCUMBRANCE_PERCENT, MAX_ENCUMBRANCE_PERCENT)
+        val clampedEncumbrance = encumbrancePercent.coerceIn(MIN_ENCUMBRANCE_PERCENT, HEAVY_ENCUMBRANCE_THRESHOLD_PERCENT - 1)
         val encumbranceMultiplier = if (clampedEncumbrance <= NORMAL_ENCUMBRANCE_MAX_PERCENT) {
             NORMAL_ENCUMBRANCE_MULTIPLIER
         } else {
             val excessRatio = (clampedEncumbrance - NORMAL_ENCUMBRANCE_MAX_PERCENT).toDouble() /
-                ENCUMBRANCE_SCALING_SPAN.toDouble()
-            NORMAL_ENCUMBRANCE_MULTIPLIER + (excessRatio * (MAX_ENCUMBRANCE_SLOWDOWN_MULTIPLIER - NORMAL_ENCUMBRANCE_MULTIPLIER))
+                MEDIUM_ENCUMBRANCE_SPAN.toDouble()
+            NORMAL_ENCUMBRANCE_MULTIPLIER + (excessRatio * MEDIUM_ENCUMBRANCE_MAX_SLOWDOWN)
         }
 
         val baseCooldownMs = (agilityAdjustedMs * encumbranceMultiplier).roundToLong()
@@ -80,15 +89,17 @@ class MovementSpeedCalculator(
         const val DEFAULT_BASE_MOVEMENT_INTERVAL_MS = RealmGameplayConfig.DEFAULT_BASE_MOVEMENT_INTERVAL_MS
         const val BASELINE_AGILITY = 60
         const val NORMAL_ENCUMBRANCE_MAX_PERCENT = 33
+        const val HEAVY_ENCUMBRANCE_THRESHOLD_PERCENT = 67
         const val MIN_ENCUMBRANCE_PERCENT = 0
         const val MAX_ENCUMBRANCE_PERCENT = 100
-        const val ENCUMBRANCE_SCALING_SPAN = MAX_ENCUMBRANCE_PERCENT - NORMAL_ENCUMBRANCE_MAX_PERCENT
+        const val MEDIUM_ENCUMBRANCE_SPAN = HEAVY_ENCUMBRANCE_THRESHOLD_PERCENT - NORMAL_ENCUMBRANCE_MAX_PERCENT
         const val NORMAL_ENCUMBRANCE_MULTIPLIER = 1.0
-        const val MAX_ENCUMBRANCE_SLOWDOWN_MULTIPLIER = 2.0
+        const val MEDIUM_ENCUMBRANCE_MAX_SLOWDOWN = 0.25
         const val AGILITY_MS_PER_POINT = 25L
         const val DEFAULT_MIN_COOLDOWN_MS = 1_000L
         const val MIN_BOOSTED_COOLDOWN_MS = 500L
-        const val DEFAULT_MAX_COOLDOWN_MS = 8_000L
+        const val DEFAULT_MAX_COOLDOWN_MS = 3_000L
+        const val HEAVY_FIXED_COOLDOWN_MS = 4_000L
         const val HASTE_SPEED_BONUS_PERCENT = 25
         const val SLOW_SPEED_PENALTY_PERCENT = 35
         const val DEFAULT_QUICKNESS_BOOTS_BONUS_PERCENT = 15
