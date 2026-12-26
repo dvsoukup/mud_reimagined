@@ -23,7 +23,7 @@ namespace MudReimagined.Features.World.Diorama;
 public partial class DioramaWorldController : Node3D
 {
     [Export]
-    public string ServerWebSocketUrl { get; set; } = "ws://localhost:8085/ws";
+    public string ServerWebSocketUrl { get; set; } = ServerEndpointResolver.DefaultBuildWebSocketUrl;
 
     private const float AvatarGroundY = 0.05f;
     private const string DefaultStartRoomId = "1/1382"; // Silvermere East Gate
@@ -73,11 +73,11 @@ public partial class DioramaWorldController : Node3D
     private Label _roomMetaLabel = null!;
     private Label _pitchBadge = null!;
     private HBoxContainer _searchResultsBar = null!;
-    private LineEdit _jumpInput = null!;
+    private LineEdit? _jumpInput;
     private DioramaCompassControl _compass = null!;
 
-    // 4 Dedicated MUD Panels + Top Developer Tools Bar + Actor Hover Wheel
-    private DeveloperToolsBar _devToolsBar = null!;
+    // 4 Dedicated MUD Panels + Top Developer Tools Bar (Debug-only) + Actor Hover Wheel
+    private DeveloperToolsBar? _devToolsBar;
     private MudTerminalPanel _terminalPanel = null!;
     private CharacterStatsPanel _statsPanel = null!;
     private WorldMapPanel _mapPanel = null!;
@@ -113,6 +113,14 @@ public partial class DioramaWorldController : Node3D
     public override void _Ready()
     {
         ConfigureInitialWindowSize();
+
+        bool isDebugBuild =
+#if DEBUG
+            OS.IsDebugBuild();
+#else
+            false;
+#endif
+        ServerWebSocketUrl = ServerEndpointResolver.ResolveFromEnvironment(ServerWebSocketUrl, isDebugBuild);
 
         _services = ServiceCompositionRoot.Build();
         _webSocket = _services.GetRequiredService<IWebSocketClient>();
@@ -245,10 +253,15 @@ public partial class DioramaWorldController : Node3D
         rootVBox.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
         outerMargin.AddChild(rootVBox);
 
-        _devToolsBar = new DeveloperToolsBar(_uiTheme);
-        _devToolsBar.TeleportRequested += RequestTeleport;
-        _devToolsBar.JumpOrSearchRequested += OnJumpOrSearchSubmitted;
-        rootVBox.AddChild(_devToolsBar);
+#if DEBUG
+        if (OS.IsDebugBuild())
+        {
+            _devToolsBar = new DeveloperToolsBar(_uiTheme);
+            _devToolsBar.TeleportRequested += RequestTeleport;
+            _devToolsBar.JumpOrSearchRequested += OnJumpOrSearchSubmitted;
+            rootVBox.AddChild(_devToolsBar);
+        }
+#endif
 
         // Main horizontal split with 12px Floating Glass gutter:
         // Left (60%): World Scenery + Terminal | Right (40%): (Character/Party | Always-Visible Map) + Conversations
@@ -456,21 +469,26 @@ public partial class DioramaWorldController : Node3D
         titleCol.AddChild(_roomMetaLabel);
         row1.AddChild(titleCol);
 
-        _jumpInput = new LineEdit
+#if DEBUG
+        if (OS.IsDebugBuild())
         {
-            PlaceholderText = "Room ID (14/1) or search...",
-            CustomMinimumSize = new Vector2(210, 0),
-        };
-        _jumpInput.AddThemeFontSizeOverride("font_size", 12);
-        _uiTheme.StyleLineEdit(_jumpInput);
-        _jumpInput.TextSubmitted += OnJumpOrSearchSubmitted;
-        row1.AddChild(_jumpInput);
+            _jumpInput = new LineEdit
+            {
+                PlaceholderText = "Room ID (14/1) or search...",
+                CustomMinimumSize = new Vector2(210, 0),
+            };
+            _jumpInput.AddThemeFontSizeOverride("font_size", 12);
+            _uiTheme.StyleLineEdit(_jumpInput);
+            _jumpInput.TextSubmitted += OnJumpOrSearchSubmitted;
+            row1.AddChild(_jumpInput);
 
-        var goBtn = new Button { Text = "Go", CustomMinimumSize = new Vector2(42, 0) };
-        goBtn.AddThemeFontSizeOverride("font_size", 12);
-        _uiTheme.StyleButton(goBtn, primary: true);
-        goBtn.Pressed += () => OnJumpOrSearchSubmitted(_jumpInput.Text);
-        row1.AddChild(goBtn);
+            var goBtn = new Button { Text = "Go", CustomMinimumSize = new Vector2(42, 0) };
+            goBtn.AddThemeFontSizeOverride("font_size", 12);
+            _uiTheme.StyleButton(goBtn, primary: true);
+            goBtn.Pressed += () => OnJumpOrSearchSubmitted(_jumpInput.Text);
+            row1.AddChild(goBtn);
+        }
+#endif
 
         worldPane.AddChild(topPanel);
 
@@ -604,7 +622,7 @@ public partial class DioramaWorldController : Node3D
 
     private void OnJumpOrSearchSubmitted(string rawText)
     {
-        _jumpInput.ReleaseFocus();
+        _jumpInput?.ReleaseFocus();
         string q = rawText.Trim();
         if (string.IsNullOrEmpty(q)) return;
 

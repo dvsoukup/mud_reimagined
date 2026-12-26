@@ -8,6 +8,7 @@ import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.items.ItemType
 import com.mudreimagined.features.magic.SpellService
 import com.mudreimagined.features.monsters.MonsterService
+import com.mudreimagined.features.system.observability.ServerMetricsRegistry
 import com.mudreimagined.protocol.eventEnvelope
 import com.mudreimagined.protocol.roomActorEvent
 import com.mudreimagined.shared.bus.MessageBus
@@ -35,6 +36,7 @@ class WorldTickEngine(
     private val spellService: SpellService,
     private val terminal: TerminalEmitter,
     private val messageBus: MessageBus,
+    private val metricsRegistry: ServerMetricsRegistry? = null,
 ) {
     private val logger = LoggerFactory.getLogger(WorldTickEngine::class.java)
     private var scope: CoroutineScope? = null
@@ -51,10 +53,12 @@ class WorldTickEngine(
                 delay(1_000L)
                 secondsElapsed += 1L
                 try {
+                    val tickStartMs = System.currentTimeMillis()
                     runFastTick()
                     if (secondsElapsed % 3L == 0L) runMediumTick()
                     if (secondsElapsed % 5L == 0L) runCombatPulse()
                     if (secondsElapsed % 30L == 0L) runSlowTick()
+                    metricsRegistry?.recordTickDurationMs(System.currentTimeMillis() - tickStartMs)
                 } catch (ex: Exception) {
                     logger.error("Error in WorldTickEngine tick #$secondsElapsed: {}", ex.message, ex)
                 }

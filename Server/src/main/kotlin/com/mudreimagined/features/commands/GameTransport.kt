@@ -6,6 +6,7 @@ import com.mudreimagined.protocol.ChatSendRequest
 import com.mudreimagined.protocol.CommandRequest
 import com.mudreimagined.protocol.SelectCharacterRequest
 import com.mudreimagined.shared.bus.MessageBus
+import com.mudreimagined.shared.security.PacketSecurityGuard
 
 class GameTransport(
     private val messageBus: MessageBus,
@@ -14,11 +15,17 @@ class GameTransport(
     private val chatService: ChatService,
     private val roomFormatter: RoomFormatter,
     private val terminal: TerminalEmitter,
+    private val packetSecurityGuard: PacketSecurityGuard = PacketSecurityGuard(),
 ) {
     fun registerHandlers() {
         messageBus.registerHandler("game.command") { ctx, env ->
             val req = CommandRequest.parseFrom(env.payload)
-            commandService.executeCommand(ctx, req.rawCommand)
+            val sanitized = packetSecurityGuard.sanitizeCommandText(
+                rawText = req.rawCommand,
+                sessionId = ctx.sessionId,
+                eventType = env.type,
+            )
+            commandService.executeCommand(ctx, sanitized)
         }
 
         messageBus.registerHandler("game.select_character") { ctx, env ->
@@ -42,7 +49,12 @@ class GameTransport(
 
         messageBus.registerHandler("chat.send") { ctx, env ->
             val req = ChatSendRequest.parseFrom(env.payload)
-            chatService.sendChat(ctx.sessionId, req.channel, req.target, req.message)
+            val sanitizedMessage = packetSecurityGuard.sanitizeCommandText(
+                rawText = req.message,
+                sessionId = ctx.sessionId,
+                eventType = env.type,
+            )
+            chatService.sendChat(ctx.sessionId, req.channel, req.target, sanitizedMessage)
         }
     }
 }

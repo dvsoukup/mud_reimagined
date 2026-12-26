@@ -8,6 +8,9 @@ import com.mudreimagined.features.realm.RealmTransport
 import com.mudreimagined.features.realm.realmModule
 import com.mudreimagined.features.system.health.HealthTransport
 import com.mudreimagined.features.system.health.healthModule
+import com.mudreimagined.features.system.observability.ServerMetricsRegistry
+import com.mudreimagined.features.system.observability.StateSnapshotService
+import com.mudreimagined.features.system.observability.observabilityModule
 import com.mudreimagined.features.world.navigation.WorldNavigationService
 import com.mudreimagined.features.world.navigation.WorldNavigationTransport
 import com.mudreimagined.features.world.navigation.worldNavigationModule
@@ -32,7 +35,7 @@ import org.koin.logger.slf4jLogger
 import kotlin.time.Duration.Companion.seconds
 
 fun main() {
-    val config = ServerConfig.fromEnvironment()
+    val config = ServerConfig.load()
     embeddedServer(Netty, host = config.host, port = config.port, module = Application::module)
         .start(wait = true)
 }
@@ -43,6 +46,7 @@ fun Application.module() {
         modules(
             sharedModule,
             authenticationModule,
+            observabilityModule,
             healthModule,
             gameEngineModule,
             realmModule,
@@ -66,18 +70,31 @@ fun Application.module() {
     val worldNavigationService by inject<WorldNavigationService>()
     val characterService by inject<CharacterService>()
     val worldTickEngine by inject<WorldTickEngine>()
+    val stateSnapshotService by inject<StateSnapshotService>()
+    val metricsRegistry by inject<ServerMetricsRegistry>()
     val dataSourceProvider by inject<DataSourceProvider>()
 
     healthTransport.registerHandlers()
     worldNavigationTransport.registerHandlers()
     gameTransport.registerHandlers()
 
+    webSocketTransport.onSessionConnected {
+        metricsRegistry.incrementActiveSessions()
+    }
     webSocketTransport.onSessionDisconnected { sessionId ->
+        metricsRegistry.decrementActiveSessions()
         worldNavigationService.clearSession(sessionId)
         characterService.removeSession(sessionId)
     }
+    webSocketTransport.onMessageProcessed {
+        metricsRegistry.incrementMessagesProcessed()
+    }
+    webSocketTransport.onMessageRejected {
+        metricsRegistry.incrementMessagesRejected()
+    }
 
     worldTickEngine.start()
+    stateSnapshotService.start()
 
     routing {
         webSocketTransport.installRoutes(this)
@@ -87,6 +104,7 @@ fun Application.module() {
     }
 
     monitor.subscribe(ApplicationStopped) {
+        stateSnapshotService.stop()
         worldTickEngine.stop()
         dataSourceProvider.close()
     }
