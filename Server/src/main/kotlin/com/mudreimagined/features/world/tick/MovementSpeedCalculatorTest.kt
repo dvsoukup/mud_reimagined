@@ -57,22 +57,22 @@ class MovementSpeedCalculatorTest {
     }
 
     /**
-     * Verifies baseline cooldown is exactly 2500ms at 60 agility and normal encumbrance (<= 33%).
+     * Verifies baseline cooldown is exactly 2000ms at 60 agility and normal encumbrance (<= 33%).
      */
     @Test
-    fun `baseline cooldown is 2500ms at 60 agility and normal encumbrance`() {
+    fun `baseline cooldown is 2000ms at 60 agility and normal encumbrance`() {
         val calc = MovementSpeedCalculator()
-        assertEquals(2_500L, calc.calculateCooldownMs(agility = 60, encumbrancePercent = 0))
-        assertEquals(2_500L, calc.calculateCooldownMs(agility = 60, encumbrancePercent = 20))
-        assertEquals(2_500L, calc.calculateCooldownMs(agility = 60, encumbrancePercent = 33))
+        assertEquals(2_000L, calc.calculateCooldownMs(agility = 60, encumbrancePercent = 0))
+        assertEquals(2_000L, calc.calculateCooldownMs(agility = 60, encumbrancePercent = 20))
+        assertEquals(2_000L, calc.calculateCooldownMs(agility = 60, encumbrancePercent = 33))
     }
 
     /**
-     * Verifies non-heavy encumbrance is capped at 2500ms while Heavy encumbrance (>= 67%)
-     * always forces 4000ms regardless of agility, quickness, or haste.
+     * Verifies non-heavy encumbrance is capped at 2000ms while Heavy encumbrance (>= 67%)
+     * always forces 3000ms regardless of agility, quickness, or haste.
      */
     @Test
-    fun `heavy encumbrance forces 4000ms no matter what while non-heavy caps at 2500ms`() {
+    fun `heavy encumbrance forces 3000ms no matter what while non-heavy caps at 2000ms`() {
         val calc = MovementSpeedCalculator()
         val fastNormal = calc.calculateCooldownMs(agility = 100, encumbrancePercent = 20)
         val fastMedium = calc.calculateCooldownMs(agility = 100, encumbrancePercent = 60)
@@ -85,24 +85,24 @@ class MovementSpeedCalculatorTest {
         )
 
         assertTrue(fastMedium > fastNormal, "Expected medium encumbrance ($fastMedium) > normal ($fastNormal)")
-        assertEquals(2_500L, lowAgiMedium, "Non-heavy movement cooldown should cap at 2500ms")
-        assertEquals(4_000L, heavyBaseline, "Heavy encumbrance (>= 67%) should be 4000ms")
-        assertEquals(4_000L, heavyMaxAgiAndHaste, "Heavy encumbrance should remain 4000ms even with high agility, quickness, and haste")
+        assertEquals(2_000L, lowAgiMedium, "Non-heavy movement cooldown should cap at 2000ms")
+        assertEquals(3_000L, heavyBaseline, "Heavy encumbrance (>= 67%) should be 3000ms")
+        assertEquals(3_000L, heavyMaxAgiAndHaste, "Heavy encumbrance should remain 3000ms even with high agility, quickness, and haste")
     }
 
     /**
-     * Verifies higher agility reduces movement cooldown while non-heavy slow agility caps at 2500ms.
+     * Verifies higher agility reduces movement cooldown while non-heavy slow agility caps at 2000ms.
      */
     @Test
-    fun `agility dynamically speeds up movement while non-heavy caps at 2500ms`() {
+    fun `agility dynamically speeds up movement while non-heavy caps at 2000ms`() {
         val calc = MovementSpeedCalculator()
         val fast = calc.calculateCooldownMs(agility = 100, encumbrancePercent = 10)
         val baseline = calc.calculateCooldownMs(agility = 60, encumbrancePercent = 10)
         val slow = calc.calculateCooldownMs(agility = 20, encumbrancePercent = 10)
 
-        assertEquals(1_500L, fast)
-        assertEquals(2_500L, baseline)
-        assertEquals(2_500L, slow)
+        assertEquals(1_000L, fast)
+        assertEquals(2_000L, baseline)
+        assertEquals(2_000L, slow)
     }
 
     /**
@@ -135,10 +135,10 @@ class MovementSpeedCalculatorTest {
 
         nav.enterWorld(SESSION_ID, ROOM_A)
 
-        // First move succeeds and sets 2500ms cooldown
+        // First move succeeds and sets 2000ms cooldown
         val firstMove = nav.move(SESSION_ID, "E")
         assertIs<MoveOutcome.Success>(firstMove)
-        assertEquals(START_TIME_MS + 2_500L, tracker.getNextAllowedMoveAtMs(SESSION_ID))
+        assertEquals(START_TIME_MS + 2_000L, tracker.getNextAllowedMoveAtMs(SESSION_ID))
 
         // Immediate second move is denied due to cooldown
         nowMs += 1_000L

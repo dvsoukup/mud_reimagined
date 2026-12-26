@@ -98,8 +98,8 @@ class MovementSpeedCalculator(
         const val AGILITY_MS_PER_POINT = 25L
         const val DEFAULT_MIN_COOLDOWN_MS = 1_000L
         const val MIN_BOOSTED_COOLDOWN_MS = 500L
-        const val DEFAULT_MAX_COOLDOWN_MS = 2_500L
-        const val HEAVY_FIXED_COOLDOWN_MS = 4_000L
+        const val DEFAULT_MAX_COOLDOWN_MS = 2_000L
+        const val HEAVY_FIXED_COOLDOWN_MS = 3_000L
         const val HASTE_SPEED_BONUS_PERCENT = 25
         const val SLOW_SPEED_PENALTY_PERCENT = 35
         const val DEFAULT_QUICKNESS_BOOTS_BONUS_PERCENT = 15

@@ -42,7 +42,7 @@ public partial class CharacterStatsPanel : PanelContainer
     private ProgressBar _movementBar = null!;
     private StyleBoxFlat _movementFillStyle = null!;
     private long _lastMovementReadyAtEpochMs;
-    private double _movementChargeDurationSec = 2.50;
+    private double _movementChargeDurationSec = 2.00;
     private double _movementElapsedSec;
     private bool _movementRecharging;
 
