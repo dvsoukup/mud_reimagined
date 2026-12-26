@@ -15,8 +15,11 @@ import com.mudreimagined.features.items.ItemType
 import com.mudreimagined.features.items.RoomGroundRepository
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.magic.SpellService
+import com.mudreimagined.features.monsters.MonsterAiService
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.quests.QuestCommandHandler
+import com.mudreimagined.features.skills.LockpickService
+import com.mudreimagined.features.skills.SkillService
 import com.mudreimagined.features.world.navigation.MoveOutcome
 import com.mudreimagined.features.world.navigation.RoomSecretsService
 import com.mudreimagined.features.world.navigation.WorldNavigationService
@@ -49,6 +52,9 @@ class CommandService(
     private val commandRegistry: CommandRegistry = CommandRegistry.createDefault(),
     private val playerAliasService: PlayerAliasService = PlayerAliasService(),
     private val commandQueueService: CommandQueueService = CommandQueueService(),
+    private val monsterAiService: MonsterAiService? = null,
+    private val skillService: SkillService? = null,
+    private val lockpickService: LockpickService? = null,
 ) {
     companion object {
         private val DIRECTION_ALIASES = mapOf(
@@ -198,7 +204,21 @@ class CommandService(
             // =================================================================
             "l", "look", "ex", "exam", "examine" -> handleLook(player, args)
             "exits" -> handleExits(player)
-            "sea", "search" -> handleDiscoverExit(player, "search")
+            "sea", "search" -> {
+                if (skillService != null) {
+                    skillService.performSearch(player)
+                } else {
+                    handleDiscoverExit(player, "search")
+                }
+            }
+            "pick", "picklock", "unlock" -> {
+                lockpickService?.attemptPickLock(player, args)
+                    ?: terminal.sendLineToSession(sessionId, "There is nothing here you can pick.", MudColorRole.DEFAULT, "system")
+            }
+            "disarm" -> {
+                lockpickService?.attemptDisarmTrap(player, args)
+                    ?: terminal.sendLineToSession(sessionId, "There is no trap here to disarm.", MudColorRole.DEFAULT, "system")
+            }
             "push", "press", "pull", "open" -> handleDiscoverExit(player, "button")
             "close" -> terminal.sendLineToSession(sessionId, "There is nothing open here that needs closing.", MudColorRole.DEFAULT, "room")
             "go", "enter" -> {
@@ -207,7 +227,13 @@ class CommandService(
                 else terminal.sendLineToSession(sessionId, "Go which direction? (n, s, e, w, ne, nw, se, sw, u, d)", MudColorRole.DEFAULT, "system")
             }
             "flee", "run" -> handleFlee(context, player)
-            "track" -> handleTrack(player, args)
+            "track" -> {
+                if (skillService != null) {
+                    skillService.trackTargets(player, args)
+                } else {
+                    handleTrack(player, args)
+                }
+            }
             "map" -> handleAsciiMap(player)
             "brief" -> {
                 player.briefMode = true
@@ -343,7 +369,14 @@ class CommandService(
                     characterService.publishState(player)
                 }
             }
-            "sneak", "hide" -> handleSneakOrHide(player, verb)
+            "sneak", "hide" -> {
+                if (skillService != null) {
+                    skillService.attemptStealth(player, isHide = verb == "hide")
+                    characterService.publishState(player)
+                } else {
+                    handleSneakOrHide(player, verb)
+                }
+            }
             "train" -> handleTrain(player, args)
             "alloc", "allocate" -> handleAllocateStat(player, args)
             "reroll" -> handleReroll(player, args)
@@ -1046,6 +1079,10 @@ class CommandService(
             terminal.sendLineToSession(player.sessionId, "You are too stunned to move anywhere!", MudColorRole.COMBAT_HIT, "combat")
             return
         }
+        if (lockpickService?.isExitLocked(player.roomId, dir) == true) {
+            terminal.sendLineToSession(player.sessionId, "The passage to the $dir is locked! (Try 'pick $dir')", MudColorRole.COMBAT_HIT, "room")
+            return
+        }
         if (combatService.tryDepartingFreeSwing(player)) {
             return
         }
@@ -1077,6 +1114,10 @@ class CommandService(
                     },
                 )
                 roomFormatter.emitRoomLook(player, forceVerbose = false)
+                if (oldRoomId != newRoomId) {
+                    monsterAiService?.onPlayerLeftRoom(player, oldRoomId, newRoomId, dir)
+                    monsterAiService?.onPlayerEnteredRoom(player, newRoomId)
+                }
                 characterService.publishState(player)
             }
             is MoveOutcome.Denied -> {

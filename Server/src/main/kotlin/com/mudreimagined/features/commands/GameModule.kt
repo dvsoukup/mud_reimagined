@@ -15,11 +15,12 @@ import com.mudreimagined.features.combat.InterleavedRoundScheduler
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.ItemCatalogRepository
 import com.mudreimagined.features.items.RoomGroundRepository
-import com.mudreimagined.features.magic.InMemorySpellCatalogRepository
+import com.mudreimagined.features.magic.PostgresSpellCatalogRepository
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.magic.SpellService
 import com.mudreimagined.features.messages.MessageCatalogRepository
 import com.mudreimagined.features.messages.PostgresMessageCatalogRepository
+import com.mudreimagined.features.monsters.MonsterAiService
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.world.tick.RoomResetService
 import com.mudreimagined.features.world.tick.WorldTickEngine
@@ -28,7 +29,7 @@ import org.koin.dsl.module
 val gameEngineModule = module {
     single<ItemCatalogRepository> { InMemoryItemCatalogRepository() }
     single { RoomGroundRepository(get()) }
-    single<SpellCatalogRepository> { InMemorySpellCatalogRepository() }
+    single<SpellCatalogRepository> { PostgresSpellCatalogRepository(get()) }
     single<CharacterCatalogRepository> { InMemoryCharacterCatalogRepository() }
     single<PlayerRepository> { PostgresPlayerRepository(get()) }
     single<MessageCatalogRepository> { PostgresMessageCatalogRepository(get()) }
@@ -36,11 +37,26 @@ val gameEngineModule = module {
     single { TerminalEmitter(get()) }
     single<CharacterService> { DefaultCharacterService(get(), get(), get(), get(), get(), get()) }
     single { MonsterService(get(), get(), get(), get()) }
+    single { MonsterAiService(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { SpellService(get(), get(), get(), get(), get(), get()) }
     single<CorpseRepository> { InMemoryCorpseRepository() }
     single { InterleavedRoundScheduler() }
     single { CorpseService(get(), get(), get(), get()) }
-    single { CombatService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single {
+        CombatService(
+            characterService = get(),
+            monsterService = get(),
+            terminal = get(),
+            messageBus = get(),
+            messageCatalog = get(),
+            roundScheduler = get(),
+            corpseService = getOrNull(),
+            worldRepository = getOrNull(),
+            realmConfig = getOrNull(),
+            monsterAiService = getOrNull(),
+            skillService = getOrNull(),
+        )
+    }
     single { ChatService(get(), get(), get(), get()) }
     single { RoomFormatter(get(), get(), get(), get(), get(), get()) }
     single { CommandRegistry.createDefault() }
@@ -67,6 +83,9 @@ val gameEngineModule = module {
             commandRegistry = get(),
             playerAliasService = get(),
             commandQueueService = get(),
+            monsterAiService = getOrNull(),
+            skillService = getOrNull(),
+            lockpickService = getOrNull(),
         )
     }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }
@@ -84,6 +103,7 @@ val gameEngineModule = module {
             worldRepository = getOrNull(),
             roomResetService = getOrNull(),
             corpseService = getOrNull(),
+            monsterAiService = getOrNull(),
         )
     }
 }

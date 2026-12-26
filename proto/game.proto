@@ -248,6 +248,8 @@ message CombatSwingEvent {
   int32 target_max_hp = 13;
   bool target_killed = 14;
   int32 swing_index = 15;
+  bool is_aoe = 16;         // True when emitted by a room/area-of-effect spell
+  string weapon_name = 17;  // Weapon name or spell name for floating combat UI
 }
 
 // Chat message rendered in the Conversation Window using MajorMUD channel colors.

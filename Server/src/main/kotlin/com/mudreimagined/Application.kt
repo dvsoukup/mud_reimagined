@@ -9,6 +9,7 @@ import com.mudreimagined.features.quests.questModule
 import com.mudreimagined.features.realm.RealmTransport
 import com.mudreimagined.features.realm.realmModule
 import com.mudreimagined.features.reputation.reputationModule
+import com.mudreimagined.features.skills.skillsModule
 import com.mudreimagined.features.system.health.HealthTransport
 import com.mudreimagined.features.system.health.healthModule
 import com.mudreimagined.features.system.observability.ServerMetricsRegistry
@@ -53,6 +54,7 @@ fun Application.module() {
             healthModule,
             reputationModule,
             questModule,
+            skillsModule,
             gameEngineModule,
             realmModule,
             worldNavigationModule,

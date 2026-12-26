@@ -8,6 +8,7 @@ import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.items.ItemType
 import com.mudreimagined.features.magic.SpellService
+import com.mudreimagined.features.monsters.MonsterAiService
 import com.mudreimagined.features.monsters.MonsterInstance
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.system.observability.ServerMetricsRegistry
@@ -125,6 +126,7 @@ class WorldTickEngine(
     private val onRoomResetTick: (suspend (nowMs: Long) -> Unit)? = null,
     private val onRoomEnvironmentTick: (suspend (nowMs: Long) -> Unit)? = null,
     private val corpseService: CorpseService? = null,
+    private val monsterAiService: MonsterAiService? = null,
 ) {
     private val logger = LoggerFactory.getLogger(WorldTickEngine::class.java)
     private var scope: CoroutineScope? = null
@@ -303,6 +305,9 @@ class WorldTickEngine(
 
         // Advance player corpse decomposition stages & despawn expired corpses
         corpseService?.processDecompositionTick()
+
+        // Patrol & wander movement for idle non-stationary monsters
+        monsterAiService?.processPatrolAndWanderTick()
 
         // Spell duration ticks & out-of-combat stamina refill
         for (player in characterService.allCharacters()) {

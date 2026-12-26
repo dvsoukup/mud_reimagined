@@ -105,7 +105,11 @@ object CharacterFormulas {
     fun calculateArmorClass(player: PlayerCharacter): Int {
         val itemAcTenths = player.equipped.values.sumOf { it.template.armorClassTenths }
         val buffAc = player.activeSpells
-            .filter { it.effectKind == SpellEffectKind.BUFF_AC || it.effectKind == SpellEffectKind.BUFF_BLESS }
+            .filter {
+                it.effectKind == SpellEffectKind.BUFF_AC ||
+                    it.effectKind == SpellEffectKind.BUFF_BLESS ||
+                    it.effectKind == SpellEffectKind.BUFF_SHIELD
+            }
             .sumOf { it.magnitude }
         return (itemAcTenths / 10) + player.race.naturalAc + buffAc
     }

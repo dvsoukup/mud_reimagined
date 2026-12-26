@@ -11,10 +11,13 @@ import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.items.WeaponStyle
 import com.mudreimagined.features.messages.MessageCatalogRepository
 import com.mudreimagined.features.messages.MessageFormatter
+import com.mudreimagined.features.monsters.MonsterAiActionResult
+import com.mudreimagined.features.monsters.MonsterAiService
 import com.mudreimagined.features.monsters.MonsterAttackSlot
 import com.mudreimagined.features.monsters.MonsterInstance
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.monsters.MonsterSpecialProc
+import com.mudreimagined.features.skills.SkillService
 import com.mudreimagined.features.world.navigation.WorldRepository
 import com.mudreimagined.protocol.combatSwingEvent
 import com.mudreimagined.protocol.eventEnvelope
@@ -74,10 +77,12 @@ class CombatService(
     private val terminal: TerminalEmitter,
     private val messageBus: MessageBus,
     private val messageCatalog: MessageCatalogRepository,
-    private val roundScheduler: InterleavedRoundScheduler,
+    private val roundScheduler: InterleavedRoundScheduler = InterleavedRoundScheduler(),
     private val corpseService: CorpseService? = null,
     private val worldRepository: WorldRepository? = null,
     private val realmConfig: RealmGameplayConfig? = null,
+    private val monsterAiService: MonsterAiService? = null,
+    private val skillService: SkillService? = null,
 ) {
     private val queueStampGen = AtomicLong(1L)
 
@@ -117,6 +122,12 @@ class CombatService(
     ) {
         if (player.isUnconscious) {
             terminal.sendLineToSession(player.sessionId, "You are unconscious and cannot fight!", MudColorRole.COMBAT_HIT, "combat")
+            return
+        }
+
+        val abilityCheck = skillService?.validateCombatAbility(player, action)
+        if (abilityCheck != null && !abilityCheck.allowed) {
+            terminal.sendLineToSession(player.sessionId, abilityCheck.denialReason, MudColorRole.COMBAT_HIT, "combat")
             return
         }
 
@@ -549,7 +560,8 @@ class CombatService(
             .distinctBy { it.sessionId }
             .ifEmpty { listOf(killer) }
 
-        val share = ceil(monster.expReward.toDouble() / participants.size.coerceAtLeast(1)).toLong()
+        val scaledExp = monsterAiService?.calculateScaledXpReward(monster, killer.level) ?: monster.expReward
+        val share = ceil(scaledExp.toDouble() / participants.size.coerceAtLeast(1)).toLong()
 
         for (p in participants) {
             p.experience += share
