@@ -317,7 +317,6 @@ class MonsterService(
 
         private val LOW_TIER_LOOT_ITEMS = listOf(1, 4, 10, 16, 20, 21, 25)
         private val HIGH_TIER_LOOT_ITEMS = listOf(2, 6, 11, 13, 17, 18, 21, 22, 23, 24)
->>>>>>> feature/p0-magic-skills-ai
     }
 
     /**
