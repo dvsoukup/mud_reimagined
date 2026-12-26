@@ -3,6 +3,7 @@ package com.mudreimagined
 import com.mudreimagined.features.authentication.AuthenticationTransport
 import com.mudreimagined.features.authentication.authenticationModule
 import com.mudreimagined.features.character.CharacterService
+import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.commands.GameTransport
 import com.mudreimagined.features.commands.gameEngineModule
 import com.mudreimagined.features.economy.economyModule
@@ -12,6 +13,11 @@ import com.mudreimagined.features.realm.RealmTransport
 import com.mudreimagined.features.realm.realmModule
 import com.mudreimagined.features.reputation.reputationModule
 import com.mudreimagined.features.skills.skillsModule
+import com.mudreimagined.features.social.gang.gangModule
+import com.mudreimagined.features.social.party.PartyService
+import com.mudreimagined.features.social.party.partyModule
+import com.mudreimagined.features.social.socialModule
+import com.mudreimagined.features.social.who.WhoAndXpRateService
 import com.mudreimagined.features.system.health.HealthTransport
 import com.mudreimagined.features.system.health.healthModule
 import com.mudreimagined.features.system.observability.ServerMetricsRegistry
@@ -59,6 +65,9 @@ fun Application.module() {
             skillsModule,
             economyModule,
             progressionModule,
+            partyModule,
+            gangModule,
+            socialModule,
             gameEngineModule,
             realmModule,
             worldNavigationModule,
@@ -81,6 +90,9 @@ fun Application.module() {
     val realmTransport by inject<RealmTransport>()
     val worldNavigationService by inject<WorldNavigationService>()
     val characterService by inject<CharacterService>()
+    val chatService by inject<ChatService>()
+    val partyService by inject<PartyService>()
+    val whoAndXpRateService by inject<WhoAndXpRateService>()
     val worldTickEngine by inject<WorldTickEngine>()
     val stateSnapshotService by inject<StateSnapshotService>()
     val metricsRegistry by inject<ServerMetricsRegistry>()
@@ -91,13 +103,17 @@ fun Application.module() {
     worldNavigationTransport.registerHandlers()
     gameTransport.registerHandlers()
 
-    webSocketTransport.onSessionConnected {
+    webSocketTransport.onSessionConnected { sessionId ->
         metricsRegistry.incrementActiveSessions()
+        whoAndXpRateService.recordSessionStart(sessionId)
     }
     webSocketTransport.onSessionDisconnected { sessionId ->
         metricsRegistry.decrementActiveSessions()
         authenticationTransport.clearSocketSession(sessionId)
         worldNavigationService.clearSession(sessionId)
+        kotlinx.coroutines.runBlocking { partyService.clearSession(sessionId) }
+        chatService.clearSession(sessionId)
+        whoAndXpRateService.clearSession(sessionId)
         characterService.removeSession(sessionId)
     }
     webSocketTransport.onMessageProcessed {

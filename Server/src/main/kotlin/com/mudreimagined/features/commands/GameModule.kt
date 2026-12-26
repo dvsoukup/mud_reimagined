@@ -60,7 +60,16 @@ val gameEngineModule = module {
             skillService = getOrNull(),
         )
     }
-    single { ChatService(get(), get(), get(), get()) }
+    single {
+        ChatService(
+            characterService = get(),
+            worldRepository = get(),
+            messageBus = get(),
+            terminal = get(),
+            partyService = getOrNull(),
+            gangService = getOrNull(),
+        )
+    }
     single { RoomFormatter(get(), get(), get(), get(), get(), get()) }
     single { CommandRegistry.createDefault() }
     single { PlayerAliasService() }
@@ -92,6 +101,7 @@ val gameEngineModule = module {
             containerService = getOrNull(),
             shopService = getOrNull(),
             trainerService = getOrNull(),
+            socialCommandHandler = getOrNull(),
         )
     }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }
