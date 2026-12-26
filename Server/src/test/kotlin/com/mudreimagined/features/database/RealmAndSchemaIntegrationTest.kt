@@ -6,8 +6,10 @@ import com.mudreimagined.features.character.PersistedPlayer
 import com.mudreimagined.features.character.PostgresPlayerRepository
 import com.mudreimagined.features.messages.MessageFormatter
 import com.mudreimagined.features.messages.PostgresMessageCatalogRepository
+import com.mudreimagined.features.realm.DefaultImportSchemaValidator
 import com.mudreimagined.features.realm.DefaultRealmService
 import com.mudreimagined.features.realm.ItemReconciliationAction
+import com.mudreimagined.features.realm.PostgresImportSchemaInspector
 import com.mudreimagined.features.realm.PostgresRealmRepository
 import com.mudreimagined.shared.config.ServerConfig
 import com.mudreimagined.shared.database.HikariDataSourceProvider
@@ -44,7 +46,8 @@ class RealmAndSchemaIntegrationTest {
         if (dbAvailable) {
             messageCatalog = PostgresMessageCatalogRepository(dataSourceProvider)
             realmRepo = PostgresRealmRepository(dataSourceProvider)
-            realmService = DefaultRealmService(realmRepo, messageCatalog)
+            val schemaValidator = DefaultImportSchemaValidator(PostgresImportSchemaInspector(dataSourceProvider))
+            realmService = DefaultRealmService(realmRepo, messageCatalog, schemaValidator)
             accountService = DefaultAccountService(PostgresAccountRepository(dataSourceProvider))
             playerRepo = PostgresPlayerRepository(dataSourceProvider)
         }

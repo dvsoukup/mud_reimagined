@@ -22,6 +22,70 @@ data class RealmGenerationOptions(
 }
 
 /**
+ * Severity level for a pre-flight `import.*` schema validation finding (F-041.1).
+ */
+enum class ImportValidationSeverity {
+    ERROR,
+    WARNING,
+}
+
+/**
+ * Category classifying a pre-flight `import.*` schema validation issue (F-041.1).
+ */
+enum class ImportValidationCategory {
+    MISSING_TABLE,
+    MISSING_COLUMN,
+    MALFORMED_KEY,
+    ORPHANED_REFERENCE,
+}
+
+/**
+ * Individual issue discovered while validating the legacy `import.*` staging schema (F-041.1).
+ *
+ * @property severity Blocking [ImportValidationSeverity.ERROR] or non-blocking [ImportValidationSeverity.WARNING].
+ * @property category Classification of the issue.
+ * @property tableName Legacy `import.*` table name where the issue was found.
+ * @property columnName Optional column name associated with the issue.
+ * @property affectedCount Number of malformed or orphaned rows detected (0 for structural table/column checks).
+ * @property message Human-readable diagnostic description.
+ */
+data class ImportValidationIssue(
+    val severity: ImportValidationSeverity,
+    val category: ImportValidationCategory,
+    val tableName: String,
+    val columnName: String? = null,
+    val affectedCount: Int = 0,
+    val message: String,
+)
+
+/**
+ * Structured pre-flight validation report for the legacy `import.*` schema (F-041.1).
+ *
+ * @property checkedTables Total number of expected `import.*` tables inspected.
+ * @property issues All blocking errors and non-blocking warnings discovered during validation.
+ */
+data class ImportValidationReport(
+    val checkedTables: Int,
+    val issues: List<ImportValidationIssue>,
+) {
+    /** Blocking errors that prevent running the `import -> content` pipeline safely. */
+    val errors: List<ImportValidationIssue>
+        get() = issues.filter { it.severity == ImportValidationSeverity.ERROR }
+
+    /** Non-blocking warnings (e.g., missing optional tables or orphaned legacy foreign references). */
+    val warnings: List<ImportValidationIssue>
+        get() = issues.filter { it.severity == ImportValidationSeverity.WARNING }
+
+    /** True when one or more blocking errors were detected. */
+    val hasBlockingErrors: Boolean
+        get() = errors.isNotEmpty()
+
+    /** True when validation passed with zero blocking errors. */
+    val isValid: Boolean
+        get() = !hasBlockingErrors
+}
+
+/**
  * Summary counts returned after running the `import.* -> content.*` sifting and normalization pipeline.
  */
 data class ImportPipelineReport(
@@ -32,10 +96,21 @@ data class ImportPipelineReport(
     val systemMessagesCount: Int,
     val castedSpellsCount: Int,
     val abilitiesCount: Int,
+    val roomsCount: Int = 0,
+    val roomExitsCount: Int = 0,
+    val roomPlacedItemsCount: Int = 0,
+    val shopsCount: Int = 0,
+    val shopItemsCount: Int = 0,
+    val textBlocksCount: Int = 0,
+    val actionsCount: Int = 0,
 )
 
 /**
- * Summary report returned after generating a fresh realm (F-036.1).
+ * Summary report returned after generating a fresh realm (F-036.1 & F-041.3).
+ *
+ * When `runImportPipeline = true` and pre-flight validation detects blocking errors, [aborted] is `true`,
+ * [validationReport] contains the blocking errors, [importReport] is `null`, and no `content.*` or `state.*`
+ * tables are modified.
  */
 data class RealmGenerationReport(
     val preservedAccounts: Int,
@@ -47,7 +122,31 @@ data class RealmGenerationReport(
     val hydratedMobCurrencies: Int,
     val hydratedGroundItems: Int,
     val importReport: ImportPipelineReport? = null,
-)
+    val validationReport: ImportValidationReport? = null,
+    val aborted: Boolean = false,
+) {
+    companion object {
+        private const val ZERO_COUNT = 0
+
+        /**
+         * Creates an aborted [RealmGenerationReport] carrying the blocking [validationReport].
+         */
+        fun aborted(validationReport: ImportValidationReport): RealmGenerationReport =
+            RealmGenerationReport(
+                preservedAccounts = ZERO_COUNT,
+                refreshedPlayers = ZERO_COUNT,
+                hydratedRooms = ZERO_COUNT,
+                hydratedRoomCurrencies = ZERO_COUNT,
+                hydratedShops = ZERO_COUNT,
+                hydratedMobs = ZERO_COUNT,
+                hydratedMobCurrencies = ZERO_COUNT,
+                hydratedGroundItems = ZERO_COUNT,
+                importReport = null,
+                validationReport = validationReport,
+                aborted = true,
+            )
+    }
+}
 
 /**
  * Records a player diverted to the nearest valid graveyard during a live content update (F-036.3).
