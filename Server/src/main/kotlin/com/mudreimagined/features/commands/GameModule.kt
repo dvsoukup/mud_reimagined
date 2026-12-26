@@ -35,7 +35,7 @@ val gameEngineModule = module {
     single { CombatService(get(), get(), get(), get(), get()) }
     single { ChatService(get(), get(), get(), get()) }
     single { RoomFormatter(get(), get(), get(), get(), get(), get()) }
-    single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), getOrNull()) }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }
     single { WorldTickEngine(get(), get(), get(), get(), get(), get(), getOrNull()) }
 }

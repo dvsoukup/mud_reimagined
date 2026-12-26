@@ -16,6 +16,7 @@ import com.mudreimagined.features.items.RoomGroundRepository
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.magic.SpellService
 import com.mudreimagined.features.monsters.MonsterService
+import com.mudreimagined.features.quests.QuestCommandHandler
 import com.mudreimagined.features.world.navigation.MoveOutcome
 import com.mudreimagined.features.world.navigation.RoomSecretsService
 import com.mudreimagined.features.world.navigation.WorldNavigationService
@@ -44,6 +45,7 @@ class CommandService(
     private val messageBus: MessageBus,
     private val roomSecretsService: RoomSecretsService,
     private val monsterService: MonsterService,
+    private val questCommandHandler: QuestCommandHandler? = null,
 ) {
     companion object {
         private val DIRECTION_ALIASES = mapOf(
@@ -105,6 +107,11 @@ class CommandService(
         val dir = DIRECTION_ALIASES[verb]
         if (dir != null) {
             handleMoveCommand(context, player, dir)
+            return
+        }
+
+        // Room-scoped world triggers (e.g. 'pull lever', 'pray shrine', 'ring bell')
+        if (questCommandHandler?.tryHandleWorldTrigger(player, trimmed) == true) {
             return
         }
 
@@ -295,6 +302,11 @@ class CommandService(
                 }
             }
             "greet" -> handleSocial(player, "wave", args)
+            "quest", "quests" -> questCommandHandler?.handleQuestsCommand(player, args)
+            "accept" -> questCommandHandler?.handleAccept(player, args)
+            "complete" -> questCommandHandler?.handleComplete(player, args)
+            "abandon" -> questCommandHandler?.handleAbandon(player, args)
+            "rep", "reputation" -> questCommandHandler?.handleReputation(player)
             "help", "?" -> handleHelp(sessionId, args)
 
             else -> {

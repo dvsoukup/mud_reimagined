@@ -232,15 +232,27 @@ object CharacterFormulas {
         else -> (((newLevel - 1) / 10) * 5) + 10
     }
 
+    private const val SAINT_MAX_EVIL_POINTS = -201
+    private const val GOOD_MAX_EVIL_POINTS = -51
+    private const val NEUTRAL_MAX_EVIL_POINTS = 39
+    private const val OUTLAW_MAX_EVIL_POINTS = 79
+    private const val VILLAIN_MAX_EVIL_POINTS = 149
+    private const val CRIMINAL_MAX_EVIL_POINTS = 209
+
+    /**
+     * Maps a player's `evilPoints` to the 7-tier [AlignmentTier] scale.
+     *
+     * @param evilPoints Signed evil points (negative = good/saint, positive = outlaw..evil).
+     * @return Corresponding [AlignmentTier].
+     */
     fun getAlignmentTier(evilPoints: Int): AlignmentTier = when {
-        evilPoints < -200 -> AlignmentTier.SAINT
-        evilPoints < -50 -> AlignmentTier.GOOD
-        evilPoints < 30 -> AlignmentTier.NEUTRAL
-        evilPoints < 40 -> AlignmentTier.SEEDY
-        evilPoints < 80 -> AlignmentTier.OUTLAW
-        evilPoints < 120 -> AlignmentTier.CRIMINAL
-        evilPoints < 210 -> AlignmentTier.VILLAIN
-        else -> AlignmentTier.FIEND
+        evilPoints <= SAINT_MAX_EVIL_POINTS -> AlignmentTier.SAINT
+        evilPoints <= GOOD_MAX_EVIL_POINTS -> AlignmentTier.GOOD
+        evilPoints <= NEUTRAL_MAX_EVIL_POINTS -> AlignmentTier.NEUTRAL
+        evilPoints <= OUTLAW_MAX_EVIL_POINTS -> AlignmentTier.OUTLAW
+        evilPoints <= VILLAIN_MAX_EVIL_POINTS -> AlignmentTier.VILLAIN
+        evilPoints <= CRIMINAL_MAX_EVIL_POINTS -> AlignmentTier.CRIMINAL
+        else -> AlignmentTier.EVIL
     }
 
     fun getLightDescription(effectiveLight: Int): String? = when {
