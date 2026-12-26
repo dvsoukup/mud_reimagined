@@ -107,6 +107,7 @@ public sealed class AutomationSnapshot
         var targets = currentRoom is null
             ? new List<AutomationRoomTarget>()
             : currentRoom.Entities
+                .Where(e => e.CurrentHp > 0)
                 .Select(e => new AutomationRoomTarget(e.Name, e.Hostile, e.Level, e.CurrentHp))
                 .ToList();
 
@@ -487,6 +488,14 @@ public sealed class AutomationEngine
 
         if (profile.Combat.Enabled)
         {
+            // Server-authoritative melee auto-combat already swings each 4s round once engaged;
+            // do not re-send attack commands every tick while already in combat.
+            if (state.InCombat)
+            {
+                decision = AutomationDecision.None($"Continuing combat against '{target.Value.Name}'.");
+                return true;
+            }
+
             string cmdVerb = string.IsNullOrWhiteSpace(profile.Combat.AttackCommand)
                 ? AutoCombatSettings.DefaultAttackCommand
                 : profile.Combat.AttackCommand.Trim();

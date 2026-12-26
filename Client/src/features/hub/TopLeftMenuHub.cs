@@ -13,11 +13,15 @@ namespace MudReimagined.Features.Hub;
 public partial class TopLeftMenuHub : Control
 {
     private const int AnchorMarginPx = 12;
-    private const int MenuButtonHeightPx = 34;
-    private const int DrawerWidthPx = 560;
-    private const int DrawerHeightPx = 540;
-    private const int DrawerTopOffsetPx = 44;
+    private const int MenuButtonHeightPx = 32;
+    private const int DrawerWidthPx = 620;
+    private const int DrawerHeightPx = 560;
+    private const int MinDrawerWidthPx = 480;
+    private const int MinDrawerHeightPx = 380;
+    private const int DrawerTopOffsetPx = 46;
     private const int TabBarGapPx = 4;
+    private const int ResizeEdgePx = 10;
+    private const int ResizeCornerPx = 18;
 
     private readonly IObsidianGlassTheme _theme;
     private readonly List<IHubTab> _tabs = new();
@@ -28,9 +32,14 @@ public partial class TopLeftMenuHub : Control
     private Button? _devToolsButton;
     private PanelContainer _drawerPanel = null!;
     private PanelContainer? _devToolsDrawer;
+    private Control? _externalButtonBarHost;
     private Control? _attachedDevTools;
     private HBoxContainer _tabBar = null!;
     private Control _tabContentHost = null!;
+    private bool _isResizingRight;
+    private bool _isResizingBottom;
+    private Vector2 _resizeStartMouse;
+    private Vector2 _resizeStartSize;
 
     private string? _activeTabId;
     private bool _isExpanded;
@@ -71,6 +80,21 @@ public partial class TopLeftMenuHub : Control
     public bool IsDevToolsExpanded => _isDevToolsExpanded;
 
     /// <summary>
+    /// Hosts the top-left Menu and Dev Tools buttons inside an external layout container
+    /// (e.g., directly above the world view) rather than overlaying them on top of the 2.5D viewport.
+    /// </summary>
+    public void MountTopButtonBarInto(Control host)
+    {
+        _externalButtonBarHost = host;
+        if (_uiBuilt && _topButtonBar is not null && _topButtonBar.GetParent() != host)
+        {
+            _topButtonBar.GetParent()?.RemoveChild(_topButtonBar);
+            _topButtonBar.Position = Vector2.Zero;
+            host.AddChild(_topButtonBar);
+        }
+    }
+
+    /// <summary>
     /// Attaches a Dev Tools panel to an expandable "Dev Tools" button right next to the "Menu" button.
     /// </summary>
     public void AttachDevTools(Control devToolsContent)
@@ -93,6 +117,7 @@ public partial class TopLeftMenuHub : Control
 
         if (_devToolsDrawer is not null)
         {
+            if (_isDevToolsExpanded) PositionDrawerBelowButtons(_devToolsDrawer);
             _devToolsDrawer.Visible = _isDevToolsExpanded;
         }
         if (_devToolsButton is not null)
@@ -244,6 +269,7 @@ public partial class TopLeftMenuHub : Control
         }
         if (_uiBuilt)
         {
+            if (_isExpanded) PositionDrawerBelowButtons(_drawerPanel);
             _drawerPanel.Visible = _isExpanded;
             _menuButton.Text = _isExpanded ? "✕ Menu" : "☰ Menu";
             _theme.StyleButton(_menuButton, primary: _isExpanded);
@@ -296,11 +322,18 @@ public partial class TopLeftMenuHub : Control
         _topButtonBar = new HBoxContainer
         {
             Name = "TopLeftMenuButtonBar",
-            Position = new Vector2(AnchorMarginPx, AnchorMarginPx),
+            Position = _externalButtonBarHost is null ? new Vector2(AnchorMarginPx, AnchorMarginPx) : Vector2.Zero,
             MouseFilter = MouseFilterEnum.Pass,
         };
         _topButtonBar.AddThemeConstantOverride("separation", 6);
-        AddChild(_topButtonBar);
+        if (_externalButtonBarHost is not null)
+        {
+            _externalButtonBarHost.AddChild(_topButtonBar);
+        }
+        else
+        {
+            AddChild(_topButtonBar);
+        }
 
         _menuButton = new Button
         {
@@ -316,6 +349,19 @@ public partial class TopLeftMenuHub : Control
         if (_attachedDevTools is not null)
         {
             MountDevToolsButtonAndDrawer();
+        }
+    }
+
+    private void PositionDrawerBelowButtons(Control drawer)
+    {
+        if (_topButtonBar is not null && _topButtonBar.IsInsideTree())
+        {
+            var barRect = _topButtonBar.GetGlobalRect();
+            drawer.Position = new Vector2(barRect.Position.X, barRect.End.Y + 6f);
+        }
+        else
+        {
+            drawer.Position = new Vector2(AnchorMarginPx, AnchorMarginPx + DrawerTopOffsetPx);
         }
     }
 
@@ -412,9 +458,10 @@ public partial class TopLeftMenuHub : Control
             Name = "TopLeftMenuHubDrawer",
             Position = new Vector2(AnchorMarginPx, AnchorMarginPx + DrawerTopOffsetPx),
             Size = new Vector2(DrawerWidthPx, DrawerHeightPx),
-            CustomMinimumSize = new Vector2(DrawerWidthPx, DrawerHeightPx),
+            CustomMinimumSize = new Vector2(MinDrawerWidthPx, MinDrawerHeightPx),
             MouseFilter = MouseFilterEnum.Stop,
         };
+        _drawerPanel.GuiInput += OnDrawerGuiInput;
         AddChild(_drawerPanel);
 
         var contentHost = _theme.ApplyFloatingPane(
@@ -430,7 +477,7 @@ public partial class TopLeftMenuHub : Control
         rootVBox.AddThemeConstantOverride("separation", 8);
         contentHost.AddChild(rootVBox);
 
-        var headerRow = _theme.CreatePaneHeader("ADVENTURER HUB", out _, "F-038", ObsidianSpecularAccent.Cyan);
+        var headerRow = _theme.CreatePaneHeader("ADVENTURER HUB", out _, null, ObsidianSpecularAccent.Cyan);
         var closeBtn = new Button { Text = "✕" };
         _theme.StyleButton(closeBtn, primary: false);
         closeBtn.Pressed += () => SetExpanded(false);
@@ -449,6 +496,120 @@ public partial class TopLeftMenuHub : Control
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
         rootVBox.AddChild(_tabContentHost);
+
+        // Subtle bottom-right resize grip indicator so players know the hub is drag-resizable
+        var footerRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var spacer = new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
+        footerRow.AddChild(spacer);
+        var gripLabel = new Label
+        {
+            Text = "◢",
+            TooltipText = "Drag corner or edges to resize",
+            MouseFilter = MouseFilterEnum.Stop,
+            MouseDefaultCursorShape = CursorShape.Fdiagsize,
+        };
+        gripLabel.AddThemeFontSizeOverride("font_size", 11);
+        gripLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+        gripLabel.GuiInput += OnCornerGripGuiInput;
+        footerRow.AddChild(gripLabel);
+        rootVBox.AddChild(footerRow);
+    }
+
+    private void OnCornerGripGuiInput(InputEvent @event)
+    {
+        if (@event is InputEventMouseButton mb && mb.ButtonIndex == MouseButton.Left)
+        {
+            if (mb.Pressed)
+            {
+                _isResizingRight = true;
+                _isResizingBottom = true;
+                _resizeStartMouse = GetViewport().GetMousePosition();
+                _resizeStartSize = _drawerPanel.Size;
+                GetViewport().SetInputAsHandled();
+            }
+            else
+            {
+                _isResizingRight = false;
+                _isResizingBottom = false;
+            }
+        }
+        else if (@event is InputEventMouseMotion && (_isResizingRight || _isResizingBottom))
+        {
+            ApplyDrawerResize(GetViewport().GetMousePosition());
+            GetViewport().SetInputAsHandled();
+        }
+    }
+
+    private void OnDrawerGuiInput(InputEvent @event)
+    {
+        if (_drawerPanel is null || !_drawerPanel.Visible) return;
+
+        if (@event is InputEventMouseButton mb && mb.ButtonIndex == MouseButton.Left)
+        {
+            if (mb.Pressed)
+            {
+                Vector2 local = mb.Position;
+                Vector2 sz = _drawerPanel.Size;
+                bool nearRight = local.X >= sz.X - ResizeEdgePx;
+                bool nearBottom = local.Y >= sz.Y - ResizeEdgePx;
+                bool nearCorner = local.X >= sz.X - ResizeCornerPx && local.Y >= sz.Y - ResizeCornerPx;
+
+                if (nearCorner || nearRight || nearBottom)
+                {
+                    _isResizingRight = nearCorner || nearRight;
+                    _isResizingBottom = nearCorner || nearBottom;
+                    _resizeStartMouse = GetViewport().GetMousePosition();
+                    _resizeStartSize = sz;
+                    GetViewport().SetInputAsHandled();
+                }
+            }
+            else if (_isResizingRight || _isResizingBottom)
+            {
+                _isResizingRight = false;
+                _isResizingBottom = false;
+                GetViewport().SetInputAsHandled();
+            }
+        }
+        else if (@event is InputEventMouseMotion mm)
+        {
+            if (_isResizingRight || _isResizingBottom)
+            {
+                ApplyDrawerResize(GetViewport().GetMousePosition());
+                GetViewport().SetInputAsHandled();
+            }
+            else
+            {
+                Vector2 local = mm.Position;
+                Vector2 sz = _drawerPanel.Size;
+                bool nearRight = local.X >= sz.X - ResizeEdgePx;
+                bool nearBottom = local.Y >= sz.Y - ResizeEdgePx;
+                bool nearCorner = local.X >= sz.X - ResizeCornerPx && local.Y >= sz.Y - ResizeCornerPx;
+                _drawerPanel.MouseDefaultCursorShape = nearCorner
+                    ? CursorShape.Fdiagsize
+                    : nearRight
+                        ? CursorShape.Hsize
+                        : nearBottom
+                            ? CursorShape.Vsize
+                            : CursorShape.Arrow;
+            }
+        }
+    }
+
+    private void ApplyDrawerResize(Vector2 currentMouseGlobal)
+    {
+        Vector2 delta = currentMouseGlobal - _resizeStartMouse;
+        Vector2 vpSize = GetViewportRect().Size;
+        float maxW = MathF.Max(MinDrawerWidthPx, vpSize.X - _drawerPanel.Position.X - AnchorMarginPx);
+        float maxH = MathF.Max(MinDrawerHeightPx, vpSize.Y - _drawerPanel.Position.Y - AnchorMarginPx);
+
+        float newW = _isResizingRight
+            ? Math.Clamp(_resizeStartSize.X + delta.X, MinDrawerWidthPx, maxW)
+            : _drawerPanel.Size.X;
+        float newH = _isResizingBottom
+            ? Math.Clamp(_resizeStartSize.Y + delta.Y, MinDrawerHeightPx, maxH)
+            : _drawerPanel.Size.Y;
+
+        _drawerPanel.Size = new Vector2(newW, newH);
     }
 
     private void RebuildTabBarAndViews()

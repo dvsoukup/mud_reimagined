@@ -83,12 +83,11 @@ public partial class DioramaWorldController : Node3D
     private DirectionalLight3D _sunLight = null!;
 
     // World View HUD overlays
-    private Label _roomTitleLabel = null!;
-    private Label _roomMetaLabel = null!;
     private Label _pitchBadge = null!;
     private HBoxContainer _searchResultsBar = null!;
     private LineEdit? _jumpInput;
     private DioramaCompassControl _compass = null!;
+    private HBoxContainer _topMenuHost = null!;
 
     // 4 Dedicated MUD Panels + Top Developer Tools Bar (Debug-only) + P0 Overlays + Actor Hover Wheel
     private DeveloperToolsBar? _devToolsBar;
@@ -299,7 +298,7 @@ public partial class DioramaWorldController : Node3D
         rootVBox.AddChild(mainRow);
 
         // =====================================================================
-        // LEFT COLUMN (60% width): 70% World View + 30% MUD Terminal
+        // LEFT COLUMN (60% width): Top Menu Bar + World View + MUD Terminal
         // =====================================================================
         var leftCol = new VBoxContainer
         {
@@ -309,6 +308,14 @@ public partial class DioramaWorldController : Node3D
         };
         leftCol.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
         mainRow.AddChild(leftCol);
+
+        // Top action strip above the world view hosting the expandable Menu & Dev Tools buttons
+        _topMenuHost = new HBoxContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+        };
+        _topMenuHost.AddThemeConstantOverride("separation", 6);
+        leftCol.AddChild(_topMenuHost);
 
         // Floating Glass frame for the 3D World Scenery pane (14px rounded corners + ambient drop shadow)
         _worldFrame = new PanelContainer
@@ -504,6 +511,7 @@ public partial class DioramaWorldController : Node3D
         overlayLayer.AddChild(overlayThemeRoot);
 
         _menuHub = new TopLeftMenuHub();
+        _menuHub.MountTopButtonBarInto(_topMenuHost);
         _menuHub.CommandRequested += OnTerminalCommandSubmitted;
         _menuHub.OnAlmanacSearchRequested += req =>
         {
@@ -542,66 +550,13 @@ public partial class DioramaWorldController : Node3D
 
     private void BuildWorldOverlayHud(Control worldPane)
     {
-        var topPanel = new PanelContainer
-        {
-            AnchorRight = 1,
-            OffsetLeft = 12,
-            OffsetTop = 12,
-            OffsetRight = -12,
-            OffsetBottom = 64,
-        };
-        topPanel.AddThemeStyleboxOverride("panel", _uiTheme.CreateWorldOverlayPillStyle());
-
-        var topVBox = new VBoxContainer();
-        topVBox.AddThemeConstantOverride("separation", 4);
-        topPanel.AddChild(topVBox);
-
-        var row1 = new HBoxContainer();
-        row1.AddThemeConstantOverride("separation", 8);
-        topVBox.AddChild(row1);
-
-        var titleCol = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        _roomTitleLabel = new Label { Text = "Connecting to World Server..." };
-        _roomTitleLabel.AddThemeFontSizeOverride("font_size", 15);
-        _roomTitleLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
-        titleCol.AddChild(_roomTitleLabel);
-
-        _roomMetaLabel = new Label { Text = "2.5D Painterly World • Streaming 55,808 Rooms" };
-        _roomMetaLabel.AddThemeFontSizeOverride("font_size", 11);
-        _roomMetaLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
-        titleCol.AddChild(_roomMetaLabel);
-        row1.AddChild(titleCol);
-
-#if DEBUG
-        if (OS.IsDebugBuild())
-        {
-            _jumpInput = new LineEdit
-            {
-                PlaceholderText = "Room ID (14/1) or search...",
-                CustomMinimumSize = new Vector2(210, 0),
-            };
-            _jumpInput.AddThemeFontSizeOverride("font_size", 12);
-            _uiTheme.StyleLineEdit(_jumpInput);
-            _jumpInput.TextSubmitted += OnJumpOrSearchSubmitted;
-            row1.AddChild(_jumpInput);
-
-            var goBtn = new Button { Text = "Go", CustomMinimumSize = new Vector2(42, 0) };
-            goBtn.AddThemeFontSizeOverride("font_size", 12);
-            _uiTheme.StyleButton(goBtn, primary: true);
-            goBtn.Pressed += () => OnJumpOrSearchSubmitted(_jumpInput.Text);
-            row1.AddChild(goBtn);
-        }
-#endif
-
-        worldPane.AddChild(topPanel);
-
         _searchResultsBar = new HBoxContainer
         {
             AnchorRight = 1,
             OffsetLeft = 12,
-            OffsetTop = 70,
+            OffsetTop = 12,
             OffsetRight = -110,
-            OffsetBottom = 100,
+            OffsetBottom = 42,
             Visible = false,
         };
         _searchResultsBar.AddThemeConstantOverride("separation", 6);
@@ -610,7 +565,7 @@ public partial class DioramaWorldController : Node3D
         _compass = new DioramaCompassControl
         {
             AnchorLeft = 1, AnchorRight = 1,
-            OffsetLeft = -96, OffsetTop = 72, OffsetRight = -12, OffsetBottom = 158,
+            OffsetLeft = -96, OffsetTop = 12, OffsetRight = -12, OffsetBottom = 98,
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         worldPane.AddChild(_compass);
@@ -851,9 +806,18 @@ public partial class DioramaWorldController : Node3D
                 if (_currentSnapshot is not null) _mapPanel.UpdateSnapshot(_currentSnapshot);
             }
         }
-        else if (actor.Action.Equals("departed", StringComparison.OrdinalIgnoreCase))
+        else if (actor.Action.Equals("departed", StringComparison.OrdinalIgnoreCase) ||
+                 actor.Action.Equals("died", StringComparison.OrdinalIgnoreCase))
         {
             _renderer.RemoveLiveActor(actor.InstanceId, actor.Name);
+            var removedProto = _currentRoom.Entities.FirstOrDefault(e =>
+                (!string.IsNullOrEmpty(actor.InstanceId) && e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase)) ||
+                e.Name.Equals(actor.Name, StringComparison.OrdinalIgnoreCase));
+            if (removedProto is not null)
+            {
+                _currentRoom.Entities.Remove(removedProto);
+                if (_currentSnapshot is not null) _mapPanel.UpdateSnapshot(_currentSnapshot);
+            }
         }
     }
 
@@ -887,6 +851,19 @@ public partial class DioramaWorldController : Node3D
             CombatVfxOverlay.SpawnFloatingDamageNumber(_worldViewport, targetPos, swing.Outcome, swing.SwingVerb, swing.Damage, swing.SwingIndex, isPlayerTarget: false, targetKey: swing.TargetId);
 
             // 3. Target recoil, immediate HP bar drop + 0.5s yellow trail slide, and death removal when killed!
+            var matchedProto = _currentRoom.Entities.FirstOrDefault(e =>
+                (!string.IsNullOrEmpty(swing.TargetId) && e.InstanceId.Equals(swing.TargetId, StringComparison.OrdinalIgnoreCase)) ||
+                e.Name.Equals(swing.TargetName, StringComparison.OrdinalIgnoreCase));
+            if (matchedProto is not null)
+            {
+                if (swing.TargetMaxHp > 0) matchedProto.CurrentHp = Math.Max(0, swing.TargetCurrentHp);
+                if (swing.TargetKilled || (swing.TargetMaxHp > 0 && swing.TargetCurrentHp <= 0))
+                {
+                    _currentRoom.Entities.Remove(matchedProto);
+                    if (_currentSnapshot is not null) _mapPanel.UpdateSnapshot(_currentSnapshot);
+                }
+            }
+
             if (targetCutout is not null)
             {
                 targetCutout.PlayHitReaction(swing.WeaponStyle, swing.Outcome);
@@ -894,17 +871,9 @@ public partial class DioramaWorldController : Node3D
                 {
                     targetCutout.SetHealth(swing.TargetCurrentHp, swing.TargetMaxHp, animateTrail: true);
                 }
-                if (swing.TargetKilled)
+                if (swing.TargetKilled || (swing.TargetMaxHp > 0 && swing.TargetCurrentHp <= 0))
                 {
                     targetCutout.PlayDeathAndRemove();
-                    var deadProto = _currentRoom.Entities.FirstOrDefault(e =>
-                        (!string.IsNullOrEmpty(swing.TargetId) && e.InstanceId.Equals(swing.TargetId, StringComparison.OrdinalIgnoreCase)) ||
-                        e.Name.Equals(swing.TargetName, StringComparison.OrdinalIgnoreCase));
-                    if (deadProto is not null)
-                    {
-                        _currentRoom.Entities.Remove(deadProto);
-                        if (_currentSnapshot is not null) _mapPanel.UpdateSnapshot(_currentSnapshot);
-                    }
                 }
             }
         }
@@ -930,11 +899,6 @@ public partial class DioramaWorldController : Node3D
 
     private void UpdateHudForRoom(WorldSnapshotPayload snapshot, RoomNodeProto room)
     {
-        var profile = BiomeVisualProfile.ForRoom(room);
-        _roomTitleLabel.Text = $"{room.Name}  [{room.RoomId}]";
-        string lightNote = room.Light < 0 ? $"Dark ({room.Light})" : "Lit";
-        string shopNote = room.ShopId > 0 ? $" • Shop #{room.ShopId}" : "";
-        _roomMetaLabel.Text = $"Map {room.MapNumber} • {profile.DisplayName} • {lightNote}{shopNote} • {snapshot.TotalWorldRooms:N0} rooms";
         _terminalPanel.UpdateExits(snapshot, room);
     }
 

@@ -100,9 +100,19 @@ public partial class RealmStatsHubTab : VBoxContainer, IHubTab
         };
         AddChild(scroll);
 
+        var pad = new MarginContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        pad.AddThemeConstantOverride("margin_left", 8);
+        pad.AddThemeConstantOverride("margin_right", 10);
+        pad.AddThemeConstantOverride("margin_top", 6);
+        pad.AddThemeConstantOverride("margin_bottom", 8);
+        scroll.AddChild(pad);
+
         var content = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         content.AddThemeConstantOverride("separation", SectionGapPx);
-        scroll.AddChild(content);
+        pad.AddChild(content);
 
         BuildRealmStatsCard(content);
         BuildXpRateCard(content);

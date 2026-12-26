@@ -293,9 +293,19 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
         };
         AddChild(scroll);
 
+        var pad = new MarginContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        pad.AddThemeConstantOverride("margin_left", 8);
+        pad.AddThemeConstantOverride("margin_right", 10);
+        pad.AddThemeConstantOverride("margin_top", 6);
+        pad.AddThemeConstantOverride("margin_bottom", 8);
+        scroll.AddChild(pad);
+
         _resultsList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _resultsList.AddThemeConstantOverride("separation", 6);
-        scroll.AddChild(_resultsList);
+        pad.AddChild(_resultsList);
     }
 
     private void BuildPaginationBar()
