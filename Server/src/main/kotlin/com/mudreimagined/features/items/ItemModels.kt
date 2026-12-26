@@ -428,6 +428,7 @@ class InMemoryItemCatalogRepository : ItemCatalogRepository {
         ItemTemplate(61, "belt pouch", "A compact waxed-canvas pouch clipped to a waist belt.", ItemType.CONTAINER, WearSlot.WAIST, weight = 5, priceCopper = 45, containerCapacityWeight = 60),
         ItemTemplate(62, "bronze bracer", "A hammered bronze vambrace that guards the wrist.", ItemType.ARMOR, WearSlot.WRIST, weight = 12, priceCopper = 110, armorClassTenths = 15, damageResistTenths = 5, armorType = 3),
         ItemTemplate(63, "emerald signet ring", "A polished gold band set with a deep green emerald.", ItemType.ARMOR, WearSlot.FINGER, weight = 2, priceCopper = 450, armorClassTenths = 10, statBonuses = mapOf("CHM" to 2)),
+        ItemTemplate(64, "brown leather boots", "Supple enchanted brown leather boots imbued with quickness.", ItemType.ARMOR, WearSlot.FEET, weight = 8, priceCopper = 650, armorClassTenths = 15, statBonuses = mapOf("AGI" to 3, "QUICKNESS" to 15)),
     ).associateBy { it.id }
 
     override fun getById(id: Int): ItemTemplate? = items[id]

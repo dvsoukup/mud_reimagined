@@ -227,6 +227,8 @@ message CharacterStateEvent {
   repeated SpellSummaryProto known_spells = 45;
   string combat_target_instance_id = 46;
   repeated string combat_abilities = 47; // Learned combat abilities: "attack", "bash", "smash", "backstab", "punch", "kick", "jumpkick"
+  int64 movement_cooldown_ms = 48;       // Total duration (ms) of the current movement cooldown
+  int64 movement_ready_at_epoch_ms = 49; // Server epoch ms when next room move is ready (0 if ready)
 }
 
 // Emitted on every melee swing or offensive spell impact so the client can animate

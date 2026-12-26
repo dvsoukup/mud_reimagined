@@ -151,8 +151,17 @@ class DefaultWorldNavigationService(
             } else {
                 MovementSpeedCalculator.MIN_ENCUMBRANCE_PERCENT
             }
-            val cooldownMs = movementSpeedCalculator.calculateCooldownMs(agility, encumPct)
-            movementCooldownTracker.recordMove(sessionId, cooldownMs)
+            val modifiers = if (player != null) {
+                MovementSpeedCalculator.resolveModifiers(player)
+            } else {
+                com.mudreimagined.features.world.tick.MovementModifiers()
+            }
+            val cooldownMs = movementSpeedCalculator.calculateCooldownMs(agility, encumPct, modifiers)
+            val readyAtMs = movementCooldownTracker.recordMove(sessionId, cooldownMs)
+            if (player != null) {
+                player.lastMovementCooldownMs = cooldownMs
+                player.movementReadyAtMs = readyAtMs
+            }
         }
         return MoveOutcome.Success(buildSnapshot(sessionId, nextRoom, "Moved $dir to ${nextRoom.name} [${nextRoom.id}]."))
     }

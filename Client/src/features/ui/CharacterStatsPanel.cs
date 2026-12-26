@@ -20,6 +20,9 @@ public partial class CharacterStatsPanel : PanelContainer
     private const int SectionSeparationPx = 7;
     private const int VitalBarHeightPx = 20;
     private const int XpBarHeightPx = 15;
+    private const int MovementBarHeightPx = 6;
+    private const float MovementBarWidthRatio = 0.34f;
+    private const float MovementBarSpacerRatio = 0.66f;
     private const int HeaderFontSizePx = 14;
     private const int SubFontSizePx = 11;
     private const int BadgeCornerRadiusPx = 7;
@@ -34,6 +37,13 @@ public partial class CharacterStatsPanel : PanelContainer
     private GlassyVitalBar _hpBar = null!;
     private GlassyVitalBar _manaBar = null!;
     private GlassyVitalBar _xpBar = null!;
+    private Label _movementLabel = null!;
+    private ProgressBar _movementBar = null!;
+    private StyleBoxFlat _movementFillStyle = null!;
+    private long _lastMovementReadyAtEpochMs;
+    private float _movementCooldownTotalSec;
+    private float _movementElapsedSec;
+    private bool _movementRecharging;
 
     private Label _wealthValueLabel = null!;
     private Label _encumValueLabel = null!;
@@ -146,6 +156,64 @@ public partial class CharacterStatsPanel : PanelContainer
         _xpBar.SetGradient(ObsidianGlassTokens.XpLiquidGradient);
         barsBox.AddChild(_xpBar);
 
+        // Thin 1/3-width Movement cooldown bar directly below the XP bar
+        var moveOuterRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        barsBox.AddChild(moveOuterRow);
+
+        var moveCol = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsStretchRatio = MovementBarWidthRatio,
+        };
+        moveCol.AddThemeConstantOverride("separation", 2);
+        moveOuterRow.AddChild(moveCol);
+
+        _movementLabel = new Label { Text = "Movement" };
+        _movementLabel.AddThemeFontSizeOverride("font_size", 9);
+        _movementLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+        moveCol.AddChild(_movementLabel);
+
+        _movementBar = new ProgressBar
+        {
+            MinValue = 0.0,
+            MaxValue = 1.0,
+            Value = 1.0,
+            ShowPercentage = false,
+            CustomMinimumSize = new Vector2(0, MovementBarHeightPx),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        var moveBg = new StyleBoxFlat
+        {
+            BgColor = ObsidianGlassTokens.InputBg,
+            BorderColor = ObsidianGlassTokens.PaneBorder,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            CornerRadiusTopLeft = 3,
+            CornerRadiusTopRight = 3,
+            CornerRadiusBottomLeft = 3,
+            CornerRadiusBottomRight = 3,
+        };
+        _movementFillStyle = new StyleBoxFlat
+        {
+            BgColor = ObsidianGlassTokens.AccentEmerald,
+            CornerRadiusTopLeft = 2,
+            CornerRadiusTopRight = 2,
+            CornerRadiusBottomLeft = 2,
+            CornerRadiusBottomRight = 2,
+        };
+        _movementBar.AddThemeStyleboxOverride("background", moveBg);
+        _movementBar.AddThemeStyleboxOverride("fill", _movementFillStyle);
+        moveCol.AddChild(_movementBar);
+
+        moveOuterRow.AddChild(new Control
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsStretchRatio = MovementBarSpacerRatio,
+            MouseFilter = MouseFilterEnum.Ignore,
+        });
+
         // Compact Recessed Stat Pills (Wealth / Encum / Lives)
         var pillsGrid = new GridContainer
         {
@@ -221,6 +289,24 @@ public partial class CharacterStatsPanel : PanelContainer
         }
     }
 
+    public override void _Process(double delta)
+    {
+        if (!_movementRecharging || _movementBar is null) return;
+
+        _movementElapsedSec += (float)delta;
+        float progress = _movementCooldownTotalSec > 0.001f
+            ? Math.Clamp(_movementElapsedSec / _movementCooldownTotalSec, 0f, 1f)
+            : 1f;
+        _movementBar.Value = progress;
+
+        if (progress >= 1f)
+        {
+            _movementRecharging = false;
+            _movementFillStyle.BgColor = ObsidianGlassTokens.AccentEmerald;
+            _movementLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+        }
+    }
+
     /// <summary>Updates all character vitals, identity, pills, and status effects from server state.</summary>
     public void ApplyState(CharacterStateEvent s)
     {
@@ -231,6 +317,29 @@ public partial class CharacterStatsPanel : PanelContainer
         _lastExperience = s.Experience;
         _localPlayerName = s.Name;
         _partyPanel?.SetLocalPlayerName(s.Name);
+
+        // Sync thin Movement cooldown bar whenever the server starts a new movement cooldown
+        if (s.MovementReadyAtEpochMs > _lastMovementReadyAtEpochMs && s.MovementCooldownMs > 0)
+        {
+            _lastMovementReadyAtEpochMs = s.MovementReadyAtEpochMs;
+            long nowEpochMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            long remainingMs = Math.Clamp(s.MovementReadyAtEpochMs - nowEpochMs, 0L, s.MovementCooldownMs);
+            _movementCooldownTotalSec = s.MovementCooldownMs / 1000f;
+            _movementElapsedSec = Math.Max(0f, (s.MovementCooldownMs - remainingMs) / 1000f);
+            _movementRecharging = remainingMs > 0L;
+            if (_movementBar is not null)
+            {
+                _movementBar.Value = _movementRecharging
+                    ? Math.Clamp(_movementElapsedSec / _movementCooldownTotalSec, 0f, 1f)
+                    : 1.0;
+                _movementFillStyle.BgColor = _movementRecharging
+                    ? ObsidianGlassTokens.AccentCyan
+                    : ObsidianGlassTokens.AccentEmerald;
+                _movementLabel.AddThemeColorOverride(
+                    "font_color",
+                    _movementRecharging ? ObsidianGlassTokens.AccentCyan : ObsidianGlassTokens.TextDim);
+            }
+        }
 
         _levelBadge.Text = $"Lvl {s.Level}";
         _nameLabel.Text = s.Name;

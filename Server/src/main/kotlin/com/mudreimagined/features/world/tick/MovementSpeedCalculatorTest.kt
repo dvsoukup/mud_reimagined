@@ -150,4 +150,33 @@ class MovementSpeedCalculatorTest {
         val disabledMove = nav.move(SESSION_ID, "W")
         assertIs<MoveOutcome.Success>(disabledMove)
     }
+
+    /**
+     * Verifies special status effects (Haste, Slow) and quickness gear (e.g., brown leather boots)
+     * adjust movement cooldown speed accurately.
+     */
+    @Test
+    fun `quickness boots and haste speed up movement while slow debuff slows it down`() {
+        val calc = MovementSpeedCalculator()
+        val baseline = calc.calculateCooldownMs(agility = 60, encumbrancePercent = 20)
+        val withBoots = calc.calculateCooldownMs(
+            agility = 60,
+            encumbrancePercent = 20,
+            modifiers = MovementModifiers(quicknessBonusPercent = 15),
+        )
+        val withHasteAndBoots = calc.calculateCooldownMs(
+            agility = 60,
+            encumbrancePercent = 20,
+            modifiers = MovementModifiers(quicknessBonusPercent = 15, hasHaste = true),
+        )
+        val withSlow = calc.calculateCooldownMs(
+            agility = 60,
+            encumbrancePercent = 20,
+            modifiers = MovementModifiers(isSlowed = true),
+        )
+
+        assertTrue(withBoots < baseline, "Quickness boots ($withBoots ms) should be faster than baseline ($baseline ms)")
+        assertTrue(withHasteAndBoots < withBoots, "Haste + boots ($withHasteAndBoots ms) should be faster than boots alone ($withBoots ms)")
+        assertTrue(withSlow > baseline, "Slow debuff ($withSlow ms) should be slower than baseline ($baseline ms)")
+    }
 }

@@ -669,6 +669,9 @@ class DefaultCharacterService(
                 combatAbilities.add("kick")
                 if (player.level >= 3) combatAbilities.add("jumpkick")
             }
+
+            movementCooldownMs = player.lastMovementCooldownMs
+            movementReadyAtEpochMs = player.movementReadyAtMs
         }
     }
 

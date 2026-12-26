@@ -198,6 +198,8 @@ class PlayerCharacter(
     var bankCopper: Long = 0L
     var briefMode: Boolean = false
     var kills: Int = 0
+    var lastMovementCooldownMs: Long = 0L
+    var movementReadyAtMs: Long = 0L
     var title: String = computeClassTitle(level, charClass)
 
     val isUnconscious: Boolean get() = currentHp <= 0 && currentHp > DEFAULT_DEATH_HP

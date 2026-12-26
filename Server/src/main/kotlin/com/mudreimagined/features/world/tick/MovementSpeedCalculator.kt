@@ -1,8 +1,23 @@
 package com.mudreimagined.features.world.tick
 
+import com.mudreimagined.features.character.PlayerCharacter
+import com.mudreimagined.features.magic.SpellEffectKind
 import com.mudreimagined.shared.config.RealmGameplayConfig
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToLong
+
+/**
+ * Special status-effect and equipment modifiers that alter room-to-room movement speed.
+ *
+ * @property quicknessBonusPercent Sum of percentage speed bonuses from equipped gear (e.g., brown leather boots).
+ * @property hasHaste Whether a Haste / Quickness / Swiftness beneficial buff is active.
+ * @property isSlowed Whether a Slow / Snare debuff is active.
+ */
+data class MovementModifiers(
+    val quicknessBonusPercent: Int = 0,
+    val hasHaste: Boolean = false,
+    val isSlowed: Boolean = false,
+)
 
 /**
  * Calculates dynamic room-to-room movement cooldowns based on character agility and encumbrance.
@@ -29,7 +44,11 @@ class MovementSpeedCalculator(
      * @param encumbrancePercent Current carried weight percentage (`0..100+`).
      * @return Movement cooldown duration in milliseconds, clamped to [[minCooldownMs], [maxCooldownMs]].
      */
-    fun calculateCooldownMs(agility: Int, encumbrancePercent: Int): Long {
+    fun calculateCooldownMs(
+        agility: Int,
+        encumbrancePercent: Int,
+        modifiers: MovementModifiers = MovementModifiers(),
+    ): Long {
         val agilityDelta = agility - BASELINE_AGILITY
         val agilityAdjustedMs = (baseIntervalMs - (agilityDelta * AGILITY_MS_PER_POINT)).toDouble()
 
@@ -42,8 +61,19 @@ class MovementSpeedCalculator(
             NORMAL_ENCUMBRANCE_MULTIPLIER + (excessRatio * (MAX_ENCUMBRANCE_SLOWDOWN_MULTIPLIER - NORMAL_ENCUMBRANCE_MULTIPLIER))
         }
 
-        val rawCooldownMs = (agilityAdjustedMs * encumbranceMultiplier).roundToLong()
-        return rawCooldownMs.coerceIn(minCooldownMs, maxCooldownMs)
+        val baseCooldownMs = (agilityAdjustedMs * encumbranceMultiplier).roundToLong()
+
+        var speedBonusPct = modifiers.quicknessBonusPercent
+        if (modifiers.hasHaste) speedBonusPct += HASTE_SPEED_BONUS_PERCENT
+        if (modifiers.isSlowed) speedBonusPct -= SLOW_SPEED_PENALTY_PERCENT
+
+        if (speedBonusPct == 0) {
+            return baseCooldownMs.coerceIn(minCooldownMs, maxCooldownMs)
+        }
+
+        val speedFactor = (1.0 + (speedBonusPct / PERCENT_DIVISOR)).coerceIn(MIN_SPEED_FACTOR, MAX_SPEED_FACTOR)
+        val effectiveMinMs = if (speedBonusPct > 0) MIN_BOOSTED_COOLDOWN_MS else minCooldownMs
+        return (baseCooldownMs / speedFactor).roundToLong().coerceIn(effectiveMinMs, maxCooldownMs)
     }
 
     companion object {
@@ -57,7 +87,60 @@ class MovementSpeedCalculator(
         const val MAX_ENCUMBRANCE_SLOWDOWN_MULTIPLIER = 2.0
         const val AGILITY_MS_PER_POINT = 25L
         const val DEFAULT_MIN_COOLDOWN_MS = 1_000L
+        const val MIN_BOOSTED_COOLDOWN_MS = 500L
         const val DEFAULT_MAX_COOLDOWN_MS = 8_000L
+        const val HASTE_SPEED_BONUS_PERCENT = 25
+        const val SLOW_SPEED_PENALTY_PERCENT = 35
+        const val DEFAULT_QUICKNESS_BOOTS_BONUS_PERCENT = 15
+        private const val PERCENT_DIVISOR = 100.0
+        private const val MIN_SPEED_FACTOR = 0.45
+        private const val MAX_SPEED_FACTOR = 2.5
+
+        /**
+         * Resolves movement speed modifiers from a player's active status effects and equipped gear
+         * (e.g., Haste/Quickness buffs, Slow debuffs, and quickness items such as brown leather boots).
+         */
+        fun resolveModifiers(player: PlayerCharacter): MovementModifiers {
+            var hasHaste = false
+            var isSlowed = false
+            for (eff in player.activeSpells) {
+                val lower = eff.name.lowercase()
+                if (eff.effectKind == SpellEffectKind.BUFF_HASTE ||
+                    lower.contains("haste") || lower.contains("quickness") || lower.contains("swift")
+                ) {
+                    hasHaste = true
+                }
+                if (eff.effectKind == SpellEffectKind.DEBUFF_SLOW ||
+                    lower.contains("slow") || lower.contains("snare")
+                ) {
+                    isSlowed = true
+                }
+            }
+
+            var quicknessPct = 0
+            for (item in player.equipped.values) {
+                val explicitBonus = (item.template.statBonuses["QUICKNESS"] ?: 0) +
+                    (item.template.statBonuses["SPEED"] ?: 0)
+                if (explicitBonus != 0) {
+                    quicknessPct += explicitBonus
+                } else {
+                    val lowerName = item.template.name.lowercase()
+                    if (lowerName.contains("brown leather boots") ||
+                        lowerName.contains("boots of speed") ||
+                        lowerName.contains("quickness") ||
+                        lowerName.contains("swiftness")
+                    ) {
+                        quicknessPct += DEFAULT_QUICKNESS_BOOTS_BONUS_PERCENT
+                    }
+                }
+            }
+
+            return MovementModifiers(
+                quicknessBonusPercent = quicknessPct,
+                hasHaste = hasHaste,
+                isSlowed = isSlowed,
+            )
+        }
     }
 }
 
