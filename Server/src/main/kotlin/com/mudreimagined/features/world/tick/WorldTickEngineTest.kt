@@ -4,6 +4,8 @@ import com.mudreimagined.features.character.DefaultCharacterService
 import com.mudreimagined.features.character.InMemoryCharacterCatalogRepository
 import com.mudreimagined.features.character.PendingCombatAction
 import com.mudreimagined.features.combat.CombatService
+import com.mudreimagined.features.combat.InterleavedRoundScheduler
+import com.mudreimagined.features.messages.InMemoryMessageCatalogRepository
 import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.RoomGroundRepository
@@ -117,7 +119,14 @@ class WorldTickEngineTest {
             groundRepository = RoomGroundRepository(itemCatalog),
         )
         val terminal = TerminalEmitter(bus)
-        val combatService = CombatService(charService, monsterService, terminal, bus)
+        val combatService = CombatService(
+            characterService = charService,
+            monsterService = monsterService,
+            terminal = terminal,
+            messageBus = bus,
+            messageCatalog = InMemoryMessageCatalogRepository(),
+            roundScheduler = InterleavedRoundScheduler(),
+        )
         val spellService = SpellService(spellCatalog, charService, monsterService, terminal, bus)
         val engine = WorldTickEngine(
             characterService = charService,

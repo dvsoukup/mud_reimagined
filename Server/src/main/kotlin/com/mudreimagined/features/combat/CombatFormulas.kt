@@ -1,5 +1,7 @@
 package com.mudreimagined.features.combat
 
+import com.mudreimagined.features.monsters.MonsterAttackSlot
+import com.mudreimagined.features.monsters.MonsterInstance
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
@@ -11,6 +13,7 @@ enum class AttackKind(
     val allowsCrit: Boolean,
 ) {
     NORMAL(0, 0, 1, true),
+    RANGED(0, 0, 1, true),
     PUNCH(0, 0, 1, true),
     KICK(0, 33, 1, true),
     JUMPKICK(0, 66, 1, true),
@@ -31,6 +34,19 @@ data class AttackResult(
     val outcome: AttackOutcomeType,
     val damage: Int,
     val hitChance: Int,
+)
+
+/**
+ * Result of a player flee roll against pursuing monsters in the room.
+ *
+ * @property succeeded Whether the player broke free without taking a parting swing.
+ * @property fleeChancePercent Calculated percentage chance of escaping (clamped to `[15, 95]`).
+ * @property pursuingMonster The monster that pursued (and gets a parting swing on failure), if any.
+ */
+data class FleeRollResult(
+    val succeeded: Boolean,
+    val fleeChancePercent: Int,
+    val pursuingMonster: MonsterInstance?,
 )
 
 /**
@@ -125,6 +141,150 @@ object CombatFormulas {
         minDmg = (minDmg * (level + 100)) / 100
         maxDmg = (maxDmg * (level + 100)) / 100
         return max(1, minDmg) to max(1, maxDmg)
+    }
+
+    private const val ADJACENT_ROOM_ACCURACY_PENALTY = 12
+    private const val BASE_FLEE_CHANCE_PERCENT = 55
+    private const val FLEE_BASELINE_AGILITY = 50
+    private const val FLEE_AGILITY_DIVISOR = 2
+    private const val FLEE_ENCUMBRANCE_DIVISOR = 2
+    private const val FLEE_MONSTER_AGILITY_DIVISOR = 3
+    private const val FLEE_MONSTER_FOLLOW_DIVISOR = 4
+    private const val FLEE_EXTRA_MONSTER_PENALTY = 6
+    private const val MIN_FLEE_CHANCE_PERCENT = 15
+    private const val MAX_FLEE_CHANCE_PERCENT = 95
+    private const val PERCENT_SCALE = 100
+
+    /**
+     * Resolves a ranged weapon attack (bow, crossbow, or thrown), applying a distance accuracy
+     * penalty when firing into an adjacent room (`roomDistance > 0`).
+     *
+     * @param attackerAv Attacker's base attack value.
+     * @param defenderAc Defender's armor class.
+     * @param defenderDodge Defender's dodge rating.
+     * @param defenderDrTenths Defender's damage resistance in tenths.
+     * @param minDamage Minimum weapon damage after strength/stat modifiers.
+     * @param maxDamage Maximum weapon damage after strength/stat modifiers.
+     * @param critChance Attacker's critical hit percentage.
+     * @param roomDistance Number of rooms between attacker and target (`0` = same room, `1` = adjacent room).
+     * @param attackerKnockedDown Whether the attacker is currently knocked down.
+     * @param defenderKnockedDown Whether the defender is currently knocked down.
+     * @param rng Random number generator.
+     * @return [AttackResult] describing the ranged hit outcome and damage.
+     */
+    fun resolveRangedAttack(
+        attackerAv: Int,
+        defenderAc: Int,
+        defenderDodge: Int,
+        defenderDrTenths: Int,
+        minDamage: Int,
+        maxDamage: Int,
+        critChance: Int,
+        roomDistance: Int = 0,
+        attackerKnockedDown: Boolean = false,
+        defenderKnockedDown: Boolean = false,
+        rng: Random = Random,
+    ): AttackResult {
+        val distancePenalty = max(0, roomDistance) * ADJACENT_ROOM_ACCURACY_PENALTY
+        val effectiveAv = max(0, attackerAv - distancePenalty)
+        return resolveAttack(
+            attackerAv = effectiveAv,
+            defenderAc = defenderAc,
+            defenderDodge = defenderDodge,
+            defenderDrTenths = defenderDrTenths,
+            minDamage = minDamage,
+            maxDamage = maxDamage,
+            critChance = critChance,
+            attackKind = AttackKind.RANGED,
+            attackerKnockedDown = attackerKnockedDown,
+            defenderKnockedDown = defenderKnockedDown,
+            rng = rng,
+        )
+    }
+
+    /**
+     * Plans the sequence of energy-budgeted [MonsterAttackSlot]s a monster executes during one combat round.
+     *
+     * Consumes from [MonsterInstance.roundEnergy] across the monster's configured attack slots up to
+     * [maxSwings], always guaranteeing at least one attack slot.
+     *
+     * @param monster The monster whose round attacks are being planned.
+     * @param maxSwings Maximum number of attacks allowed per round.
+     * @return Ordered list of [MonsterAttackSlot]s to execute this round.
+     */
+    fun planMonsterAttackSlots(
+        monster: MonsterInstance,
+        maxSwings: Int = InterleavedRoundScheduler.MAX_SWINGS_PER_ROUND,
+    ): List<MonsterAttackSlot> {
+        val slots = monster.effectiveAttackSlots()
+        if (slots.isEmpty()) return emptyList()
+
+        val planned = mutableListOf<MonsterAttackSlot>()
+        var remainingEnergy = monster.roundEnergy.coerceAtLeast(0)
+        var slotIdx = 0
+
+        while (planned.size < maxSwings) {
+            val slot = slots[slotIdx % slots.size]
+            val cost = slot.energyCost.coerceAtLeast(1)
+            if (planned.isEmpty() || remainingEnergy >= cost) {
+                planned.add(slot)
+                remainingEnergy -= cost
+                slotIdx++
+                if (remainingEnergy <= 0) break
+            } else {
+                break
+            }
+        }
+        return planned
+    }
+
+    /**
+     * Resolves a flee attempt pitting the player's agility and encumbrance against the pursuit
+     * capability of hostile or engaged monsters in the room.
+     *
+     * @param playerAgility Player's effective agility stat.
+     * @param playerEncumbrancePercent Player's current encumbrance percentage (0..100).
+     * @param monstersInRoom Active hostile or engaged monsters contesting the player's escape.
+     * @param rng Random number generator.
+     * @return [FleeRollResult] indicating escape success, computed chance, and the primary pursuer.
+     */
+    fun resolveFleeRoll(
+        playerAgility: Int,
+        playerEncumbrancePercent: Int,
+        monstersInRoom: List<MonsterInstance>,
+        rng: Random = Random,
+    ): FleeRollResult {
+        val livingMonsters = monstersInRoom.filter { it.isAlive }
+        if (livingMonsters.isEmpty()) {
+            return FleeRollResult(
+                succeeded = true,
+                fleeChancePercent = MAX_FLEE_CHANCE_PERCENT,
+                pursuingMonster = null,
+            )
+        }
+
+        val primaryPursuer = livingMonsters.maxByOrNull { it.followPercent + it.agility }!!
+        val agilityBonus = (playerAgility - FLEE_BASELINE_AGILITY) / FLEE_AGILITY_DIVISOR
+        val encumbrancePenalty = playerEncumbrancePercent.coerceIn(0, PERCENT_SCALE) / FLEE_ENCUMBRANCE_DIVISOR
+        val pursuerAgilityPenalty = (primaryPursuer.agility - FLEE_BASELINE_AGILITY) / FLEE_MONSTER_AGILITY_DIVISOR
+        val pursuerFollowPenalty = primaryPursuer.followPercent / FLEE_MONSTER_FOLLOW_DIVISOR
+        val crowdPenalty = max(0, livingMonsters.size - 1) * FLEE_EXTRA_MONSTER_PENALTY
+
+        val fleeChance = (
+            BASE_FLEE_CHANCE_PERCENT +
+                agilityBonus -
+                encumbrancePenalty -
+                pursuerAgilityPenalty -
+                pursuerFollowPenalty -
+                crowdPenalty
+            ).coerceIn(MIN_FLEE_CHANCE_PERCENT, MAX_FLEE_CHANCE_PERCENT)
+
+        val roll = rng.nextInt(PERCENT_SCALE)
+        return FleeRollResult(
+            succeeded = roll < fleeChance,
+            fleeChancePercent = fleeChance,
+            pursuingMonster = primaryPursuer,
+        )
     }
 
     fun calculateMysticUnarmedBounds(level: Int, kind: AttackKind): Pair<Int, Int> {
