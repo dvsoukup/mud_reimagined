@@ -547,4 +547,27 @@ class RoomGroundRepository(
             return amount
         }
     }
+
+    /**
+     * Clears ground items and copper from [roomId].
+     *
+     * @param roomId Target room identifier.
+     * @param includePermanent When `false`, preserves permanent placed room items.
+     * @return Pair of `(removedItemCount, removedCopper)`.
+     */
+    fun clearRoom(roomId: String, includePermanent: Boolean = false): Pair<Int, Long> {
+        val state = groundByRoom[roomId] ?: return 0 to 0L
+        synchronized(state) {
+            val beforeCount = state.items.size
+            if (includePermanent) {
+                state.items.clear()
+            } else {
+                state.items.removeIf { !it.isPermanent }
+            }
+            val removedItems = beforeCount - state.items.size
+            val removedCopper = state.copper
+            state.copper = 0L
+            return removedItems to removedCopper
+        }
+    }
 }

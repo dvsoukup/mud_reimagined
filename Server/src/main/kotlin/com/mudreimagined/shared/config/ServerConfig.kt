@@ -105,6 +105,7 @@ data class ServerConfig(
     val port: Int,
     val database: DatabaseConfig,
     val realm: RealmGameplayConfig = RealmGameplayConfig(),
+    val adminToken: String? = null,
 ) {
     companion object {
         private val logger = LoggerFactory.getLogger(ServerConfig::class.java)
@@ -133,6 +134,7 @@ data class ServerConfig(
         const val ENV_SNAPSHOT_INTERVAL_SECONDS = "REALM_SNAPSHOT_INTERVAL_SECONDS"
         const val ENV_MAX_MESSAGES_PER_SECOND = "REALM_MAX_MESSAGES_PER_SECOND"
         const val ENV_REQUIRE_TLS_IN_PRODUCTION = "REALM_REQUIRE_TLS_IN_PRODUCTION"
+        const val ENV_ADMIN_TOKEN = "MUD_ADMIN_TOKEN"
 
         // External file property keys
         const val PROP_SERVER_HOST = "server.host"
@@ -153,6 +155,7 @@ data class ServerConfig(
         const val PROP_SNAPSHOT_INTERVAL_SECONDS = "realm.snapshotIntervalSeconds"
         const val PROP_MAX_MESSAGES_PER_SECOND = "realm.maxMessagesPerSecond"
         const val PROP_REQUIRE_TLS_IN_PRODUCTION = "realm.requireTlsInProduction"
+        const val PROP_ADMIN_TOKEN = "server.adminToken"
 
         private const val MIN_VALID_PORT = 1
         private const val MAX_VALID_PORT = 65_535
@@ -326,6 +329,8 @@ data class ServerConfig(
                         RealmGameplayConfig.DEFAULT_REQUIRE_TLS_IN_PRODUCTION,
                     ),
                 ),
+                adminToken = env[ENV_ADMIN_TOKEN]?.takeIf { it.isNotBlank() }
+                    ?: fileProperties[PROP_ADMIN_TOKEN]?.takeIf { it.isNotBlank() },
             )
         }
 

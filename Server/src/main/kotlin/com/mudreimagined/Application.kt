@@ -1,5 +1,6 @@
 package com.mudreimagined
 
+import com.mudreimagined.features.admin.sysop.sysopModule
 import com.mudreimagined.features.authentication.AuthenticationTransport
 import com.mudreimagined.features.authentication.authenticationModule
 import com.mudreimagined.features.character.CharacterService
@@ -62,6 +63,7 @@ fun Application.module() {
             gameEngineModule,
             realmModule,
             worldNavigationModule,
+            sysopModule,
         )
     }
 

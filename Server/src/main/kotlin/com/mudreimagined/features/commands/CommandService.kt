@@ -1,5 +1,6 @@
 package com.mudreimagined.features.commands
 
+import com.mudreimagined.features.admin.sysop.SysopCommandService
 import com.mudreimagined.features.character.CharacterCatalogRepository
 import com.mudreimagined.features.character.CharacterFormulas
 import com.mudreimagined.features.character.CharacterService
@@ -62,6 +63,7 @@ class CommandService(
     private val containerService: ContainerService? = null,
     private val shopService: ShopService? = null,
     private val trainerService: TrainerService? = null,
+    private val sysopCommandService: SysopCommandService? = null,
 ) {
     companion object {
         private val DIRECTION_ALIASES = mapOf(
@@ -429,6 +431,10 @@ class CommandService(
             "unalias" -> handleUnalias(sessionId, args)
             "aliases" -> handleAliasesList(sessionId)
             "queue" -> handleQueueCommand(sessionId, args)
+            "sys", "sysop" -> {
+                sysopCommandService?.execute(context, player, args)
+                    ?: terminal.sendLineToSession(sessionId, "Sysop tools are not enabled on this server.", MudColorRole.COMBAT_HIT, "system")
+            }
             "help", "?" -> handleHelp(sessionId, args)
 
             else -> {
