@@ -23,13 +23,18 @@ public partial class TopLeftMenuHub : Control
     private readonly List<IHubTab> _tabs = new();
     private readonly Dictionary<string, Button> _tabButtons = new(StringComparer.OrdinalIgnoreCase);
 
+    private HBoxContainer _topButtonBar = null!;
     private Button _menuButton = null!;
+    private Button? _devToolsButton;
     private PanelContainer _drawerPanel = null!;
+    private PanelContainer? _devToolsDrawer;
+    private Control? _attachedDevTools;
     private HBoxContainer _tabBar = null!;
     private Control _tabContentHost = null!;
 
     private string? _activeTabId;
     private bool _isExpanded;
+    private bool _isDevToolsExpanded;
     private bool _uiBuilt;
 
     /// <summary>Emitted when any hub tab requests executing a MUD command (bank, who, sell junk, etc.).</summary>
@@ -61,6 +66,71 @@ public partial class TopLeftMenuHub : Control
 
     /// <summary>Whether the hub drawer overlay is currently expanded.</summary>
     public bool IsExpanded => _isExpanded;
+
+    /// <summary>Whether the expandable Dev Tools drawer is currently expanded.</summary>
+    public bool IsDevToolsExpanded => _isDevToolsExpanded;
+
+    /// <summary>
+    /// Attaches a Dev Tools panel to an expandable "Dev Tools" button right next to the "Menu" button.
+    /// </summary>
+    public void AttachDevTools(Control devToolsContent)
+    {
+        _attachedDevTools = devToolsContent;
+        if (_uiBuilt)
+        {
+            MountDevToolsButtonAndDrawer();
+        }
+    }
+
+    /// <summary>Expands or collapses the floating Dev Tools drawer overlay.</summary>
+    public void SetDevToolsExpanded(bool expanded)
+    {
+        _isDevToolsExpanded = expanded;
+        if (_isDevToolsExpanded && _isExpanded)
+        {
+            SetExpanded(false);
+        }
+
+        if (_devToolsDrawer is not null)
+        {
+            _devToolsDrawer.Visible = _isDevToolsExpanded;
+        }
+        if (_devToolsButton is not null)
+        {
+            _devToolsButton.Text = _isDevToolsExpanded ? "✕ Dev Tools" : "⚙ Dev Tools";
+            _theme.StyleButton(_devToolsButton, primary: _isDevToolsExpanded);
+        }
+    }
+
+    /// <summary>Toggles the Dev Tools drawer between expanded and collapsed states.</summary>
+    public void ToggleDevToolsExpanded() => SetDevToolsExpanded(!_isDevToolsExpanded);
+
+    /// <summary>Returns true when <paramref name="globalPos"/> lies over the top-left buttons or any open drawer.</summary>
+    public bool IsPointInsideInteractiveUi(Vector2 globalPos)
+    {
+        if (_topButtonBar is not null && _topButtonBar.Visible && _topButtonBar.GetGlobalRect().HasPoint(globalPos))
+            return true;
+        if (_drawerPanel is not null && _drawerPanel.Visible && _drawerPanel.GetGlobalRect().HasPoint(globalPos))
+            return true;
+        if (_devToolsDrawer is not null && _devToolsDrawer.Visible && _devToolsDrawer.GetGlobalRect().HasPoint(globalPos))
+            return true;
+        return false;
+    }
+
+    /// <summary>Returns true when any text input control inside the Menu Hub or Dev Tools drawer has keyboard focus.</summary>
+    public bool HasAnyInputFocus() =>
+        HasFocusedTextInputRecursive(_drawerPanel) || HasFocusedTextInputRecursive(_devToolsDrawer);
+
+    /// <summary>Returns true when any dropdown PopupMenu inside the Menu Hub or Dev Tools drawer is open.</summary>
+    public bool IsAnyPopupVisible() =>
+        HasVisiblePopupRecursive(_drawerPanel) || HasVisiblePopupRecursive(_devToolsDrawer);
+
+    /// <summary>Releases keyboard focus from any focused text input inside the Menu Hub or Dev Tools drawer.</summary>
+    public void ReleaseAllInputFocus()
+    {
+        ReleaseTextInputFocusRecursive(_drawerPanel);
+        ReleaseTextInputFocusRecursive(_devToolsDrawer);
+    }
 
     /// <summary>Registered tabs in display order.</summary>
     public IReadOnlyList<IHubTab> RegisteredTabs => _tabs;
@@ -168,6 +238,10 @@ public partial class TopLeftMenuHub : Control
     public void SetExpanded(bool expanded)
     {
         _isExpanded = expanded;
+        if (_isExpanded && _isDevToolsExpanded)
+        {
+            SetDevToolsExpanded(false);
+        }
         if (_uiBuilt)
         {
             _drawerPanel.Visible = _isExpanded;
@@ -219,17 +293,116 @@ public partial class TopLeftMenuHub : Control
 
     private void BuildMenuToggleButton()
     {
+        _topButtonBar = new HBoxContainer
+        {
+            Name = "TopLeftMenuButtonBar",
+            Position = new Vector2(AnchorMarginPx, AnchorMarginPx),
+            MouseFilter = MouseFilterEnum.Pass,
+        };
+        _topButtonBar.AddThemeConstantOverride("separation", 6);
+        AddChild(_topButtonBar);
+
         _menuButton = new Button
         {
             Name = "TopLeftMenuButton",
             Text = "☰ Menu",
-            Position = new Vector2(AnchorMarginPx, AnchorMarginPx),
-            CustomMinimumSize = new Vector2(96, MenuButtonHeightPx),
+            CustomMinimumSize = new Vector2(92, MenuButtonHeightPx),
             MouseFilter = MouseFilterEnum.Stop,
         };
         _theme.StyleButton(_menuButton, primary: false);
         _menuButton.Pressed += ToggleExpanded;
-        AddChild(_menuButton);
+        _topButtonBar.AddChild(_menuButton);
+
+        if (_attachedDevTools is not null)
+        {
+            MountDevToolsButtonAndDrawer();
+        }
+    }
+
+    private void MountDevToolsButtonAndDrawer()
+    {
+        if (_attachedDevTools is null || _devToolsButton is not null) return;
+
+        _devToolsButton = new Button
+        {
+            Name = "TopLeftDevToolsButton",
+            Text = "⚙ Dev Tools",
+            CustomMinimumSize = new Vector2(106, MenuButtonHeightPx),
+            MouseFilter = MouseFilterEnum.Stop,
+        };
+        _theme.StyleButton(_devToolsButton, primary: false);
+        _devToolsButton.Pressed += ToggleDevToolsExpanded;
+        _topButtonBar.AddChild(_devToolsButton);
+
+        _devToolsDrawer = new PanelContainer
+        {
+            Name = "TopLeftDevToolsDrawer",
+            Position = new Vector2(AnchorMarginPx, AnchorMarginPx + DrawerTopOffsetPx),
+            CustomMinimumSize = new Vector2(640, 68),
+            Visible = false,
+            MouseFilter = MouseFilterEnum.Stop,
+        };
+        AddChild(_devToolsDrawer);
+
+        var contentHost = _theme.ApplyFloatingPane(
+            _devToolsDrawer,
+            accent: ObsidianSpecularAccent.Amber,
+            headerHeightPx: ObsidianGlassTokens.PaneHeaderHeightPx,
+            contentMarginH: 10,
+            contentMarginV: 8);
+
+        var vbox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        vbox.AddThemeConstantOverride("separation", 6);
+        contentHost.AddChild(vbox);
+
+        var headerRow = _theme.CreatePaneHeader("DEVELOPER TOOLS", out _, "Debug", ObsidianSpecularAccent.Amber);
+        var closeBtn = new Button { Text = "✕" };
+        _theme.StyleButton(closeBtn, primary: false);
+        closeBtn.Pressed += () => SetDevToolsExpanded(false);
+        headerRow.AddChild(closeBtn);
+        vbox.AddChild(headerRow);
+
+        _attachedDevTools.GetParent()?.RemoveChild(_attachedDevTools);
+        vbox.AddChild(_attachedDevTools);
+    }
+
+    private static bool HasFocusedTextInputRecursive(Node? root)
+    {
+        if (root is null || !IsInstanceValid(root)) return false;
+        if (root is Control c && !c.Visible) return false;
+        if (root is LineEdit le && le.HasFocus()) return true;
+        if (root is TextEdit te && te.HasFocus()) return true;
+        if (root is SpinBox sb && sb.GetLineEdit().HasFocus()) return true;
+        foreach (Node child in root.GetChildren())
+        {
+            if (HasFocusedTextInputRecursive(child)) return true;
+        }
+        return false;
+    }
+
+    private static bool HasVisiblePopupRecursive(Node? root)
+    {
+        if (root is null || !IsInstanceValid(root)) return false;
+        if (root is OptionButton ob && ob.GetPopup().Visible) return true;
+        if (root is MenuButton mb && mb.GetPopup().Visible) return true;
+        if (root is PopupMenu pm && pm.Visible) return true;
+        foreach (Node child in root.GetChildren())
+        {
+            if (HasVisiblePopupRecursive(child)) return true;
+        }
+        return false;
+    }
+
+    private static void ReleaseTextInputFocusRecursive(Node? root)
+    {
+        if (root is null || !IsInstanceValid(root)) return;
+        if (root is LineEdit le && le.HasFocus()) le.ReleaseFocus();
+        else if (root is TextEdit te && te.HasFocus()) te.ReleaseFocus();
+        else if (root is SpinBox sb && sb.GetLineEdit().HasFocus()) sb.GetLineEdit().ReleaseFocus();
+        foreach (Node child in root.GetChildren())
+        {
+            ReleaseTextInputFocusRecursive(child);
+        }
     }
 
     private void BuildDrawerOverlay()

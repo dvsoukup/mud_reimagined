@@ -131,6 +131,7 @@ public partial class DioramaWorldController : Node3D
     public override void _Ready()
     {
         ConfigureInitialWindowSize();
+        ApplyWindowIcon();
 
         bool isDebugBuild =
 #if DEBUG
@@ -185,6 +186,16 @@ public partial class DioramaWorldController : Node3D
 
         DisplayServer.WindowSetSize(winSize);
         DisplayServer.WindowSetPosition(winPos);
+    }
+
+    private static void ApplyWindowIcon()
+    {
+        var tex = ResourceLoader.Load<Texture2D>("res://assets/icon.png");
+        var img = tex?.GetImage();
+        if (img is not null && !img.IsEmpty())
+        {
+            DisplayServer.SetIcon(img);
+        }
     }
 
     private void PreloadArt()
@@ -255,10 +266,12 @@ public partial class DioramaWorldController : Node3D
         canvas.AddChild(bgRect);
 
         // Floating Glass outer margin container (~12px padding around all panes)
+        var globalTheme = _uiTheme.CreateGlobalTheme();
         var outerMargin = new MarginContainer
         {
             AnchorRight = 1,
             AnchorBottom = 1,
+            Theme = globalTheme,
         };
         outerMargin.AddThemeConstantOverride("margin_left", ObsidianGlassTokens.PaneGutterPx);
         outerMargin.AddThemeConstantOverride("margin_right", ObsidianGlassTokens.PaneGutterPx);
@@ -266,7 +279,7 @@ public partial class DioramaWorldController : Node3D
         outerMargin.AddThemeConstantOverride("margin_bottom", ObsidianGlassTokens.PaneGutterPx);
         canvas.AddChild(outerMargin);
 
-        // Root vertical layout: Floating Developer Tools bar + 5-pane Floating Glass Workspace
+        // Root vertical layout: 5-pane Floating Glass Workspace (Dev Tools lives as an expandable button next to Menu)
         var rootVBox = new VBoxContainer
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
@@ -274,16 +287,6 @@ public partial class DioramaWorldController : Node3D
         };
         rootVBox.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
         outerMargin.AddChild(rootVBox);
-
-#if DEBUG
-        if (OS.IsDebugBuild())
-        {
-            _devToolsBar = new DeveloperToolsBar(_uiTheme);
-            _devToolsBar.TeleportRequested += RequestTeleport;
-            _devToolsBar.JumpOrSearchRequested += OnJumpOrSearchSubmitted;
-            rootVBox.AddChild(_devToolsBar);
-        }
-#endif
 
         // Main horizontal split with 12px Floating Glass gutter:
         // Left (60%): World Scenery + Terminal | Right (40%): (Character/Party | Always-Visible Map) + Conversations
@@ -407,6 +410,7 @@ public partial class DioramaWorldController : Node3D
         };
         _terminalPanel.CommandSubmitted += OnTerminalCommandSubmitted;
         _terminalPanel.ExitDirectionClicked += dir => TryStep(dir);
+        _terminalPanel.ToggleWorldViewRequested += ToggleWorldView;
         leftCol.AddChild(_terminalPanel);
 
         // =====================================================================
@@ -485,10 +489,19 @@ public partial class DioramaWorldController : Node3D
         _conversationPanel.ChatSubmitted += OnChatSubmitted;
         rightCol.AddChild(_conversationPanel);
 
-        // P0 Floating Overlay Layer: Expandable Top-Left Menu Hub (F-038), Inventory/Equipment (F-014),
-        // Shop Vendor (F-015), and Account/Character Creation Overlay (F-004/F-005)
+        // P0 Floating Overlay Layer: Expandable Top-Left Menu Hub (F-038) + Expandable Dev Tools,
+        // Inventory/Equipment (F-014), Shop Vendor (F-015), and Account/Character Creation Overlay (F-004/F-005)
         var overlayLayer = new CanvasLayer { Layer = 10 };
         AddChild(overlayLayer);
+
+        var overlayThemeRoot = new Control
+        {
+            AnchorRight = 1,
+            AnchorBottom = 1,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Theme = globalTheme,
+        };
+        overlayLayer.AddChild(overlayThemeRoot);
 
         _menuHub = new TopLeftMenuHub();
         _menuHub.CommandRequested += OnTerminalCommandSubmitted;
@@ -498,15 +511,25 @@ public partial class DioramaWorldController : Node3D
                 _ = _gameClient.SearchAlmanacAsync(req);
         };
         _menuHub.AutomationProfileChanged += profile => _automationProfile = profile;
-        overlayLayer.AddChild(_menuHub);
+        overlayThemeRoot.AddChild(_menuHub);
+
+#if DEBUG
+        if (OS.IsDebugBuild())
+        {
+            _devToolsBar = new DeveloperToolsBar(_uiTheme);
+            _devToolsBar.TeleportRequested += RequestTeleport;
+            _devToolsBar.JumpOrSearchRequested += OnJumpOrSearchSubmitted;
+            _menuHub.AttachDevTools(_devToolsBar);
+        }
+#endif
 
         _inventoryPanel = new InventoryEquipmentPanel(_uiTheme) { Visible = false };
         _inventoryPanel.CommandRequested += OnTerminalCommandSubmitted;
-        overlayLayer.AddChild(_inventoryPanel);
+        overlayThemeRoot.AddChild(_inventoryPanel);
 
         _shopPanel = new ShopVendorPanel(_uiTheme) { Visible = false };
         _shopPanel.CommandRequested += OnTerminalCommandSubmitted;
-        overlayLayer.AddChild(_shopPanel);
+        overlayThemeRoot.AddChild(_shopPanel);
 
         _authOverlay = new AuthOverlayPanel(_uiTheme) { Visible = false };
         _authOverlay.BindAuthClient(_authClient);
@@ -514,7 +537,7 @@ public partial class DioramaWorldController : Node3D
         {
             _terminalPanel.AppendBbcodeLine($"[color=#4ade80]Entered realm as {MudColorPalette.EscapeBbcode(charName)}.[/color]");
         };
-        overlayLayer.AddChild(_authOverlay);
+        overlayThemeRoot.AddChild(_authOverlay);
     }
 
     private void BuildWorldOverlayHud(Control worldPane)
@@ -967,14 +990,36 @@ public partial class DioramaWorldController : Node3D
         _searchResultsBar.AddChild(closeBtn);
     }
 
+    private void ToggleWorldView()
+    {
+        if (_worldFrame is null) return;
+        bool nowVisible = !_worldFrame.Visible;
+        _worldFrame.Visible = nowVisible;
+        if (_worldViewport is not null)
+        {
+            _worldViewport.RenderTargetUpdateMode = nowVisible
+                ? SubViewport.UpdateMode.Always
+                : SubViewport.UpdateMode.Disabled;
+        }
+        _terminalPanel.SetWorldViewVisible(nowVisible);
+    }
+
+    private bool IsPointerOverOverlayUi(Vector2 globalPos) =>
+        (_menuHub is not null && _menuHub.IsPointInsideInteractiveUi(globalPos)) ||
+        (_inventoryPanel is not null && _inventoryPanel.Visible && _inventoryPanel.GetGlobalRect().HasPoint(globalPos)) ||
+        (_shopPanel is not null && _shopPanel.Visible && _shopPanel.GetGlobalRect().HasPoint(globalPos)) ||
+        (_authOverlay is not null && _authOverlay.Visible && _authOverlay.GetGlobalRect().HasPoint(globalPos));
+
     private bool AnyTextInputHasFocus() =>
         (_devToolsBar is not null && _devToolsBar.HasInputFocus) ||
+        (_menuHub is not null && _menuHub.HasAnyInputFocus()) ||
         (_jumpInput is not null && _jumpInput.HasFocus()) ||
         (_terminalPanel is not null && _terminalPanel.HasInputFocus) ||
         (_conversationPanel is not null && _conversationPanel.HasInputFocus);
 
     private bool IsAnyPopupMenuVisible() =>
         (_devToolsBar is not null && _devToolsBar.IsAnyMenuPopupVisible) ||
+        (_menuHub is not null && _menuHub.IsAnyPopupVisible()) ||
         (_conversationPanel is not null && _conversationPanel.IsChannelPopupVisible);
 
     private void HandleAutoFocusPointerEvent(InputEvent @event)
@@ -1008,14 +1053,14 @@ public partial class DioramaWorldController : Node3D
 
     private void ApplyAutoFocusForClick(Vector2 clickPos)
     {
-        if (IsAnyPopupMenuVisible())
+        if (IsAnyPopupMenuVisible() || IsPointerOverOverlayUi(clickPos))
             return;
 
         var target = ClickToFocusTracker.ResolveTarget(
             clickPos,
             _conversationPanel.GetGlobalRect(),
             _terminalPanel.GetGlobalRect(),
-            _worldFrame.GetGlobalRect(),
+            _worldFrame.Visible ? _worldFrame.GetGlobalRect() : new Rect2(),
             _statsPanel.GetGlobalRect(),
             _mapPanel.GetGlobalRect());
 
@@ -1048,6 +1093,7 @@ public partial class DioramaWorldController : Node3D
                 if (key.Pressed && key.Keycode == Key.Escape)
                 {
                     _devToolsBar?.ReleaseInputFocus();
+                    _menuHub?.ReleaseAllInputFocus();
                     _jumpInput?.ReleaseFocus();
                     _terminalPanel?.ReleaseInputFocus();
                     _conversationPanel?.ReleaseInputFocus();
@@ -1076,32 +1122,39 @@ public partial class DioramaWorldController : Node3D
 
         if (@event is InputEventMouseButton mb)
         {
-            // Only interact with 3D world when cursor is inside the 3D World View pane
-            var vpRect = _worldViewportContainer.GetGlobalRect();
-            if (vpRect.HasPoint(mb.Position))
+            // Never zoom/drag/pick the 3D world when the world view is collapsed or the cursor is over a floating menu/overlay
+            if (_worldFrame.Visible && !IsPointerOverOverlayUi(mb.Position) && !IsAnyPopupMenuVisible())
             {
-                if (mb.Pressed && mb.ButtonIndex == MouseButton.Left && _glideProgress >= 1f)
+                var vpRect = _worldViewportContainer.GetGlobalRect();
+                if (vpRect.HasPoint(mb.Position))
                 {
-                    var localPos = mb.Position - vpRect.Position;
-                    var pickedDir = _directionArrows.TryPickDirection(_camera, localPos);
-                    if (!string.IsNullOrEmpty(pickedDir))
+                    if (mb.Pressed && mb.ButtonIndex == MouseButton.Left && _glideProgress >= 1f)
                     {
-                        TryStep(pickedDir);
-                        return;
+                        var localPos = mb.Position - vpRect.Position;
+                        var pickedDir = _directionArrows.TryPickDirection(_camera, localPos);
+                        if (!string.IsNullOrEmpty(pickedDir))
+                        {
+                            TryStep(pickedDir);
+                            return;
+                        }
+                    }
+                    else if (mb.ButtonIndex == MouseButton.Right || mb.ButtonIndex == MouseButton.Middle)
+                    {
+                        _isDragging = mb.Pressed;
+                        _dragAccum = Vector2.Zero;
+                    }
+                    else if (mb.Pressed && mb.ButtonIndex == MouseButton.WheelUp)
+                    {
+                        _targetZoomDist = Mathf.Clamp(_targetZoomDist - 2.6f, 17f, 46f);
+                    }
+                    else if (mb.Pressed && mb.ButtonIndex == MouseButton.WheelDown)
+                    {
+                        _targetZoomDist = Mathf.Clamp(_targetZoomDist + 2.6f, 17f, 46f);
                     }
                 }
-                else if (mb.ButtonIndex == MouseButton.Right || mb.ButtonIndex == MouseButton.Middle)
+                else if (!mb.Pressed && (mb.ButtonIndex == MouseButton.Right || mb.ButtonIndex == MouseButton.Middle))
                 {
-                    _isDragging = mb.Pressed;
-                    _dragAccum = Vector2.Zero;
-                }
-                else if (mb.Pressed && mb.ButtonIndex == MouseButton.WheelUp)
-                {
-                    _targetZoomDist = Mathf.Clamp(_targetZoomDist - 2.6f, 17f, 46f);
-                }
-                else if (mb.Pressed && mb.ButtonIndex == MouseButton.WheelDown)
-                {
-                    _targetZoomDist = Mathf.Clamp(_targetZoomDist + 2.6f, 17f, 46f);
+                    _isDragging = false;
                 }
             }
             else if (!mb.Pressed && (mb.ButtonIndex == MouseButton.Right || mb.ButtonIndex == MouseButton.Middle))

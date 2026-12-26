@@ -40,6 +40,7 @@ public partial class CharacterStatsPanel : PanelContainer
     private Label _livesValueLabel = null!;
 
     private VBoxContainer _statusEffectsList = null!;
+    private VBoxContainer _partySection = null!;
     private Label _partySummaryLabel = null!;
     private PartyPanel _partyPanel = null!;
     private long? _lastExperience;
@@ -172,9 +173,17 @@ public partial class CharacterStatsPanel : PanelContainer
         vbox.AddChild(_statusEffectsList);
         RenderStatusEffects(Array.Empty<ActiveBuffProto>());
 
-        vbox.AddChild(_theme.CreateDivider());
+        // Compact Party Section (F-029.5) — hidden completely when player is not in a party
+        _partySection = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Visible = false,
+        };
+        _partySection.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(_partySection);
 
-        // Compact Party Section (F-029.5)
+        _partySection.AddChild(_theme.CreateDivider());
+
         var partyHeaderRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         var partyTitle = new Label
         {
@@ -185,27 +194,30 @@ public partial class CharacterStatsPanel : PanelContainer
         partyTitle.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
         partyHeaderRow.AddChild(partyTitle);
 
-        _partySummaryLabel = new Label { Text = $"Solo (1/{PartyRankPositioner.MaxPartySize})" };
+        _partySummaryLabel = new Label { Text = "" };
         _partySummaryLabel.AddThemeFontSizeOverride("font_size", 10);
         _partySummaryLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
         partyHeaderRow.AddChild(_partySummaryLabel);
-        vbox.AddChild(partyHeaderRow);
+        _partySection.AddChild(partyHeaderRow);
 
         _partyPanel = new PartyPanel(_theme);
         _partyPanel.CommandRequested += cmd => CommandRequested?.Invoke(cmd);
-        vbox.AddChild(_partyPanel);
+        _partySection.AddChild(_partyPanel);
     }
 
-    /// <summary>Updates the embedded compact Party pane (F-029.5) from server party state.</summary>
+    /// <summary>Updates the embedded compact Party pane (F-029.5) from server party state; hidden when solo.</summary>
     public void ApplyPartyState(PartyStateEvent? state)
     {
         if (_partyPanel is null) return;
         int memberCount = _partyPanel.ApplyPartyState(state, _localPlayerName);
-        if (_partySummaryLabel is not null)
+        bool inParty = memberCount > 1;
+        if (_partySection is not null)
         {
-            _partySummaryLabel.Text = memberCount <= 1
-                ? $"Solo (1/{PartyRankPositioner.MaxPartySize})"
-                : $"Party ({memberCount}/{PartyRankPositioner.MaxPartySize})";
+            _partySection.Visible = inParty;
+        }
+        if (_partySummaryLabel is not null && inParty)
+        {
+            _partySummaryLabel.Text = $"Party ({memberCount}/{PartyRankPositioner.MaxPartySize})";
         }
     }
 

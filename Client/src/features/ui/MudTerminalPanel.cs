@@ -12,6 +12,7 @@ public partial class MudTerminalPanel : PanelContainer
 {
     public event Action<string>? CommandSubmitted;
     public event Action<string>? ExitDirectionClicked;
+    public event Action? ToggleWorldViewRequested;
 
     private const int TerminalFontSizePx = 13;
     private const int ExitPillCornerRadiusPx = 6;
@@ -22,6 +23,7 @@ public partial class MudTerminalPanel : PanelContainer
     private RichTextLabel _log = null!;
     private LineEdit _input = null!;
     private HBoxContainer _exitsBar = null!;
+    private Button _worldToggleBtn = null!;
     private readonly List<string> _history = new();
     private int _historyIndex = -1;
 
@@ -68,6 +70,16 @@ public partial class MudTerminalPanel : PanelContainer
         _exitsBar.AddThemeConstantOverride("separation", 5);
         headerRow.AddChild(_exitsBar);
 
+        _worldToggleBtn = new Button
+        {
+            Text = "Hide World",
+            TooltipText = "Collapse or expand the 2.5D world view",
+        };
+        _worldToggleBtn.AddThemeFontSizeOverride("font_size", 10);
+        _theme.StyleButton(_worldToggleBtn, primary: false);
+        _worldToggleBtn.Pressed += () => ToggleWorldViewRequested?.Invoke();
+        headerRow.AddChild(_worldToggleBtn);
+
         // Scrolling colored MUD terminal output
         _log = new RichTextLabel
         {
@@ -109,6 +121,15 @@ public partial class MudTerminalPanel : PanelContainer
         _theme.StyleButton(sendBtn, primary: true);
         sendBtn.Pressed += () => OnTextSubmitted(_input.Text);
         inputRow.AddChild(sendBtn);
+    }
+
+    public void SetWorldViewVisible(bool worldVisible)
+    {
+        if (_worldToggleBtn is not null)
+        {
+            _worldToggleBtn.Text = worldVisible ? "Hide World" : "Show World";
+            _theme.StyleButton(_worldToggleBtn, primary: !worldVisible);
+        }
     }
 
     public void AppendTerminalEvent(TerminalOutputEvent evt)

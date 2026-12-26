@@ -47,11 +47,17 @@ public interface IObsidianGlassTheme
     /// <summary>Applies Obsidian Glass styling to a Button (primary/active or standard frosted).</summary>
     void StyleButton(Button button, bool primary = false);
 
-    /// <summary>Applies Obsidian Glass styling to an OptionButton dropdown.</summary>
+    /// <summary>Applies Obsidian Glass styling to an OptionButton dropdown and its expanded PopupMenu.</summary>
     void StyleOptionButton(OptionButton option);
 
-    /// <summary>Applies Obsidian Glass styling to a MenuButton in the top bar.</summary>
+    /// <summary>Applies Obsidian Glass styling to a MenuButton and its expanded PopupMenu.</summary>
     void StyleMenuButton(MenuButton button);
+
+    /// <summary>Applies Obsidian Glass styling to any PopupMenu dropdown.</summary>
+    void StylePopupMenu(PopupMenu popup);
+
+    /// <summary>Creates a root Godot Theme applying Obsidian Glass dropdown, popup, and control styles globally.</summary>
+    Theme CreateGlobalTheme();
 
     /// <summary>Creates a subtle Obsidian Glass horizontal divider line.</summary>
     HSeparator CreateDivider();
@@ -309,13 +315,149 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     public void StyleOptionButton(OptionButton option)
     {
         StyleButton(option, primary: false);
+        option.AddThemeConstantOverride("arrow_margin", 6);
+        var popup = option.GetPopup();
+        if (popup is not null)
+        {
+            StylePopupMenu(popup);
+        }
     }
 
     /// <inheritdoc />
     public void StyleMenuButton(MenuButton button)
     {
         StyleButton(button, primary: false);
+        var popup = button.GetPopup();
+        if (popup is not null)
+        {
+            StylePopupMenu(popup);
+        }
     }
+
+    /// <inheritdoc />
+    public void StylePopupMenu(PopupMenu popup)
+    {
+        var panelStyle = CreatePopupPanelStyle();
+        var hoverStyle = CreatePopupHoverStyle();
+        var sepStyle = new StyleBoxLine
+        {
+            Color = ObsidianGlassTokens.DividerColor,
+            Thickness = 1,
+            GrowBegin = -4,
+            GrowEnd = -4,
+        };
+
+        popup.AddThemeStyleboxOverride("panel", panelStyle);
+        popup.AddThemeStyleboxOverride("hover", hoverStyle);
+        popup.AddThemeStyleboxOverride("separator", sepStyle);
+        popup.AddThemeStyleboxOverride("labeled_separator_left", sepStyle);
+        popup.AddThemeStyleboxOverride("labeled_separator_right", sepStyle);
+        popup.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
+        popup.AddThemeColorOverride("font_hover_color", Colors.White);
+        popup.AddThemeColorOverride("font_disabled_color", ObsidianGlassTokens.TextDim);
+        popup.AddThemeColorOverride("font_accelerator_color", ObsidianGlassTokens.AccentCyan);
+        popup.AddThemeColorOverride("font_separator_color", ObsidianGlassTokens.AccentCyan);
+        popup.AddThemeConstantOverride("v_separation", 6);
+        popup.AddThemeConstantOverride("h_separation", 8);
+        popup.AddThemeConstantOverride("item_start_padding", 6);
+        popup.AddThemeConstantOverride("item_end_padding", 8);
+        popup.AddThemeFontSizeOverride("font_size", 12);
+
+        // Recursively style any child submenus attached to this popup
+        foreach (Node child in popup.GetChildren())
+        {
+            if (child is PopupMenu subMenu)
+            {
+                StylePopupMenu(subMenu);
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    public Theme CreateGlobalTheme()
+    {
+        var theme = new Theme();
+
+        var popupPanel = CreatePopupPanelStyle();
+        var popupHover = CreatePopupHoverStyle();
+        var popupSep = new StyleBoxLine
+        {
+            Color = ObsidianGlassTokens.DividerColor,
+            Thickness = 1,
+            GrowBegin = -4,
+            GrowEnd = -4,
+        };
+
+        theme.SetStylebox("panel", "PopupMenu", popupPanel);
+        theme.SetStylebox("hover", "PopupMenu", popupHover);
+        theme.SetStylebox("separator", "PopupMenu", popupSep);
+        theme.SetStylebox("labeled_separator_left", "PopupMenu", popupSep);
+        theme.SetStylebox("labeled_separator_right", "PopupMenu", popupSep);
+        theme.SetColor("font_color", "PopupMenu", ObsidianGlassTokens.TextMain);
+        theme.SetColor("font_hover_color", "PopupMenu", Colors.White);
+        theme.SetColor("font_disabled_color", "PopupMenu", ObsidianGlassTokens.TextDim);
+        theme.SetColor("font_separator_color", "PopupMenu", ObsidianGlassTokens.AccentCyan);
+        theme.SetConstant("v_separation", "PopupMenu", 6);
+        theme.SetConstant("h_separation", "PopupMenu", 8);
+        theme.SetFontSize("font_size", "PopupMenu", 12);
+
+        var btnNormal = CreateButtonStyle(active: false, hovered: false);
+        var btnHover = CreateButtonStyle(active: false, hovered: true);
+        var btnPressed = CreateButtonStyle(active: true, hovered: true);
+        foreach (string typeName in new[] { "OptionButton", "MenuButton" })
+        {
+            theme.SetStylebox("normal", typeName, btnNormal);
+            theme.SetStylebox("hover", typeName, btnHover);
+            theme.SetStylebox("pressed", typeName, btnPressed);
+            theme.SetStylebox("focus", typeName, btnHover);
+            theme.SetColor("font_color", typeName, ObsidianGlassTokens.TextMain);
+            theme.SetColor("font_hover_color", typeName, Colors.White);
+            theme.SetColor("font_pressed_color", typeName, Colors.White);
+        }
+
+        return theme;
+    }
+
+    private static StyleBoxFlat CreatePopupPanelStyle() => new()
+    {
+        BgColor = new Color(0.055f, 0.082f, 0.145f, 0.97f),
+        BorderColor = ObsidianGlassTokens.TabActiveBorder,
+        BorderWidthTop = 1,
+        BorderWidthBottom = 1,
+        BorderWidthLeft = 1,
+        BorderWidthRight = 1,
+        CornerRadiusTopLeft = 10,
+        CornerRadiusTopRight = 10,
+        CornerRadiusBottomLeft = 10,
+        CornerRadiusBottomRight = 10,
+        ShadowColor = ObsidianGlassTokens.PaneShadowColor,
+        ShadowSize = 14,
+        ShadowOffset = new Vector2(0, 6),
+        ContentMarginLeft = 6,
+        ContentMarginRight = 6,
+        ContentMarginTop = 6,
+        ContentMarginBottom = 6,
+        AntiAliasing = true,
+    };
+
+    private static StyleBoxFlat CreatePopupHoverStyle() => new()
+    {
+        BgColor = ObsidianGlassTokens.TabActiveBg,
+        BorderColor = ObsidianGlassTokens.TabActiveBorder,
+        BorderWidthTop = 1,
+        BorderWidthBottom = 1,
+        BorderWidthLeft = 1,
+        BorderWidthRight = 1,
+        CornerRadiusTopLeft = 6,
+        CornerRadiusTopRight = 6,
+        CornerRadiusBottomLeft = 6,
+        CornerRadiusBottomRight = 6,
+        ContentMarginLeft = 6,
+        ContentMarginRight = 6,
+        ContentMarginTop = 3,
+        ContentMarginBottom = 3,
+        AntiAliasing = true,
+    };
 
     /// <inheritdoc />
     public HSeparator CreateDivider()

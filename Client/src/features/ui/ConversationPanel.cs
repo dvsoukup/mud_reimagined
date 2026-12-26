@@ -13,10 +13,12 @@ public partial class ConversationPanel : PanelContainer
     public event Action<string, string, string>? ChatSubmitted; // (channel, target, message)
 
     private const int ChatFontSizePx = 13;
-    private const int FilterTabFontSizePx = 10;
+    private const int FilterButtonFontSizePx = 11;
     private const int MaxHistoryEntries = 500;
+    private const int FilterEnableAllId = 100;
+    private const int FilterMuteAllId = 101;
 
-    /// <summary>Per-channel filter tab options preserving full underlying chat history (F-021).</summary>
+    /// <summary>Per-channel filter options preserving full underlying chat history (F-021).</summary>
     public enum ChatFilterTab
     {
         All,
@@ -24,20 +26,30 @@ public partial class ConversationPanel : PanelContainer
         Party,
         Gang,
         Gossip,
+        Auction,
         Tell,
         Broadcast,
     }
 
     private readonly IObsidianGlassTheme _theme;
     private readonly List<ChatMessageEvent> _history = new();
-    private readonly Dictionary<ChatFilterTab, Button> _filterButtons = new();
+    private readonly HashSet<ChatFilterTab> _enabledFilters = new()
+    {
+        ChatFilterTab.Room,
+        ChatFilterTab.Party,
+        ChatFilterTab.Gang,
+        ChatFilterTab.Gossip,
+        ChatFilterTab.Auction,
+        ChatFilterTab.Tell,
+        ChatFilterTab.Broadcast,
+    };
 
     private RichTextLabel _chatLog = null!;
+    private MenuButton _filterMenuButton = null!;
     private OptionButton _channelPicker = null!;
     private LineEdit _targetInput = null!;
     private LineEdit _messageInput = null!;
     private string _localPlayerName = "";
-    private ChatFilterTab _activeFilter = ChatFilterTab.All;
 
     private static readonly (string Label, string Channel)[] Channels =
     {
@@ -51,15 +63,15 @@ public partial class ConversationPanel : PanelContainer
         ("Gangpath", "gangpath"),
     };
 
-    private static readonly (string Label, ChatFilterTab Tab)[] FilterTabs =
+    private static readonly (int Id, string Label, ChatFilterTab Tab)[] FilterCheckItems =
     {
-        ("All", ChatFilterTab.All),
-        ("Room", ChatFilterTab.Room),
-        ("Party", ChatFilterTab.Party),
-        ("Gang", ChatFilterTab.Gang),
-        ("Gossip", ChatFilterTab.Gossip),
-        ("Tell", ChatFilterTab.Tell),
-        ("Broadcast", ChatFilterTab.Broadcast),
+        (0, "Room (Say / Yell)", ChatFilterTab.Room),
+        (1, "Party", ChatFilterTab.Party),
+        (2, "Gang", ChatFilterTab.Gang),
+        (3, "Gossip", ChatFilterTab.Gossip),
+        (4, "Auction", ChatFilterTab.Auction),
+        (5, "Tell (Telepath)", ChatFilterTab.Tell),
+        (6, "Broadcast", ChatFilterTab.Broadcast),
     };
 
     public bool HasInputFocus =>
@@ -70,11 +82,13 @@ public partial class ConversationPanel : PanelContainer
         _chatLog is not null && !string.IsNullOrEmpty(_chatLog.GetSelectedText());
 
     public bool IsChannelPopupVisible =>
-        _channelPicker is not null && _channelPicker.GetPopup().Visible;
+        (_channelPicker is not null && _channelPicker.GetPopup().Visible) ||
+        (_filterMenuButton is not null && _filterMenuButton.GetPopup().Visible);
 
     public bool IsInteractiveComposerControlAt(Vector2 globalPos) =>
         (_targetInput is not null && _targetInput.Visible && _targetInput.GetGlobalRect().HasPoint(globalPos)) ||
-        (_channelPicker is not null && _channelPicker.GetGlobalRect().HasPoint(globalPos));
+        (_channelPicker is not null && _channelPicker.GetGlobalRect().HasPoint(globalPos)) ||
+        (_filterMenuButton is not null && _filterMenuButton.GetGlobalRect().HasPoint(globalPos));
 
     public void FocusMessageInput()
     {
@@ -108,28 +122,31 @@ public partial class ConversationPanel : PanelContainer
         vbox.AddThemeConstantOverride("separation", 6);
         contentHost.AddChild(vbox);
 
-        // Frosted Pane Header
-        var headerRow = _theme.CreatePaneHeader("CONVERSATIONS", out _, "Realm Channels", ObsidianSpecularAccent.Cyan);
+        // Frosted Pane Header with integrated Checkbox Filter Dropdown (F-021)
+        var headerRow = _theme.CreatePaneHeader("CONVERSATIONS", out _, null, ObsidianSpecularAccent.Cyan);
         vbox.AddChild(headerRow);
 
-        // Per-channel Filter Tabs (F-021)
-        var filterRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        filterRow.AddThemeConstantOverride("separation", 3);
-        vbox.AddChild(filterRow);
-
-        foreach (var (label, tab) in FilterTabs)
+        _filterMenuButton = new MenuButton
         {
-            var btn = new Button
-            {
-                Text = label,
-                SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            };
-            btn.AddThemeFontSizeOverride("font_size", FilterTabFontSizePx);
-            btn.Pressed += () => SetActiveFilter(tab);
-            filterRow.AddChild(btn);
-            _filterButtons[tab] = btn;
+            Text = "Filter ▾",
+            Flat = false,
+        };
+        _filterMenuButton.AddThemeFontSizeOverride("font_size", FilterButtonFontSizePx);
+        var filterPopup = _filterMenuButton.GetPopup();
+        filterPopup.HideOnCheckableItemSelection = false;
+        foreach (var (id, label, tab) in FilterCheckItems)
+        {
+            filterPopup.AddCheckItem(label, id);
+            int idx = filterPopup.GetItemIndex(id);
+            filterPopup.SetItemChecked(idx, _enabledFilters.Contains(tab));
         }
-        UpdateFilterButtonStyles();
+        filterPopup.AddSeparator();
+        filterPopup.AddItem("Enable All Channels", FilterEnableAllId);
+        filterPopup.AddItem("Mute All Channels", FilterMuteAllId);
+        filterPopup.IdPressed += OnFilterMenuIdPressed;
+        _theme.StyleMenuButton(_filterMenuButton);
+        headerRow.AddChild(_filterMenuButton);
+        UpdateFilterButtonLabel();
 
         _chatLog = new RichTextLabel
         {
@@ -200,21 +217,41 @@ public partial class ConversationPanel : PanelContainer
             _history.RemoveAt(0);
         }
 
-        if (_chatLog is not null && MatchesFilter(evt.Channel, _activeFilter))
+        if (_chatLog is not null && MatchesEnabledFilters(evt.Channel))
         {
             _chatLog.AppendText(MudColorPalette.FormatChatEvent(evt, _localPlayerName));
         }
     }
 
-    /// <summary>Switches the active channel filter tab and re-renders from retained history.</summary>
-    public void SetActiveFilter(ChatFilterTab filter)
+    /// <summary>Toggles a single channel filter on or off and re-renders from retained history.</summary>
+    public void SetChannelFilterEnabled(ChatFilterTab filter, bool enabled)
     {
-        _activeFilter = filter;
-        UpdateFilterButtonStyles();
+        if (filter == ChatFilterTab.All)
+        {
+            SetAllFiltersEnabled(enabled);
+            return;
+        }
+
+        if (enabled) _enabledFilters.Add(filter);
+        else _enabledFilters.Remove(filter);
+
+        SyncFilterPopupCheckmarks();
+        UpdateFilterButtonLabel();
         RebuildFilteredLog();
     }
 
-    /// <summary>Returns true when the given channel name belongs to the specified filter tab.</summary>
+    /// <summary>Returns true when the given channel name matches the currently enabled checkbox filters.</summary>
+    public bool MatchesEnabledFilters(string? channel)
+    {
+        string norm = (channel ?? string.Empty).Trim().ToLowerInvariant();
+        foreach (var filter in _enabledFilters)
+        {
+            if (MatchesFilter(norm, filter)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Returns true when the given channel name belongs to the specified filter category.</summary>
     public static bool MatchesFilter(string? channel, ChatFilterTab filter)
     {
         if (filter == ChatFilterTab.All) return true;
@@ -224,19 +261,75 @@ public partial class ConversationPanel : PanelContainer
             ChatFilterTab.Room => norm is "say" or "yell" or "npc",
             ChatFilterTab.Party => norm == "party",
             ChatFilterTab.Gang => norm == "gangpath",
-            ChatFilterTab.Gossip => norm is "gossip" or "auction",
+            ChatFilterTab.Gossip => norm == "gossip",
+            ChatFilterTab.Auction => norm == "auction",
             ChatFilterTab.Tell => norm is "telepath" or "telepath_sent",
             ChatFilterTab.Broadcast => norm == "broadcast",
             _ => true,
         };
     }
 
-    private void UpdateFilterButtonStyles()
+    private void OnFilterMenuIdPressed(long id)
     {
-        foreach (var (tab, btn) in _filterButtons)
+        int itemId = (int)id;
+        if (itemId == FilterEnableAllId)
         {
-            _theme.StyleButton(btn, primary: tab == _activeFilter);
+            SetAllFiltersEnabled(true);
+            return;
         }
+        if (itemId == FilterMuteAllId)
+        {
+            SetAllFiltersEnabled(false);
+            return;
+        }
+
+        foreach (var (checkId, _, tab) in FilterCheckItems)
+        {
+            if (checkId == itemId)
+            {
+                bool nowEnabled = !_enabledFilters.Contains(tab);
+                SetChannelFilterEnabled(tab, nowEnabled);
+                return;
+            }
+        }
+    }
+
+    private void SetAllFiltersEnabled(bool enabled)
+    {
+        _enabledFilters.Clear();
+        if (enabled)
+        {
+            foreach (var (_, _, tab) in FilterCheckItems)
+            {
+                _enabledFilters.Add(tab);
+            }
+        }
+
+        SyncFilterPopupCheckmarks();
+        UpdateFilterButtonLabel();
+        RebuildFilteredLog();
+    }
+
+    private void SyncFilterPopupCheckmarks()
+    {
+        if (_filterMenuButton is null) return;
+        var popup = _filterMenuButton.GetPopup();
+        foreach (var (id, _, tab) in FilterCheckItems)
+        {
+            int idx = popup.GetItemIndex(id);
+            if (idx >= 0)
+            {
+                popup.SetItemChecked(idx, _enabledFilters.Contains(tab));
+            }
+        }
+    }
+
+    private void UpdateFilterButtonLabel()
+    {
+        if (_filterMenuButton is null) return;
+        int total = FilterCheckItems.Length;
+        int active = _enabledFilters.Count;
+        _filterMenuButton.Text = active == total ? "Filter: All ▾" : $"Filter ({active}/{total}) ▾";
     }
 
     private void RebuildFilteredLog()
@@ -251,7 +344,7 @@ public partial class ConversationPanel : PanelContainer
 
         foreach (var evt in _history)
         {
-            if (MatchesFilter(evt.Channel, _activeFilter))
+            if (MatchesEnabledFilters(evt.Channel))
             {
                 _chatLog.AppendText(MudColorPalette.FormatChatEvent(evt, _localPlayerName));
             }

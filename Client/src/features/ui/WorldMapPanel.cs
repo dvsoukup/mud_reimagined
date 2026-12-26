@@ -150,8 +150,6 @@ public partial class WorldMapPanel : PanelContainer
         AddLegendChip(legendFlow, ObsidianGlassTokens.AccentEmerald, "Shop");
         AddLegendChip(legendFlow, ObsidianGlassTokens.AccentAmber, "Gang");
         AddLegendChip(legendFlow, BossCrimsonColor, "Boss");
-        AddLegendChip(legendFlow, SecretPurpleColor, "Secret");
-        AddLegendChip(legendFlow, TeleportLinkColor, "Teleport");
         AddLegendChip(legendFlow, SpecialArcaneColor, "Special");
 
         // Recessed rounded glass map canvas container
@@ -766,11 +764,7 @@ public partial class WorldMapPanel : PanelContainer
                         if (dirVec != Vector2.Zero)
                         {
                             var stubEnd = p1 + dirVec * (cell * 0.44f);
-                            if (isSecret)
-                            {
-                                DrawDashedLine(p1, stubEnd, SecretPurpleColor, 1.6f, SecretDotLengthPx, aligned: true);
-                            }
-                            else
+                            if (!isSecret)
                             {
                                 DrawLine(p1, stubEnd, StubCorridorColor, 1.5f, antialiased: true);
                             }
@@ -908,15 +902,9 @@ public partial class WorldMapPanel : PanelContainer
 
         private void DrawEdgeLine(Vector2 p1, Vector2 p2, bool isDoor, bool isSecret, bool isTeleport)
         {
-            if (isTeleport)
+            // Hash/dashed connecting lines (teleports & secret lines) are disabled for now until map rework.
+            if (isTeleport || isSecret)
             {
-                DrawDashedLine(p1, p2, TeleportLinkColor, 1.8f, TeleportDashLengthPx, aligned: true);
-                return;
-            }
-
-            if (isSecret)
-            {
-                DrawDashedLine(p1, p2, SecretPurpleColor, 1.8f, SecretDotLengthPx, aligned: true);
                 return;
             }
 
