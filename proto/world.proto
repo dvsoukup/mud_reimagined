@@ -28,6 +28,9 @@ message RoomExitProto {
   int32 target_map_number = 3;
   bool is_door = 4;
   bool is_roadblocked = 5;
+  bool is_hidden = 6;
+  bool is_revealed = 7;
+  string unlock_kind = 8; // "", "search", "button", "door"
 }
 
 message RoomEntityProto {
@@ -35,6 +38,20 @@ message RoomEntityProto {
   string name = 2;
   bool hostile = 3;
   string art_key = 4;
+  string instance_id = 5;
+  int32 current_hp = 6;
+  int32 max_hp = 7;
+  int32 alignment = 8;
+  int32 level = 9;
+  string mob_type = 10; // "humanoid", "beast", "undead", "spirit", "construct", "elemental", "demon", "insectoid"
+}
+
+message GroundItemProto {
+  string instance_id = 1;
+  int32 item_id = 2;
+  string name = 3;
+  int32 quantity = 4;
+  string item_type = 5;
 }
 
 message RoomNodeProto {
@@ -52,6 +69,10 @@ message RoomNodeProto {
   int32 rel_x = 11;
   int32 rel_y = 12;
   int32 rel_z = 13;
+  string description = 14;
+  repeated GroundItemProto ground_items = 15;
+  int64 ground_copper = 16;
+  repeated string player_names = 17;
 }
 
 // Streaming sliding-window snapshot of the current room + nearby rooms within N hops.
@@ -80,4 +101,29 @@ message RoomSummaryProto {
 message SearchRoomsResponse {
   string query = 1;
   repeated RoomSummaryProto results = 2;
+}
+
+// Emitted to "room:<roomId>" whenever a monster respawns/arrives or another player enters/leaves
+// so clients in that room immediately spawn or remove the actor's 3D avatar and map indicator.
+message RoomActorEvent {
+  string room_id = 1;
+  string action = 2;      // "appeared" or "departed"
+  string actor_type = 3;  // "monster" or "player"
+  string instance_id = 4; // monster instance_id or player session_id
+  string name = 5;
+  bool hostile = 6;
+  string art_key = 7;
+  int32 current_hp = 8;
+  int32 max_hp = 9;
+  int32 alignment = 10;
+  int32 level = 11;
+  string mob_type = 12;
+}
+
+// Emitted when a player searches, pushes a hidden button, or unlocks a concealed exit
+// so the client immediately spawns the newly unlocked clickable direction arrow.
+message ExitRevealedEvent {
+  string room_id = 1;
+  RoomExitProto exit = 2;
+  string message = 3;
 }

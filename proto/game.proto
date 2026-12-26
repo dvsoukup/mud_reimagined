@@ -1,0 +1,167 @@
+syntax = "proto3";
+
+package mudreimagined.protocol;
+
+option java_package = "com.mudreimagined.protocol";
+option java_multiple_files = true;
+option csharp_namespace = "MudReimagined.Protocol";
+
+// ============================================================================
+// Client -> Server Game Commands
+// ============================================================================
+
+// Freeform MUD command entered in the terminal (e.g., "look", "attack wolf", "cast mmis wolf", "get sword").
+message CommandRequest {
+  string raw_command = 1;
+}
+
+// Create or reroll the active session's character with chosen name, race, and class.
+message SelectCharacterRequest {
+  string name = 1;
+  int32 race_id = 2;
+  int32 class_id = 3;
+  bool lawful = 4;
+}
+
+// Direct chat send from the conversation window or terminal.
+message ChatSendRequest {
+  string channel = 1; // "say", "yell", "gossip", "telepath", "auction", "broadcast", "gangpath"
+  string target = 2;  // Target player name for telepath
+  string message = 3;
+}
+
+// ============================================================================
+// Server -> Client Game Events
+// ============================================================================
+
+// A styled text segment with a MajorMUD semantic color role.
+message StyledSegmentProto {
+  string text = 1;
+  string role = 2;
+}
+
+// Traditional MUD terminal output line(s) emitted by the server.
+message TerminalOutputEvent {
+  repeated StyledSegmentProto segments = 1;
+  string category = 2; // "room", "combat", "system", "spell", "loot", "prompt"
+  bool newline = 3;
+}
+
+message ActiveBuffProto {
+  string name = 1;
+  int32 remaining_seconds = 2;
+  bool beneficial = 3;
+  string source_name = 4; // Player name, enemy name, or room name that applied this effect
+  string category = 5;    // "buff", "debuff", "poison", "stun"
+}
+
+message InventoryItemProto {
+  string instance_id = 1;
+  int32 item_id = 2;
+  string name = 3;
+  string item_type = 4;
+  string worn_slot = 5;
+  int32 weight = 6;
+  int32 armor_class = 7;
+  int32 damage_resist = 8;
+  int32 min_damage = 9;
+  int32 max_damage = 10;
+  bool equipped = 11;
+}
+
+message SpellSummaryProto {
+  int32 spell_id = 1;
+  string short_name = 2;
+  string name = 3;
+  int32 mana_cost = 4;
+  string target_type = 5;
+}
+
+// Full authoritative character state pushed by the server whenever vitals, stats,
+// equipment, combat status, or buffs change.
+message CharacterStateEvent {
+  string name = 1;
+  string race_name = 2;
+  string class_name = 3;
+  string title = 4;
+  int32 level = 5;
+  int64 experience = 6;
+  int64 next_level_experience = 7;
+  int32 lives = 8;
+  int32 character_points = 9;
+
+  int32 current_hp = 10;
+  int32 max_hp = 11;
+  int32 current_mana = 12;
+  int32 max_mana = 13;
+  string resource_label = 14; // "MA", "KAI", or ""
+
+  int32 strength = 15;
+  int32 intellect = 16;
+  int32 willpower = 17;
+  int32 agility = 18;
+  int32 health = 19;
+  int32 charm = 20;
+
+  int32 armor_class = 21;
+  int32 damage_resist = 22;
+  int32 accuracy = 23;
+  int32 dodge = 24;
+  int32 spellcasting = 25;
+  int32 magic_resist = 26;
+  int32 perception = 27;
+  int32 stealth = 28;
+  int32 crit_chance = 29;
+
+  int32 encumbrance = 30;
+  int32 max_encumbrance = 31;
+  string encumbrance_tier = 32; // "None", "Light", "Medium", "Heavy"
+
+  string alignment_name = 33;
+  int32 evil_points = 34;
+  int64 total_copper = 35;
+
+  bool in_combat = 36;
+  string combat_target_name = 37;
+  bool is_resting = 38;
+  bool is_meditating = 39;
+  bool is_sneaking = 40;
+  bool is_unconscious = 41;
+  int32 poison_level = 42;
+
+  repeated ActiveBuffProto active_buffs = 43;
+  repeated InventoryItemProto inventory = 44;
+  repeated SpellSummaryProto known_spells = 45;
+  string combat_target_instance_id = 46;
+  repeated string combat_abilities = 47; // Learned combat abilities: "attack", "bash", "smash", "backstab", "punch", "kick", "jumpkick"
+}
+
+// Emitted on every melee swing or offensive spell impact so the client can animate
+// avatar swings, weapon-specific impact VFX, floating left/right damage numbers,
+// dramatic crit banners, and mob death disappearance.
+message CombatSwingEvent {
+  string room_id = 1;
+  string attacker_type = 2; // "player" or "monster"
+  string attacker_id = 3;
+  string attacker_name = 4;
+  string target_type = 5;   // "monster" or "player"
+  string target_id = 6;     // monster instance_id or player session_id
+  string target_name = 7;
+  string weapon_style = 8;  // "sword", "dagger", "mace", "axe", "staff", "unarmed", "spell"
+  string swing_verb = 9;    // e.g. "slash", "slice", "smash", "bludgeon", "clobber", "stab"
+  string outcome = 10;      // "hit", "critical", "miss", "dodged", "glanced"
+  int32 damage = 11;
+  int32 target_current_hp = 12;
+  int32 target_max_hp = 13;
+  bool target_killed = 14;
+  int32 swing_index = 15;
+}
+
+// Chat message rendered in the Conversation Window using MajorMUD channel colors.
+message ChatMessageEvent {
+  string channel = 1;     // "say", "yell", "gossip", "telepath", "telepath_sent", "auction", "broadcast", "gangpath", "npc"
+  string sender_name = 2;
+  string target_name = 3;
+  string message = 4;
+  int64 timestamp_epoch_ms = 5;
+}

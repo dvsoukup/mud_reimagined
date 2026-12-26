@@ -21,6 +21,11 @@ class WebSocketTransport(
     private val messageBus: MessageBus,
 ) {
     private val logger = LoggerFactory.getLogger(WebSocketTransport::class.java)
+    private val disconnectListeners = mutableListOf<(String) -> Unit>()
+
+    fun onSessionDisconnected(listener: (String) -> Unit) {
+        disconnectListeners.add(listener)
+    }
 
     fun installRoutes(route: Route) {
         route.webSocket("/ws") {
@@ -41,8 +46,9 @@ class WebSocketTransport(
 
         logger.info("Client connected: sessionId={}", sessionId)
         try {
-            // Subscribe every connected client to global events by default
+            // Subscribe every connected client to global and its own private session stream
             context.subscribe("global")
+            context.subscribe("session:$sessionId")
 
             for (frame in session.incoming) {
                 if (frame is Frame.Binary) {
@@ -54,6 +60,9 @@ class WebSocketTransport(
         } finally {
             subscriptions.values.forEach { it.cancel() }
             subscriptions.clear()
+            disconnectListeners.forEach { listener ->
+                runCatching { listener(sessionId) }
+            }
             logger.info("Client disconnected: sessionId={}", sessionId)
         }
     }

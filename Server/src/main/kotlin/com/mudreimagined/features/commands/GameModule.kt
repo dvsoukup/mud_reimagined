@@ -1,0 +1,35 @@
+package com.mudreimagined.features.commands
+
+import com.mudreimagined.features.character.CharacterCatalogRepository
+import com.mudreimagined.features.character.CharacterService
+import com.mudreimagined.features.character.DefaultCharacterService
+import com.mudreimagined.features.character.InMemoryCharacterCatalogRepository
+import com.mudreimagined.features.chat.ChatService
+import com.mudreimagined.features.combat.CombatService
+import com.mudreimagined.features.items.InMemoryItemCatalogRepository
+import com.mudreimagined.features.items.ItemCatalogRepository
+import com.mudreimagined.features.items.RoomGroundRepository
+import com.mudreimagined.features.magic.InMemorySpellCatalogRepository
+import com.mudreimagined.features.magic.SpellCatalogRepository
+import com.mudreimagined.features.magic.SpellService
+import com.mudreimagined.features.monsters.MonsterService
+import com.mudreimagined.features.world.tick.WorldTickEngine
+import org.koin.dsl.module
+
+val gameEngineModule = module {
+    single<ItemCatalogRepository> { InMemoryItemCatalogRepository() }
+    single { RoomGroundRepository(get()) }
+    single<SpellCatalogRepository> { InMemorySpellCatalogRepository() }
+    single<CharacterCatalogRepository> { InMemoryCharacterCatalogRepository() }
+
+    single { TerminalEmitter(get()) }
+    single<CharacterService> { DefaultCharacterService(get(), get(), get(), get()) }
+    single { MonsterService(get(), get(), get()) }
+    single { SpellService(get(), get(), get(), get(), get()) }
+    single { CombatService(get(), get(), get(), get()) }
+    single { ChatService(get(), get(), get(), get()) }
+    single { RoomFormatter(get(), get(), get(), get(), get(), get()) }
+    single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { GameTransport(get(), get(), get(), get(), get(), get()) }
+    single { WorldTickEngine(get(), get(), get(), get(), get(), get()) }
+}

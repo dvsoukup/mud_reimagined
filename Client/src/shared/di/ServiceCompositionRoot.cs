@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using MudReimagined.Features.Game;
 using MudReimagined.Features.World.Diorama;
 using MudReimagined.Features.World.Navigation;
 using MudReimagined.Shared.Bus;
@@ -20,9 +21,10 @@ public static class ServiceCompositionRoot
         services.AddSingleton<IWebSocketClient, NetWebSocketClient>();
         services.AddSingleton<IClientEventBus, ClientEventBus>();
 
-        // World navigation & 2.5D diorama services
+        // World navigation, game commands/events & 2.5D diorama services
         services.AddSingleton<IArtAssetRegistry, ArtAssetRegistry>();
         services.AddSingleton<IWorldNavigationClient, WorldNavigationClient>();
+        services.AddSingleton<IGameClient, GameClient>();
 
         return services.BuildServiceProvider();
     }

@@ -744,13 +744,98 @@ public sealed class DioramaRoomRenderer
             var cutout = new AnimatedEntityCutout
             {
                 RoomId = room.RoomId,
+                InstanceId = ent.InstanceId,
                 EntityName = ent.Name,
                 Hostile = ent.Hostile,
+                Alignment = ent.Alignment,
+                Level = ent.Level,
+                MobType = string.IsNullOrEmpty(ent.MobType) ? "humanoid" : ent.MobType,
                 Position = pos,
             };
-            cutout.Setup(tex, height, flipH: i % 2 == 1, seed: roomSeed + i * 37);
+            int maxHp = ent.MaxHp > 0 ? ent.MaxHp : 25;
+            int curHp = ent.MaxHp > 0 ? ent.CurrentHp : maxHp;
+            cutout.Setup(tex, height, flipH: i % 2 == 1, seed: roomSeed + i * 37, currentHp: curHp, maxHp: maxHp);
             worldRoot.AddChild(cutout);
             Entities.Add(cutout);
+        }
+    }
+
+    /// <summary>
+    /// Dynamically spawns a newly appeared monster, NPC, or player into the current room
+    /// when a live "room.actor" event arrives from the server.
+    /// </summary>
+    public AnimatedEntityCutout? SpawnLiveActor(Node3D worldRoot, RoomNodeProto currentRoom, RoomActorEvent actor)
+    {
+        // Prune any already-freed dead cutouts first
+        Entities.RemoveAll(e => !GodotObject.IsInstanceValid(e) || e.IsDeadRemoved);
+
+        // Avoid duplicate spawn if this instance is already present and alive
+        if (!string.IsNullOrEmpty(actor.InstanceId) &&
+            Entities.Any(e => !e.IsDying && e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        int existingInRoom = Entities.Count(e => !e.IsDying && e.RoomId.Equals(currentRoom.RoomId, StringComparison.OrdinalIgnoreCase));
+        int slotIndex = existingInRoom;
+        float spreadRad = Mathf.DegToRad(Mathf.Min(110f, 36f * Math.Max(1, slotIndex)));
+        float angle = -Mathf.Pi * 0.28f + ((slotIndex % 2 == 0 ? 1f : -1f) * (slotIndex == 0 ? 0f : spreadRad * 0.45f));
+        float radius = 3.1f + (slotIndex % 2) * 0.85f;
+
+        var center = RelativePos(currentRoom);
+        var pos = center + new Vector3(MathF.Cos(angle) * radius, 0.04f, MathF.Sin(angle) * radius);
+
+        bool isPlayer = actor.ActorType.Equals("player", StringComparison.OrdinalIgnoreCase);
+        Texture2D tex;
+        float height;
+        if (isPlayer)
+        {
+            tex = _art.TryGet(ArtCategory.Npcs, "player_hero") ?? _art.Get(ArtCategory.Monsters, "orc_rogue");
+            height = 2.65f;
+        }
+        else
+        {
+            tex = _art.TryGet(ArtCategory.Monsters, actor.ArtKey) ?? _art.Get(ArtCategory.Monsters, "shadow_wolf");
+            height = actor.ArtKey == "orc_rogue" ? 2.55f : 2.25f;
+        }
+
+        var cutout = new AnimatedEntityCutout
+        {
+            RoomId = currentRoom.RoomId,
+            InstanceId = actor.InstanceId,
+            EntityName = actor.Name,
+            Hostile = actor.Hostile,
+            IsPlayer = isPlayer,
+            Alignment = actor.Alignment,
+            Level = actor.Level > 0 ? actor.Level : 1,
+            MobType = isPlayer ? "humanoid" : (string.IsNullOrEmpty(actor.MobType) ? "humanoid" : actor.MobType),
+            Position = pos,
+        };
+        int maxHp = actor.MaxHp > 0 ? actor.MaxHp : 25;
+        int curHp = actor.MaxHp > 0 ? actor.CurrentHp : maxHp;
+        cutout.Setup(tex, height, flipH: slotIndex % 2 == 1, seed: StableHash(actor.InstanceId + actor.Name), currentHp: curHp, maxHp: maxHp);
+        worldRoot.AddChild(cutout);
+        Entities.Add(cutout);
+        return cutout;
+    }
+
+    public void RemoveLiveActor(string instanceId, string name)
+    {
+        for (int i = Entities.Count - 1; i >= 0; i--)
+        {
+            var e = Entities[i];
+            if (!GodotObject.IsInstanceValid(e))
+            {
+                Entities.RemoveAt(i);
+                continue;
+            }
+            bool match = (!string.IsNullOrEmpty(instanceId) && e.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase))
+                         || (string.IsNullOrEmpty(instanceId) && e.EntityName.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (match)
+            {
+                e.QueueFree();
+                Entities.RemoveAt(i);
+            }
         }
     }
 

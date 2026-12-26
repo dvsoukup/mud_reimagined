@@ -1,0 +1,156 @@
+package com.mudreimagined.features.character
+
+import com.mudreimagined.features.items.ItemInstance
+import com.mudreimagined.features.magic.ActiveSpellEffect
+import com.mudreimagined.features.magic.MagerySchool
+import java.util.concurrent.ConcurrentHashMap
+
+data class PrimaryStats(
+    val strength: Int,
+    val intellect: Int,
+    val willpower: Int,
+    val agility: Int,
+    val health: Int,
+    val charm: Int,
+)
+
+data class RaceDefinition(
+    val id: Int,
+    val name: String,
+    val minStats: PrimaryStats,
+    val maxStats: PrimaryStats,
+    val hpPerLevel: Int,
+    val expTablePercent: Int,
+    val baseCp: Int,
+    val hasRaceStealth: Boolean = false,
+    val naturalAc: Int = 0,
+    val nightVision: Int = 0,
+)
+
+data class ClassDefinition(
+    val id: Int,
+    val name: String,
+    val minHits: Int,
+    val hitDelta: Int, // Level-up rolls [minHits, minHits + hitDelta]
+    val expTablePercent: Int,
+    val magerySchool: MagerySchool,
+    val mageryLevel: Int,
+    val combatLevel: Int,
+    val hasClassStealth: Boolean = false,
+    val isMartialArtist: Boolean = false,
+    val levelTitles: List<String>,
+    val starterItemIds: List<Int>,
+)
+
+enum class AlignmentTier(val displayName: String, val code: Int) {
+    SAINT("Saint", 7),
+    GOOD("Good", 6),
+    NEUTRAL("Neutral", 0),
+    SEEDY("Seedy", 1),
+    OUTLAW("Outlaw", 2),
+    CRIMINAL("Criminal", 3),
+    VILLAIN("Villain", 4),
+    FIEND("FIEND", 5),
+}
+
+enum class PendingCombatAction {
+    NONE,
+    ATTACK,
+    BACKSTAB,
+    BASH,
+    SMASH,
+    PUNCH,
+    KICK,
+    JUMPKICK,
+    CAST_SPELL,
+}
+
+class PlayerCharacter(
+    val sessionId: String,
+    var name: String,
+    var race: RaceDefinition,
+    var charClass: ClassDefinition,
+    var baseStats: PrimaryStats,
+    var level: Int = 1,
+    var experience: Long = 0L,
+    var lives: Int = 9,
+    var characterPoints: Int = 0,
+    var currentHp: Int,
+    var maxHp: Int,
+    var currentMana: Int,
+    var maxMana: Int,
+    var evilPoints: Int = 0,
+    var isLawful: Boolean = false,
+    var totalCopper: Long = 100L,
+    var roomId: String = "1/1382",
+    var deathRoomId: String = "1/1382",
+) {
+    val inventory: MutableList<ItemInstance> = mutableListOf()
+    val equipped: MutableMap<String, ItemInstance> = ConcurrentHashMap() // slotId -> ItemInstance
+    val knownSpellIds: MutableSet<Int> = linkedSetOf()
+    val activeSpells: MutableList<ActiveSpellEffect> = mutableListOf()
+
+    // Live combat & state flags
+    var inCombat: Boolean = false
+    var combatTargetInstanceId: String? = null
+    var combatTargetName: String = ""
+    var pendingAction: PendingCombatAction = PendingCombatAction.NONE
+    var pendingSpellId: Int? = null
+    var currentEnergy: Int = 1000
+    var maxStamina: Int = 1000
+    var hasCastThisRound: Boolean = false
+    var autocombatQueueStamp: Long = 0L
+    var smashKnockdownTicks: Int = 0
+
+    // World timer counters
+    var isResting: Boolean = false
+    var restFastTickCounter: Int = 0
+    var isMeditating: Boolean = false
+    var meditateFastTickCounter: Int = 0
+    var isSneaking: Boolean = false
+    var isAided: Boolean = false
+    var poisonLevel: Int = 0
+    var poisonSourceName: String = ""
+    var knockdownSourceName: String = ""
+    var bankCopper: Long = 0L
+    var briefMode: Boolean = false
+    var kills: Int = 0
+
+    val isUnconscious: Boolean get() = currentHp <= 0 && currentHp > DEFAULT_DEATH_HP
+    val isDead: Boolean get() = currentHp <= DEFAULT_DEATH_HP
+
+    fun equippedWeapon(): ItemInstance? = equipped["weapon"]
+
+    fun effectiveStats(): PrimaryStats {
+        var str = baseStats.strength
+        var intel = baseStats.intellect
+        var wil = baseStats.willpower
+        var agi = baseStats.agility
+        var hlt = baseStats.health
+        var chm = baseStats.charm
+
+        for (item in equipped.values) {
+            str += item.template.statBonuses["STR"] ?: 0
+            intel += item.template.statBonuses["INT"] ?: 0
+            wil += item.template.statBonuses["WIL"] ?: 0
+            agi += item.template.statBonuses["AGI"] ?: 0
+            hlt += item.template.statBonuses["HLT"] ?: 0
+            chm += item.template.statBonuses["CHM"] ?: 0
+        }
+        for (buff in activeSpells) {
+            if (buff.effectKind == com.mudreimagined.features.magic.SpellEffectKind.BUFF_STR) {
+                str += buff.magnitude
+            }
+        }
+        return PrimaryStats(str, intel, wil, agi, hlt, chm)
+    }
+
+    fun title(): String {
+        val band = ((level - 1) / 5).coerceIn(0, charClass.levelTitles.lastIndex)
+        return charClass.levelTitles[band]
+    }
+
+    companion object {
+        const val DEFAULT_DEATH_HP = -15
+    }
+}

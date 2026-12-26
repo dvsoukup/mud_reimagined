@@ -1,9 +1,14 @@
 package com.mudreimagined
 
+import com.mudreimagined.features.character.CharacterService
+import com.mudreimagined.features.commands.GameTransport
+import com.mudreimagined.features.commands.gameEngineModule
 import com.mudreimagined.features.system.health.HealthTransport
 import com.mudreimagined.features.system.health.healthModule
+import com.mudreimagined.features.world.navigation.WorldNavigationService
 import com.mudreimagined.features.world.navigation.WorldNavigationTransport
 import com.mudreimagined.features.world.navigation.worldNavigationModule
+import com.mudreimagined.features.world.tick.WorldTickEngine
 import com.mudreimagined.shared.config.ServerConfig
 import com.mudreimagined.shared.database.DataSourceProvider
 import com.mudreimagined.shared.di.sharedModule
@@ -35,6 +40,7 @@ fun Application.module() {
         modules(
             sharedModule,
             healthModule,
+            gameEngineModule,
             worldNavigationModule,
         )
     }
@@ -50,10 +56,22 @@ fun Application.module() {
     val webSocketTransport by inject<WebSocketTransport>()
     val healthTransport by inject<HealthTransport>()
     val worldNavigationTransport by inject<WorldNavigationTransport>()
+    val gameTransport by inject<GameTransport>()
+    val worldNavigationService by inject<WorldNavigationService>()
+    val characterService by inject<CharacterService>()
+    val worldTickEngine by inject<WorldTickEngine>()
     val dataSourceProvider by inject<DataSourceProvider>()
 
     healthTransport.registerHandlers()
     worldNavigationTransport.registerHandlers()
+    gameTransport.registerHandlers()
+
+    webSocketTransport.onSessionDisconnected { sessionId ->
+        worldNavigationService.clearSession(sessionId)
+        characterService.removeSession(sessionId)
+    }
+
+    worldTickEngine.start()
 
     routing {
         webSocketTransport.installRoutes(this)
@@ -62,6 +80,7 @@ fun Application.module() {
     }
 
     monitor.subscribe(ApplicationStopped) {
+        worldTickEngine.stop()
         dataSourceProvider.close()
     }
 }

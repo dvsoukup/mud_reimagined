@@ -32,7 +32,7 @@ interface MessageBus {
 
 class InMemoryMessageBus : MessageBus {
     private val handlers = ConcurrentHashMap<String, CommandHandler>()
-    private val eventStream = MutableSharedFlow<EventEnvelope>(extraBufferCapacity = 256)
+    private val eventStream = MutableSharedFlow<EventEnvelope>(extraBufferCapacity = 1024)
 
     override fun registerHandler(eventType: String, handler: CommandHandler) {
         handlers[eventType] = handler
@@ -49,6 +49,6 @@ class InMemoryMessageBus : MessageBus {
     }
 
     override fun subscribe(scope: String): Flow<EventEnvelope> {
-        return eventStream.filter { it.scope == scope || it.scope == "global" }
+        return eventStream.filter { it.scope == scope }
     }
 }

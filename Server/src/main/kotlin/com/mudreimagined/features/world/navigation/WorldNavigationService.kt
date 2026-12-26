@@ -1,8 +1,13 @@
 package com.mudreimagined.features.world.navigation
 
+import com.mudreimagined.features.character.CharacterService
+import com.mudreimagined.features.commands.RoomFormatter
+import com.mudreimagined.features.items.RoomGroundRepository
+import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.protocol.MoveDeniedPayload
 import com.mudreimagined.protocol.SearchRoomsResponse
 import com.mudreimagined.protocol.WorldSnapshotPayload
+import com.mudreimagined.protocol.groundItemProto
 import com.mudreimagined.protocol.moveDeniedPayload
 import com.mudreimagined.protocol.roomEntityProto
 import com.mudreimagined.protocol.roomExitProto
@@ -28,6 +33,10 @@ interface WorldNavigationService {
 
 class DefaultWorldNavigationService(
     private val worldRepository: WorldRepository,
+    private val monsterService: MonsterService? = null,
+    private val groundRepository: RoomGroundRepository? = null,
+    private val characterService: CharacterService? = null,
+    private val roomSecretsService: RoomSecretsService? = null,
 ) : WorldNavigationService {
 
     companion object {
@@ -60,7 +69,7 @@ class DefaultWorldNavigationService(
         sessionRooms[sessionId] = targetId
         val room = worldRepository.getRoom(targetId)
             ?: error("Start room $targetId not found in world repository")
-        return buildSnapshot(room, "Entered ${room.name} [${room.id}].")
+        return buildSnapshot(sessionId, room, "Entered ${room.name} [${room.id}].")
     }
 
     override fun move(sessionId: String, rawDirection: String): MoveOutcome {
@@ -76,8 +85,14 @@ class DefaultWorldNavigationService(
                 },
             )
 
-        val exit = currentRoom.exits[dir]
-            ?: return MoveOutcome.Denied(
+        val standardExit = currentRoom.exits[dir]
+        val revealedSecret = if (standardExit == null) roomSecretsService?.findUnlockedExit(sessionId, currentRoom.id, dir) else null
+
+        val targetRoomId = standardExit?.targetRoomId ?: revealedSecret?.targetRoomId
+        val targetMapNum = standardExit?.targetMapNumber ?: revealedSecret?.targetMapNumber ?: currentRoom.mapNumber
+
+        if (targetRoomId == null) {
+            return MoveOutcome.Denied(
                 moveDeniedPayload {
                     direction = dir
                     reason = "There is no path leading $dir."
@@ -85,19 +100,20 @@ class DefaultWorldNavigationService(
                     targetMapNumber = currentRoom.mapNumber
                 },
             )
+        }
 
-        val nextRoom = worldRepository.getRoom(exit.targetRoomId)
+        val nextRoom = worldRepository.getRoom(targetRoomId)
             ?: return MoveOutcome.Denied(
                 moveDeniedPayload {
                     direction = dir
-                    reason = "The passage leading $dir (${exit.targetRoomId}) is currently sealed."
+                    reason = "The passage leading $dir ($targetRoomId) is currently sealed."
                     isRoadblock = true
-                    targetMapNumber = exit.targetMapNumber
+                    targetMapNumber = targetMapNum
                 },
             )
 
         sessionRooms[sessionId] = nextRoom.id
-        return MoveOutcome.Success(buildSnapshot(nextRoom, "Moved $dir to ${nextRoom.name} [${nextRoom.id}]."))
+        return MoveOutcome.Success(buildSnapshot(sessionId, nextRoom, "Moved $dir to ${nextRoom.name} [${nextRoom.id}]."))
     }
 
     override fun searchRooms(query: String, maxResults: Int): SearchRoomsResponse {
@@ -124,9 +140,10 @@ class DefaultWorldNavigationService(
 
     override fun clearSession(sessionId: String) {
         sessionRooms.remove(sessionId)
+        roomSecretsService?.clearSession(sessionId)
     }
 
-    private fun buildSnapshot(center: RoomData, statusMessage: String): WorldSnapshotPayload {
+    private fun buildSnapshot(sessionId: String, center: RoomData, statusMessage: String): WorldSnapshotPayload {
         data class QueueEntry(val room: RoomData, val rx: Int, val ry: Int, val rz: Int, val depth: Int)
 
         val visitedRooms = HashSet<String>()
@@ -185,19 +202,80 @@ class DefaultWorldNavigationService(
                                     targetMapNumber = ex.targetMapNumber
                                     isDoor = ex.isDoor
                                     isRoadblocked = worldRepository.getRoom(ex.targetRoomId) == null
+                                    isHidden = false
+                                    isRevealed = true
+                                    unlockKind = if (ex.isDoor) "door" else ""
                                 }
                             },
                         )
-                        entities.addAll(
-                            entry.room.entities.map { ent ->
-                                roomEntityProto {
-                                    entityId = ent.entityId
-                                    name = ent.name
-                                    hostile = ent.hostile
-                                    artKey = ent.artKey
-                                }
-                            },
-                        )
+                        val hiddenExits = roomSecretsService?.getHiddenExitsForRoom(entry.room.id) ?: emptyList()
+                        for (h in hiddenExits) {
+                            if (entry.room.exits.containsKey(h.direction)) continue
+                            exits.add(
+                                roomExitProto {
+                                    direction = h.direction
+                                    targetRoomId = h.targetRoomId
+                                    targetMapNumber = h.targetMapNumber
+                                    isDoor = h.unlockKind == "button" || h.unlockKind == "door"
+                                    isRoadblocked = worldRepository.getRoom(h.targetRoomId) == null
+                                    isHidden = true
+                                    isRevealed = roomSecretsService?.isRevealed(sessionId, entry.room.id, h.direction) == true
+                                    unlockKind = h.unlockKind
+                                },
+                            )
+                        }
+                        description = RoomFormatter.buildDescription(entry.room)
+                        if (monsterService != null) {
+                            entities.addAll(
+                                monsterService.getMonstersInRoom(entry.room.id).map { m ->
+                                    roomEntityProto {
+                                        entityId = m.templateId
+                                        name = m.name
+                                        hostile = m.hostile
+                                        artKey = m.artKey
+                                        instanceId = m.instanceId
+                                        currentHp = m.currentHp
+                                        maxHp = m.maxHp
+                                        alignment = m.alignment
+                                        level = m.level
+                                        mobType = m.mobType.wireKey
+                                    }
+                                },
+                            )
+                        } else {
+                            entities.addAll(
+                                entry.room.entities.map { ent ->
+                                    roomEntityProto {
+                                        entityId = ent.entityId
+                                        name = ent.name
+                                        hostile = ent.hostile
+                                        artKey = ent.artKey
+                                    }
+                                },
+                            )
+                        }
+                        val ground = groundRepository?.get(entry.room.id)
+                        if (ground != null) {
+                            synchronized(ground) {
+                                groundCopper = ground.copper
+                                groundItems.addAll(
+                                    ground.items.map { item ->
+                                        groundItemProto {
+                                            instanceId = item.instanceId
+                                            itemId = item.template.id
+                                            name = item.template.name
+                                            quantity = 1
+                                            itemType = item.template.itemType.displayName
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        if (characterService != null) {
+                            playerNames.addAll(
+                                characterService.charactersInRoom(entry.room.id).map { it.name },
+                            )
+                        }
                     }
                 },
             )
