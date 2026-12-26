@@ -42,15 +42,20 @@ data class ClassDefinition(
     val starterItemIds: List<Int>,
 )
 
+/**
+ * 7-tier character alignment scale aligned with [com.mudreimagined.features.reputation.ReputationTier].
+ *
+ * @property displayName Player-facing alignment title.
+ * @property code Ordinal tier code from 0 ([EVIL]) to 6 ([SAINT]).
+ */
 enum class AlignmentTier(val displayName: String, val code: Int) {
-    SAINT("Saint", 7),
-    GOOD("Good", 6),
-    NEUTRAL("Neutral", 0),
-    SEEDY("Seedy", 1),
-    OUTLAW("Outlaw", 2),
-    CRIMINAL("Criminal", 3),
-    VILLAIN("Villain", 4),
-    FIEND("FIEND", 5),
+    EVIL("Evil", 0),
+    CRIMINAL("Criminal", 1),
+    VILLAIN("Villain", 2),
+    OUTLAW("Outlaw", 3),
+    NEUTRAL("Neutral", 4),
+    GOOD("Good", 5),
+    SAINT("Saint", 6),
 }
 
 enum class PendingCombatAction {

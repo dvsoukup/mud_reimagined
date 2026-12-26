@@ -4,8 +4,10 @@ import com.mudreimagined.features.authentication.authenticationModule
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.commands.GameTransport
 import com.mudreimagined.features.commands.gameEngineModule
+import com.mudreimagined.features.quests.questModule
 import com.mudreimagined.features.realm.RealmTransport
 import com.mudreimagined.features.realm.realmModule
+import com.mudreimagined.features.reputation.reputationModule
 import com.mudreimagined.features.system.health.HealthTransport
 import com.mudreimagined.features.system.health.healthModule
 import com.mudreimagined.features.world.navigation.WorldNavigationService
@@ -44,6 +46,8 @@ fun Application.module() {
             sharedModule,
             authenticationModule,
             healthModule,
+            reputationModule,
+            questModule,
             gameEngineModule,
             realmModule,
             worldNavigationModule,

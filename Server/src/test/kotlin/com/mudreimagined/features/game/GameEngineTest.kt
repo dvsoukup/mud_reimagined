@@ -54,7 +54,9 @@ class GameEngineTest {
         assertEquals(AlignmentTier.GOOD, CharacterFormulas.getAlignmentTier(-51))
         assertEquals(AlignmentTier.NEUTRAL, CharacterFormulas.getAlignmentTier(0))
         assertEquals(AlignmentTier.OUTLAW, CharacterFormulas.getAlignmentTier(50))
-        assertEquals(AlignmentTier.FIEND, CharacterFormulas.getAlignmentTier(250))
+        assertEquals(AlignmentTier.VILLAIN, CharacterFormulas.getAlignmentTier(100))
+        assertEquals(AlignmentTier.CRIMINAL, CharacterFormulas.getAlignmentTier(180))
+        assertEquals(AlignmentTier.EVIL, CharacterFormulas.getAlignmentTier(250))
     }
 
     @Test
