@@ -5,6 +5,7 @@ uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, r
 uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform vec4 tint_color : source_color = vec4(1.0);
 uniform float normal_strength = 1.25;
+uniform float trail_roughness = 0.92;
 uniform float uv_repeat_v = 2.0;
 uniform float fade_start_v = 0.0; // > 0 feathers the start cap smoothly
 uniform float fade_end_v = 0.0;   // > 0 feathers the end cap smoothly
@@ -60,7 +61,7 @@ void fragment() {
     vec4 col = texture(albedo_tex, sample_uv);
     ALBEDO = col.rgb * tint_color.rgb;
     ALPHA = clamp(col.a * alpha, 0.0, 1.0);
-    ROUGHNESS = 0.93;
+    ROUGHNESS = trail_roughness;
     METALLIC = 0.02;
     NORMAL_MAP = texture(normal_tex, sample_uv).rgb;
     NORMAL_MAP_DEPTH = normal_strength;

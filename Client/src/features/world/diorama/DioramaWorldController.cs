@@ -74,7 +74,8 @@ public partial class DioramaWorldController : Node3D
     private LineEdit _jumpInput = null!;
     private DioramaCompassControl _compass = null!;
 
-    // 4 Dedicated MUD Panels + Actor Hover Wheel
+    // 4 Dedicated MUD Panels + Top Developer Tools Bar + Actor Hover Wheel
+    private DeveloperToolsBar _devToolsBar = null!;
     private MudTerminalPanel _terminalPanel = null!;
     private CharacterStatsPanel _statsPanel = null!;
     private WorldMapPanel _mapPanel = null!;
@@ -160,11 +161,42 @@ public partial class DioramaWorldController : Node3D
             (ArtCategory.Terrain, "dirt_trail"),
             (ArtCategory.Terrain, "dirt_trail_normal"),
             (ArtCategory.Terrain, "diorama_earth_edge"),
+            (ArtCategory.Terrain, "sand_floor"),
+            (ArtCategory.Terrain, "snow_floor"),
+            (ArtCategory.Terrain, "stone_cobble_floor"),
+            (ArtCategory.Terrain, "rocky_mountain_floor"),
+            (ArtCategory.Terrain, "cave_stone_floor"),
+            (ArtCategory.Terrain, "water_surface"),
+            (ArtCategory.Terrain, "swamp_mud_floor"),
+            (ArtCategory.Terrain, "volcanic_basalt_floor"),
+            (ArtCategory.Terrain, "desert_footprints_trail"),
+            (ArtCategory.Terrain, "desert_footprints_trail_normal"),
+            (ArtCategory.Terrain, "tundra_sled_tracks"),
+            (ArtCategory.Terrain, "tundra_sled_tracks_normal"),
+            (ArtCategory.Terrain, "mountain_hiking_trail"),
+            (ArtCategory.Terrain, "mountain_hiking_trail_normal"),
+            (ArtCategory.Terrain, "town_cobble_walkway"),
+            (ArtCategory.Terrain, "town_cobble_walkway_normal"),
+            (ArtCategory.Terrain, "rhuduar_grungy_road"),
+            (ArtCategory.Terrain, "rhuduar_grungy_road_normal"),
+            (ArtCategory.Terrain, "swamp_boardwalk_trail"),
+            (ArtCategory.Terrain, "swamp_boardwalk_trail_normal"),
+            (ArtCategory.Terrain, "cave_worn_flagstones"),
+            (ArtCategory.Terrain, "cave_worn_flagstones_normal"),
+            (ArtCategory.Terrain, "volcanic_ash_trail"),
+            (ArtCategory.Terrain, "volcanic_ash_trail_normal"),
+            (ArtCategory.Terrain, "planar_runic_path"),
+            (ArtCategory.Terrain, "planar_runic_path_normal"),
             (ArtCategory.Environment, "oak_1"),
             (ArtCategory.Environment, "undergrowth"),
             (ArtCategory.Environment, "grass_tuft"),
             (ArtCategory.Environment, "ground_mist"),
             (ArtCategory.Environment, "god_ray"),
+            (ArtCategory.Environment, "desert_cactus"),
+            (ArtCategory.Environment, "desert_rock_spire"),
+            (ArtCategory.Environment, "tundra_pine"),
+            (ArtCategory.Environment, "mountain_pine"),
+            (ArtCategory.Environment, "mountain_cliff_wall"),
             (ArtCategory.Landmarks, "silvermere_gate"),
             (ArtCategory.Landmarks, "ruin_arch"),
             (ArtCategory.Landmarks, "blue_tower"),
@@ -188,14 +220,28 @@ public partial class DioramaWorldController : Node3D
         };
         canvas.AddChild(bgRect);
 
-        // Main horizontal split: Left (World 80% + Terminal 20%) | Right (Stats+Map 50% + Chat 50%)
-        var mainRow = new HBoxContainer
+        // Root vertical layout: Top Developer Tools menu bar + 5-pane Game Workspace below
+        var rootVBox = new VBoxContainer
         {
             AnchorRight = 1,
             AnchorBottom = 1,
         };
+        rootVBox.AddThemeConstantOverride("separation", 0);
+        canvas.AddChild(rootVBox);
+
+        _devToolsBar = new DeveloperToolsBar();
+        _devToolsBar.TeleportRequested += RequestTeleport;
+        _devToolsBar.JumpOrSearchRequested += OnJumpOrSearchSubmitted;
+        rootVBox.AddChild(_devToolsBar);
+
+        // Main horizontal split: Left (World 80% + Terminal 20%) | Right (Stats+Map 50% + Chat 50%)
+        var mainRow = new HBoxContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+        };
         mainRow.AddThemeConstantOverride("separation", 0);
-        canvas.AddChild(mainRow);
+        rootVBox.AddChild(mainRow);
 
         // =====================================================================
         // LEFT COLUMN (~64% width): 80% World View + 20% MUD Terminal
@@ -314,7 +360,7 @@ public partial class DioramaWorldController : Node3D
             OffsetLeft = 10,
             OffsetTop = 10,
             OffsetRight = -10,
-            OffsetBottom = 94,
+            OffsetBottom = 60,
         };
         var topStyle = new StyleBoxFlat
         {
@@ -367,39 +413,15 @@ public partial class DioramaWorldController : Node3D
         goBtn.Pressed += () => OnJumpOrSearchSubmitted(_jumpInput.Text);
         row1.AddChild(goBtn);
 
-        var row2 = new HBoxContainer();
-        row2.AddThemeConstantOverride("separation", 4);
-        topVBox.AddChild(row2);
-
-        var landmarks = new (string Label, string RoomId)[]
-        {
-            ("Silvermere", "1/1382"),
-            ("Forest", "1/1396"),
-            ("Blue Tower", "1/2327"),
-            ("Newhaven", "1/2140"),
-            ("Shadowmere", "5/1"),
-            ("Desert", "12/1"),
-            ("Temple", "13/1"),
-            ("Sewers", "9/1"),
-        };
-        foreach (var (lbl, roomId) in landmarks)
-        {
-            var btn = new Button { Text = lbl };
-            btn.AddThemeFontSizeOverride("font_size", 11);
-            string targetId = roomId;
-            btn.Pressed += () => RequestTeleport(targetId);
-            row2.AddChild(btn);
-        }
-
         worldPane.AddChild(topPanel);
 
         _searchResultsBar = new HBoxContainer
         {
             AnchorRight = 1,
             OffsetLeft = 10,
-            OffsetTop = 100,
+            OffsetTop = 66,
             OffsetRight = -110,
-            OffsetBottom = 130,
+            OffsetBottom = 96,
             Visible = false,
         };
         _searchResultsBar.AddThemeConstantOverride("separation", 6);
@@ -408,7 +430,7 @@ public partial class DioramaWorldController : Node3D
         _compass = new DioramaCompassControl
         {
             AnchorLeft = 1, AnchorRight = 1,
-            OffsetLeft = -96, OffsetTop = 102, OffsetRight = -10, OffsetBottom = 188,
+            OffsetLeft = -96, OffsetTop = 68, OffsetRight = -10, OffsetBottom = 154,
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         worldPane.AddChild(_compass);
@@ -720,7 +742,7 @@ public partial class DioramaWorldController : Node3D
 
     private void UpdateHudForRoom(WorldSnapshotPayload snapshot, RoomNodeProto room)
     {
-        var profile = BiomeVisualProfile.ForBiome(room.Biome);
+        var profile = BiomeVisualProfile.ForRoom(room);
         _roomTitleLabel.Text = $"{room.Name}  [{room.RoomId}]";
         string lightNote = room.Light < 0 ? $"Dark ({room.Light})" : "Lit";
         string shopNote = room.ShopId > 0 ? $" • Shop #{room.ShopId}" : "";
@@ -730,7 +752,7 @@ public partial class DioramaWorldController : Node3D
 
     private void ApplyBiomeMood(RoomNodeProto room)
     {
-        var profile = BiomeVisualProfile.ForBiome(room.Biome);
+        var profile = BiomeVisualProfile.ForRoom(room);
         var env = _worldEnv.Environment;
         float darkFactor = room.Light < -100 ? 0.68f : room.Light < 0 ? 0.85f : 1.0f;
 
@@ -778,6 +800,7 @@ public partial class DioramaWorldController : Node3D
     }
 
     private bool AnyTextInputHasFocus() =>
+        (_devToolsBar is not null && _devToolsBar.HasInputFocus) ||
         (_jumpInput is not null && _jumpInput.HasFocus()) ||
         (_terminalPanel is not null && _terminalPanel.HasInputFocus) ||
         (_conversationPanel is not null && _conversationPanel.HasInputFocus);
@@ -788,6 +811,7 @@ public partial class DioramaWorldController : Node3D
         {
             if (@event is InputEventKey esc && esc.Pressed && esc.Keycode == Key.Escape)
             {
+                _devToolsBar?.ReleaseInputFocus();
                 _jumpInput?.ReleaseFocus();
                 _terminalPanel?.ReleaseInputFocus();
                 _conversationPanel?.ReleaseInputFocus();
@@ -1044,6 +1068,7 @@ public partial class DioramaWorldController : Node3D
             }
         }
 
+        _renderer.UpdateCameraOcclusion(_camera.GlobalPosition);
         _compass.SetHeading(_currentOrbitRad, CardinalDirs[_orbitIndex]);
         _pitchBadge.Text = $"3/4 Diorama ({CardinalDirs[_orbitIndex]}-Up) • WASD Move • Q/E Orbit • Scroll Zoom";
     }
