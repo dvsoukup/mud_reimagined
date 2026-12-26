@@ -1,0 +1,31 @@
+# MUD: Reimagined — External Server & Realm Configuration Example
+#
+# Copy this file to ./config/realm.properties (or set MUD_CONFIG_PATH=/path/to/realm.properties)
+# to customize server and realm settings without recompiling.
+# Any environment variable (e.g., SERVER_PORT, DB_HOST, REALM_PVP_ENABLED) overrides values here.
+
+# Network binding
+server.host=0.0.0.0
+server.port=8085
+
+# PostgreSQL connection
+db.host=localhost
+db.port=5432
+db.name=mud_reimagined
+db.user=postgres
+db.password=postgres
+db.maxPoolSize=10
+
+# Realm gameplay rules (PvE by default)
+realm.pvpEnabled=false
+realm.corpseLootProtection=true
+realm.xpRateMultiplier=1.0
+realm.respawnRateMultiplier=1.0
+realm.combatRoundIntervalMs=4000
+realm.baseMovementIntervalMs=3000
+realm.corpseDecompositionSeconds=300
+
+# Persistence, observability & security
+realm.snapshotIntervalSeconds=60
+realm.maxMessagesPerSecond=20
+realm.requireTlsInProduction=true

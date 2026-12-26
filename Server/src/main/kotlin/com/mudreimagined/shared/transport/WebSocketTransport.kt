@@ -5,6 +5,8 @@ import com.mudreimagined.protocol.errorPayload
 import com.mudreimagined.protocol.eventEnvelope
 import com.mudreimagined.shared.bus.ClientEventContext
 import com.mudreimagined.shared.bus.MessageBus
+import com.mudreimagined.shared.security.PacketSecurityGuard
+import com.mudreimagined.shared.security.SecurityValidationResult
 import io.ktor.server.routing.Route
 import io.ktor.server.websocket.DefaultWebSocketServerSession
 import io.ktor.server.websocket.webSocket
@@ -14,19 +16,59 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.slf4j.LoggerFactory
+import org.slf4j.MDC
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * WebSocket transport layer accepting binary Protobuf [EventEnvelope] frames,
+ * validating every frame through [PacketSecurityGuard], and routing to [MessageBus].
+ *
+ * @param messageBus Abstract pub/sub and command dispatch message bus.
+ * @param packetSecurityGuard Per-session rate limiter, replay guard, and payload validator.
+ */
 class WebSocketTransport(
     private val messageBus: MessageBus,
+    private val packetSecurityGuard: PacketSecurityGuard = PacketSecurityGuard(),
 ) {
-    private val logger = LoggerFactory.getLogger(WebSocketTransport::class.java)
-    private val disconnectListeners = mutableListOf<(String) -> Unit>()
+    companion object {
+        private const val MDC_SESSION_ID = "sessionId"
+        private const val MDC_EVENT_TYPE = "eventType"
+        private const val ERROR_UNKNOWN_EVENT_TYPE = "UNKNOWN_EVENT_TYPE"
+        private const val EVENT_SYSTEM_ERROR = "system.error"
+    }
 
+    private val logger = LoggerFactory.getLogger(WebSocketTransport::class.java)
+    private val connectListeners = mutableListOf<(String) -> Unit>()
+    private val disconnectListeners = mutableListOf<(String) -> Unit>()
+    private val messageProcessedListeners = mutableListOf<() -> Unit>()
+    private val messageRejectedListeners = mutableListOf<() -> Unit>()
+
+    /** Registers a callback invoked whenever a WebSocket client connects. */
+    fun onSessionConnected(listener: (String) -> Unit) {
+        connectListeners.add(listener)
+    }
+
+    /** Registers a callback invoked whenever a WebSocket client disconnects. */
     fun onSessionDisconnected(listener: (String) -> Unit) {
         disconnectListeners.add(listener)
     }
 
+    /** Registers a callback invoked whenever an incoming binary frame is accepted and dispatched. */
+    fun onMessageProcessed(listener: () -> Unit) {
+        messageProcessedListeners.add(listener)
+    }
+
+    /** Registers a callback invoked whenever an incoming binary frame is rejected by security validation. */
+    fun onMessageRejected(listener: () -> Unit) {
+        messageRejectedListeners.add(listener)
+    }
+
+    /**
+     * Installs the `/ws` WebSocket endpoint on the Ktor routing tree.
+     *
+     * @param route Ktor routing root.
+     */
     fun installRoutes(route: Route) {
         route.webSocket("/ws") {
             handleSession(this)
@@ -44,7 +86,9 @@ class WebSocketTransport(
             subscriptions = subscriptions,
         )
 
+        MDC.put(MDC_SESSION_ID, sessionId)
         logger.info("Client connected: sessionId={}", sessionId)
+        connectListeners.forEach { listener -> runCatching { listener(sessionId) } }
         try {
             // Subscribe every connected client to global and its own private session stream
             context.subscribe("global")
@@ -60,29 +104,42 @@ class WebSocketTransport(
         } finally {
             subscriptions.values.forEach { it.cancel() }
             subscriptions.clear()
+            packetSecurityGuard.clearSession(sessionId)
             disconnectListeners.forEach { listener ->
                 runCatching { listener(sessionId) }
             }
             logger.info("Client disconnected: sessionId={}", sessionId)
+            MDC.remove(MDC_EVENT_TYPE)
+            MDC.remove(MDC_SESSION_ID)
         }
     }
 
     private suspend fun handleBinaryFrame(context: ClientEventContext, bytes: ByteArray) {
-        val envelope = try {
-            EventEnvelope.parseFrom(bytes)
-        } catch (ex: Exception) {
-            sendError(context, "INVALID_ENVELOPE", "Failed to parse Protobuf EventEnvelope", "")
-            return
+        val validation = packetSecurityGuard.validateRawFrame(context.sessionId, bytes)
+        val envelope = when (validation) {
+            is SecurityValidationResult.Rejected -> {
+                messageRejectedListeners.forEach { listener -> runCatching { listener() } }
+                sendError(context, validation.code, validation.message, "")
+                return
+            }
+            is SecurityValidationResult.Allowed -> validation.envelope
         }
 
-        val handled = messageBus.dispatch(context, envelope)
-        if (!handled) {
-            sendError(
-                context = context,
-                code = "UNKNOWN_EVENT_TYPE",
-                message = "No handler registered for event type '${envelope.type}'",
-                correlationId = envelope.correlationId,
-            )
+        MDC.put(MDC_SESSION_ID, context.sessionId)
+        MDC.put(MDC_EVENT_TYPE, envelope.type)
+        try {
+            messageProcessedListeners.forEach { listener -> runCatching { listener() } }
+            val handled = messageBus.dispatch(context, envelope)
+            if (!handled) {
+                sendError(
+                    context = context,
+                    code = ERROR_UNKNOWN_EVENT_TYPE,
+                    message = "No handler registered for event type '${envelope.type}'",
+                    correlationId = envelope.correlationId,
+                )
+            }
+        } finally {
+            MDC.remove(MDC_EVENT_TYPE)
         }
     }
 
@@ -98,7 +155,7 @@ class WebSocketTransport(
         }
 
         val response = eventEnvelope {
-            type = "system.error"
+            type = EVENT_SYSTEM_ERROR
             payload = error.toByteString()
             timestampEpochMs = System.currentTimeMillis()
             this.correlationId = correlationId

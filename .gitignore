@@ -11,6 +11,8 @@ Thumbs.db
 .env
 .env.local
 .env.*.local
+Server/config/realm.properties
+Server/config/realm.conf
 
 # Build / Dependencies
 bin/

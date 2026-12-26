@@ -115,6 +115,7 @@ class PlayerCharacter(
     var bankCopper: Long = 0L
     var briefMode: Boolean = false
     var kills: Int = 0
+    var persistedPlayerId: Int? = null
 
     val isUnconscious: Boolean get() = currentHp <= 0 && currentHp > DEFAULT_DEATH_HP
     val isDead: Boolean get() = currentHp <= DEFAULT_DEATH_HP
