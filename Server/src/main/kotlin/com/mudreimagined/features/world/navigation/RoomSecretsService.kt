@@ -44,6 +44,7 @@ class RoomSecretsService {
     ).groupBy { it.roomId }
 
     private val revealedBySession = ConcurrentHashMap<String, MutableSet<String>>()
+    private val revealedAtBySession = ConcurrentHashMap<String, MutableMap<String, Long>>()
 
     fun getHiddenExitsForRoom(roomId: String): List<HiddenExitDefinition> =
         hiddenByRoom[roomId] ?: emptyList()
@@ -63,9 +64,15 @@ class RoomSecretsService {
         return getRevealedHiddenExits(sessionId, roomId).firstOrNull { it.direction == dir }
     }
 
-    fun tryReveal(sessionId: String, roomId: String, triggerKind: String): List<HiddenExitDefinition> {
+    fun tryReveal(
+        sessionId: String,
+        roomId: String,
+        triggerKind: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<HiddenExitDefinition> {
         val hidden = hiddenByRoom[roomId] ?: return emptyList()
         val set = revealedBySession.computeIfAbsent(sessionId) { ConcurrentHashMap.newKeySet() }
+        val timestamps = revealedAtBySession.computeIfAbsent(sessionId) { ConcurrentHashMap() }
         val newlyRevealed = mutableListOf<HiddenExitDefinition>()
 
         for (def in hidden) {
@@ -74,14 +81,62 @@ class RoomSecretsService {
             val matches = triggerKind == "any" || def.unlockKind.equals(triggerKind, ignoreCase = true)
             if (matches) {
                 set.add(k)
+                timestamps[k] = nowMs
                 newlyRevealed.add(def)
             }
         }
         return newlyRevealed
     }
 
+    /**
+     * Re-conceals all revealed secret exits whose discovery timestamp is at least [maxAgeMs] old.
+     *
+     * @param maxAgeMs Elapsed milliseconds before a revealed secret exit resets to hidden.
+     * @param nowMs Current epoch timestamp in milliseconds.
+     * @return Number of secret exit revelations reset across all sessions.
+     */
+    fun resetRevealedExitsOlderThan(maxAgeMs: Long, nowMs: Long = System.currentTimeMillis()): Int {
+        var resetCount = 0
+        for ((sessionId, timestamps) in revealedAtBySession) {
+            val revealedSet = revealedBySession[sessionId] ?: continue
+            val expiredKeys = timestamps.entries
+                .filter { (_, revealedAt) -> (nowMs - revealedAt) >= maxAgeMs }
+                .map { it.key }
+            for (k in expiredKeys) {
+                if (revealedSet.remove(k)) {
+                    resetCount++
+                }
+                timestamps.remove(k)
+            }
+        }
+        return resetCount
+    }
+
+    /**
+     * Re-conceals all revealed secret exits in [roomId] across every active session.
+     *
+     * @param roomId Room identifier to reset.
+     * @return Number of secret exit revelations reset.
+     */
+    fun resetRevealedExitsForRoom(roomId: String): Int {
+        val prefix = "${roomId.trim()}:"
+        var resetCount = 0
+        for ((sessionId, revealedSet) in revealedBySession) {
+            val toRemove = revealedSet.filter { it.startsWith(prefix) }
+            val timestamps = revealedAtBySession[sessionId]
+            for (k in toRemove) {
+                if (revealedSet.remove(k)) {
+                    resetCount++
+                }
+                timestamps?.remove(k)
+            }
+        }
+        return resetCount
+    }
+
     fun clearSession(sessionId: String) {
         revealedBySession.remove(sessionId)
+        revealedAtBySession.remove(sessionId)
     }
 
     private fun key(roomId: String, direction: String): String = "${roomId.trim()}:${direction.trim().uppercase()}"

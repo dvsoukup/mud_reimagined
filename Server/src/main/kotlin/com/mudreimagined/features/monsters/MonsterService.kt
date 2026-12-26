@@ -5,10 +5,13 @@ import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.items.RoomGroundRepository
 import com.mudreimagined.features.magic.ActiveSpellEffect
 import com.mudreimagined.features.world.navigation.RoomData
+import com.mudreimagined.features.world.navigation.RoomEntityData
 import com.mudreimagined.features.world.navigation.WorldRepository
+import com.mudreimagined.shared.config.RealmGameplayConfig
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlin.random.Random
 
 enum class MobType(val wireKey: String, val displayName: String) {
@@ -83,6 +86,7 @@ data class MonsterInstance(
     val carriedItems: MutableList<ItemInstance> = mutableListOf(),
     var carriedCopper: Long = 0L,
     val activeSpells: MutableList<ActiveSpellEffect> = mutableListOf(),
+    val regenTimeSeconds: Int = RoomEntityData.DEFAULT_REGEN_TIME_SECONDS,
 ) {
     val isAlive: Boolean get() = currentHp > 0
 
@@ -107,12 +111,14 @@ data class PendingRespawn(
     val hostile: Boolean,
     val artKey: String,
     val respawnAtMs: Long,
+    val regenTimeSeconds: Int = RoomEntityData.DEFAULT_REGEN_TIME_SECONDS,
 )
 
 class MonsterService(
     private val worldRepository: WorldRepository,
     private val itemCatalog: ItemCatalogRepository,
     private val groundRepository: RoomGroundRepository,
+    private val gameplayConfig: RealmGameplayConfig = RealmGameplayConfig(),
 ) {
     private val monstersByRoom = ConcurrentHashMap<String, MutableList<MonsterInstance>>()
     private val initializedRooms = ConcurrentHashMap.newKeySet<String>()
@@ -120,6 +126,10 @@ class MonsterService(
 
     companion object {
         const val DEFAULT_RESPAWN_DELAY_MS = 90_000L
+        const val MIN_RESPAWN_DELAY_MS = 1_000L
+        const val MILLIS_PER_SECOND = 1_000L
+        const val DEFAULT_ROOM_SPAWN_CAP = 15
+        const val DEFAULT_AREA_SPAWN_CAP = 200
     }
 
     fun getMonstersInRoom(roomId: String): List<MonsterInstance> {
@@ -148,12 +158,50 @@ class MonsterService(
         val list = monstersByRoom.computeIfAbsent(roomId) { mutableListOf() }
         synchronized(list) {
             for (ent in room.entities) {
-                list.add(spawnFromEntity(room, ent.entityId, ent.name, ent.hostile, ent.artKey))
+                list.add(spawnFromEntity(room, ent.entityId, ent.name, ent.hostile, ent.artKey, ent.regenTimeSeconds))
             }
         }
     }
 
-    fun handleMonsterKilled(monster: MonsterInstance): Pair<List<ItemInstance>, Long> {
+    /**
+     * Computes the effective respawn delay in milliseconds for a monster with [regenTimeSeconds],
+     * scaled by [RealmGameplayConfig.respawnRateMultiplier].
+     *
+     * @param regenTimeSeconds Monster template regeneration time in seconds.
+     * @return Effective respawn delay in milliseconds, at least [MIN_RESPAWN_DELAY_MS].
+     */
+    fun calculateRespawnDelayMs(regenTimeSeconds: Int): Long {
+        val baseDelayMs = if (regenTimeSeconds > 0) {
+            regenTimeSeconds.toLong() * MILLIS_PER_SECOND
+        } else {
+            DEFAULT_RESPAWN_DELAY_MS
+        }
+        val multiplier = gameplayConfig.respawnRateMultiplier.coerceAtLeast(0.01)
+        return (baseDelayMs / multiplier).roundToLong().coerceAtLeast(MIN_RESPAWN_DELAY_MS)
+    }
+
+    /**
+     * Counts all currently alive monster instances in rooms belonging to [mapNumber].
+     *
+     * @param mapNumber Area / map number to count.
+     * @return Total alive monsters in the area.
+     */
+    fun countAliveMonstersInArea(mapNumber: Int): Int {
+        var count = 0
+        for ((roomId, list) in monstersByRoom) {
+            val room = worldRepository.getRoom(roomId) ?: continue
+            if (room.mapNumber != mapNumber) continue
+            synchronized(list) {
+                count += list.count { it.isAlive }
+            }
+        }
+        return count
+    }
+
+    fun handleMonsterKilled(
+        monster: MonsterInstance,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<List<ItemInstance>, Long> {
         val list = monstersByRoom[monster.roomId]
         if (list != null) {
             synchronized(list) {
@@ -163,13 +211,14 @@ class MonsterService(
         // Drop carried loot & coins onto the room floor
         val droppedItems = monster.carriedItems.toList()
         for (item in droppedItems) {
-            groundRepository.addItem(monster.roomId, item)
+            groundRepository.addItem(monster.roomId, item, nowMs)
         }
         val droppedCopper = monster.carriedCopper
         if (droppedCopper > 0L) {
             groundRepository.addCopper(monster.roomId, droppedCopper)
         }
-        // Schedule respawn in home room
+        // Schedule respawn in home room respecting regenTimeSeconds & respawnRateMultiplier
+        val delayMs = calculateRespawnDelayMs(monster.regenTimeSeconds)
         pendingRespawns.add(
             PendingRespawn(
                 roomId = monster.homeRoomId,
@@ -177,24 +226,46 @@ class MonsterService(
                 name = monster.name,
                 hostile = monster.hostile,
                 artKey = monster.artKey,
-                respawnAtMs = System.currentTimeMillis() + DEFAULT_RESPAWN_DELAY_MS,
+                respawnAtMs = nowMs + delayMs,
+                regenTimeSeconds = monster.regenTimeSeconds,
             ),
         )
         return droppedItems to droppedCopper
     }
 
-    fun processRespawns(nowMs: Long = System.currentTimeMillis()): List<MonsterInstance> {
+    fun processRespawns(
+        nowMs: Long = System.currentTimeMillis(),
+        roomSpawnCap: Int = DEFAULT_ROOM_SPAWN_CAP,
+        areaSpawnCap: Int = DEFAULT_AREA_SPAWN_CAP,
+    ): List<MonsterInstance> {
         val spawned = mutableListOf<MonsterInstance>()
         val due = pendingRespawns.filter { it.respawnAtMs <= nowMs }
         for (entry in due) {
-            if (!pendingRespawns.remove(entry)) continue
-            val room = worldRepository.getRoom(entry.roomId) ?: continue
+            val room = worldRepository.getRoom(entry.roomId)
+            if (room == null) {
+                pendingRespawns.remove(entry)
+                continue
+            }
             val list = monstersByRoom.computeIfAbsent(entry.roomId) { mutableListOf() }
+            val areaAlive = countAliveMonstersInArea(room.mapNumber)
+            if (areaAlive >= areaSpawnCap) {
+                continue
+            }
             synchronized(list) {
-                if (list.size < 15) {
-                    val m = spawnFromEntity(room, entry.entityId, entry.name, entry.hostile, entry.artKey)
-                    list.add(m)
-                    spawned.add(m)
+                val roomAlive = list.count { it.isAlive }
+                if (roomAlive < roomSpawnCap) {
+                    if (pendingRespawns.remove(entry)) {
+                        val m = spawnFromEntity(
+                            room,
+                            entry.entityId,
+                            entry.name,
+                            entry.hostile,
+                            entry.artKey,
+                            entry.regenTimeSeconds,
+                        )
+                        list.add(m)
+                        spawned.add(m)
+                    }
                 }
             }
         }
@@ -233,6 +304,7 @@ class MonsterService(
         name: String,
         hostile: Boolean,
         artKey: String,
+        regenTimeSeconds: Int = RoomEntityData.DEFAULT_REGEN_TIME_SECONDS,
     ): MonsterInstance {
         val lower = name.lowercase()
         val isGuard = lower.contains("guard") || lower.contains("knight") || lower.contains("constable") || lower.contains("watchman")
@@ -296,6 +368,7 @@ class MonsterService(
             isStationary = !hostile && !isGuard,
             carriedItems = carried,
             carriedCopper = copper,
+            regenTimeSeconds = regenTimeSeconds,
         )
     }
 }

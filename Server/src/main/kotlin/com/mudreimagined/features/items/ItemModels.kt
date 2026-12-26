@@ -86,6 +86,8 @@ data class ItemInstance(
     val template: ItemTemplate,
     var remainingUses: Int = template.maxUses,
     var isLit: Boolean = false,
+    val isPermanent: Boolean = false,
+    var droppedAtMs: Long = 0L,
 )
 
 object CurrencyHelper {
@@ -213,8 +215,8 @@ class RoomGroundRepository(
     init {
         // Seed a couple of atmospheric starter items at Silvermere East Gate so players can immediately test get/equip/drop
         val startState = getOrCreate("1/1382")
-        itemCatalog.createInstance(20)?.let { startState.items.add(it) } // torch
-        itemCatalog.createInstance(21)?.let { startState.items.add(it) } // minor healing potion
+        itemCatalog.createInstance(20)?.let { startState.items.add(it.copy(isPermanent = true)) } // torch
+        itemCatalog.createInstance(21)?.let { startState.items.add(it.copy(isPermanent = true)) } // minor healing potion
         startState.copper = 35L
     }
 
@@ -223,13 +225,53 @@ class RoomGroundRepository(
 
     fun get(roomId: String): RoomGroundState? = groundByRoom[roomId]
 
-    fun addItem(roomId: String, item: ItemInstance) {
+    /**
+     * Returns all room IDs currently tracked with ground state.
+     */
+    fun allRoomIds(): Set<String> = groundByRoom.keys.toSet()
+
+    fun addItem(roomId: String, item: ItemInstance, nowMs: Long = System.currentTimeMillis()) {
+        if (!item.isPermanent && item.droppedAtMs == 0L) {
+            item.droppedAtMs = nowMs
+        }
         val state = getOrCreate(roomId)
         synchronized(state) {
-            if (state.items.size < 17) {
+            if (state.items.size < MAX_GROUND_ITEMS_PER_ROOM) {
                 state.items.add(item)
             }
         }
+    }
+
+    /**
+     * Removes expired temporary (non-permanent) ground items across all rooms.
+     *
+     * @param nowMs Current epoch timestamp in milliseconds.
+     * @param maxAgeMs Maximum lifetime in milliseconds before a temporary item decays.
+     * @return Map of room ID to the list of decayed items removed from that room.
+     */
+    fun removeExpiredTemporaryItems(nowMs: Long, maxAgeMs: Long): Map<String, List<ItemInstance>> {
+        val removedByRoom = LinkedHashMap<String, List<ItemInstance>>()
+        for ((roomId, state) in groundByRoom) {
+            val expired = mutableListOf<ItemInstance>()
+            synchronized(state) {
+                val iterator = state.items.iterator()
+                while (iterator.hasNext()) {
+                    val item = iterator.next()
+                    if (!item.isPermanent && item.droppedAtMs > 0L && (nowMs - item.droppedAtMs) >= maxAgeMs) {
+                        expired.add(item)
+                        iterator.remove()
+                    }
+                }
+            }
+            if (expired.isNotEmpty()) {
+                removedByRoom[roomId] = expired
+            }
+        }
+        return removedByRoom
+    }
+
+    companion object {
+        const val MAX_GROUND_ITEMS_PER_ROOM = 17
     }
 
     fun addCopper(roomId: String, copper: Long) {

@@ -12,7 +12,12 @@ data class RoomEntityData(
     val name: String,
     val hostile: Boolean,
     val artKey: String,
-)
+    val regenTimeSeconds: Int = DEFAULT_REGEN_TIME_SECONDS,
+) {
+    companion object {
+        const val DEFAULT_REGEN_TIME_SECONDS = 90
+    }
+}
 
 data class RoomData(
     val id: String,

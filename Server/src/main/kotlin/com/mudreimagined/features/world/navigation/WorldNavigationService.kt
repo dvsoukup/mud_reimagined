@@ -1,9 +1,12 @@
 package com.mudreimagined.features.world.navigation
 
+import com.mudreimagined.features.character.CharacterFormulas
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.commands.RoomFormatter
 import com.mudreimagined.features.items.RoomGroundRepository
 import com.mudreimagined.features.monsters.MonsterService
+import com.mudreimagined.features.world.tick.MovementCooldownTracker
+import com.mudreimagined.features.world.tick.MovementSpeedCalculator
 import com.mudreimagined.protocol.MoveDeniedPayload
 import com.mudreimagined.protocol.SearchRoomsResponse
 import com.mudreimagined.protocol.WorldSnapshotPayload
@@ -26,6 +29,8 @@ sealed class MoveOutcome {
 interface WorldNavigationService {
     fun enterWorld(sessionId: String, requestedRoomId: String): WorldSnapshotPayload
     fun move(sessionId: String, rawDirection: String): MoveOutcome
+    fun move(sessionId: String, rawDirection: String, bypassCooldown: Boolean): MoveOutcome =
+        move(sessionId, rawDirection)
     fun searchRooms(query: String, maxResults: Int = 20): SearchRoomsResponse
     fun getWorldStats(): Map<String, Any>
     fun clearSession(sessionId: String)
@@ -37,11 +42,15 @@ class DefaultWorldNavigationService(
     private val groundRepository: RoomGroundRepository? = null,
     private val characterService: CharacterService? = null,
     private val roomSecretsService: RoomSecretsService? = null,
+    private val movementSpeedCalculator: MovementSpeedCalculator = MovementSpeedCalculator(),
+    private val movementCooldownTracker: MovementCooldownTracker? = null,
 ) : WorldNavigationService {
 
     companion object {
         const val DEFAULT_START_ROOM = "1/1382" // Silvermere East Gate (Approach A starting landmark)
         const val STREAM_RADIUS_HOPS = 4
+        private const val MILLIS_PER_SECOND = 1_000.0
+        private const val MIN_REPORTED_COOLDOWN_SECONDS = 0.1
 
         private val DIR_OFFSETS = mapOf(
             "N" to Triple(0, 0, -1),
@@ -72,7 +81,10 @@ class DefaultWorldNavigationService(
         return buildSnapshot(sessionId, room, "Entered ${room.name} [${room.id}].")
     }
 
-    override fun move(sessionId: String, rawDirection: String): MoveOutcome {
+    override fun move(sessionId: String, rawDirection: String): MoveOutcome =
+        move(sessionId, rawDirection, bypassCooldown = false)
+
+    override fun move(sessionId: String, rawDirection: String, bypassCooldown: Boolean): MoveOutcome {
         val dir = rawDirection.trim().uppercase()
         val currentId = sessionRooms[sessionId] ?: DEFAULT_START_ROOM
         val currentRoom = worldRepository.getRoom(currentId)
@@ -84,6 +96,21 @@ class DefaultWorldNavigationService(
                     targetMapNumber = 1
                 },
             )
+
+        if (!bypassCooldown && movementCooldownTracker != null) {
+            val remainingMs = movementCooldownTracker.remainingCooldownMs(sessionId)
+            if (remainingMs > MovementCooldownTracker.NO_COOLDOWN_MS) {
+                val seconds = (remainingMs / MILLIS_PER_SECOND).coerceAtLeast(MIN_REPORTED_COOLDOWN_SECONDS)
+                return MoveOutcome.Denied(
+                    moveDeniedPayload {
+                        direction = dir
+                        reason = "You are moving too fast! Wait %.1fs before moving again.".format(seconds)
+                        isRoadblock = false
+                        targetMapNumber = currentRoom.mapNumber
+                    },
+                )
+            }
+        }
 
         val standardExit = currentRoom.exits[dir]
         val revealedSecret = if (standardExit == null) roomSecretsService?.findUnlockedExit(sessionId, currentRoom.id, dir) else null
@@ -113,6 +140,20 @@ class DefaultWorldNavigationService(
             )
 
         sessionRooms[sessionId] = nextRoom.id
+        if (!bypassCooldown && movementCooldownTracker != null && movementCooldownTracker.enabled) {
+            val player = characterService?.getCharacter(sessionId)
+            val agility = player?.effectiveStats()?.agility ?: MovementSpeedCalculator.BASELINE_AGILITY
+            val encumPct = if (player != null) {
+                val stats = player.effectiveStats()
+                val curEncum = CharacterFormulas.calculateCurrentEncumbrance(player)
+                val maxEncum = CharacterFormulas.calculateMaxEncumbrance(stats.strength)
+                CharacterFormulas.calculateEncumbrancePercent(curEncum, maxEncum)
+            } else {
+                MovementSpeedCalculator.MIN_ENCUMBRANCE_PERCENT
+            }
+            val cooldownMs = movementSpeedCalculator.calculateCooldownMs(agility, encumPct)
+            movementCooldownTracker.recordMove(sessionId, cooldownMs)
+        }
         return MoveOutcome.Success(buildSnapshot(sessionId, nextRoom, "Moved $dir to ${nextRoom.name} [${nextRoom.id}]."))
     }
 
@@ -141,6 +182,7 @@ class DefaultWorldNavigationService(
     override fun clearSession(sessionId: String) {
         sessionRooms.remove(sessionId)
         roomSecretsService?.clearSession(sessionId)
+        movementCooldownTracker?.clearSession(sessionId)
     }
 
     private fun buildSnapshot(sessionId: String, center: RoomData, statusMessage: String): WorldSnapshotPayload {
