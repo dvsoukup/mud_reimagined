@@ -8,6 +8,8 @@ config_version=5
 config/name="MUD: Reimagined"
 run/main_scene="res://src/features/world/diorama/DioramaWorldScene.tscn"
 config/features=PackedStringArray("4.3", "C#", "Forward Plus")
+config/icon="res://assets/icon.png"
+config/windows_native_icon="res://assets/icon.ico"
 
 [dotnet]
 
