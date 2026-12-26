@@ -88,14 +88,16 @@ class GameEngineTest {
     }
 
     @Test
-    fun `currency helper converts copper across all five MajorMUD denominations`() {
-        val coins = CurrencyHelper.breakdown(1_020_345L)
-        assertEquals(1L, coins.runic)
-        assertEquals(2L, coins.platinum)
-        assertEquals(3L, coins.gold)
-        assertEquals(4L, coins.silver)
-        assertEquals(5L, coins.copper)
-        assertEquals(1_020_345L, coins.totalCopper)
+    fun `currency helper converts copper across all six 100-to-1 denominations`() {
+        val total = 10_203_040_506L
+        val coins = CurrencyHelper.breakdown(total)
+        assertEquals(1L, coins.iridium)
+        assertEquals(2L, coins.runic)
+        assertEquals(3L, coins.platinum)
+        assertEquals(4L, coins.gold)
+        assertEquals(5L, coins.silver)
+        assertEquals(6L, coins.copper)
+        assertEquals(total, coins.totalCopper)
     }
 
     @Test

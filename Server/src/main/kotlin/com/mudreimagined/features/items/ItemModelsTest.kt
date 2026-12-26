@@ -8,8 +8,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Unit tests for [WeaponStyle], [CurrencyHelper], [InMemoryItemCatalogRepository],
- * and [RoomGroundRepository].
+ * Unit tests for [WeaponStyle], 6-tier 100:1 [CurrencyHelper], [CurrencyTier],
+ * [InMemoryItemCatalogRepository], and [RoomGroundRepository].
  */
 class ItemModelsTest {
 
@@ -23,6 +23,7 @@ class ItemModelsTest {
         private const val OVERFLOW_ITEM_COUNT = 20
         private const val SAMPLE_COPPER_DROP = 250L
         private const val NEGATIVE_COPPER = -50L
+        private const val SIX_TIER_SAMPLE_COPPER = 10_203_040_506L // 1I 2R 3P 4G 5S 6C
     }
 
     /**
@@ -35,6 +36,34 @@ class ItemModelsTest {
             assertTrue(style.normalVerbs.contains(style.pickVerb(isCrit = false, rng = rng)))
             assertTrue(style.critVerbs.contains(style.pickVerb(isCrit = true, rng = rng)))
         }
+    }
+
+    /**
+     * Verifies exact 6-tier 100:1 denomination ratios from Copper (1) through Iridium (10,000,000,000).
+     */
+    @Test
+    fun `CurrencyHelper enforces exact 6-tier 100-to-1 ratios from Copper to Iridium`() {
+        assertEquals(1L, CurrencyHelper.COPPER_PER_COPPER)
+        assertEquals(100L, CurrencyHelper.COPPER_PER_SILVER)
+        assertEquals(10_000L, CurrencyHelper.COPPER_PER_GOLD)
+        assertEquals(1_000_000L, CurrencyHelper.COPPER_PER_PLATINUM)
+        assertEquals(100_000_000L, CurrencyHelper.COPPER_PER_RUNIC)
+        assertEquals(10_000_000_000L, CurrencyHelper.COPPER_PER_IRIDIUM)
+
+        val coins = CurrencyHelper.breakdown(SIX_TIER_SAMPLE_COPPER)
+        assertEquals(1L, coins.iridium)
+        assertEquals(2L, coins.runic)
+        assertEquals(3L, coins.platinum)
+        assertEquals(4L, coins.gold)
+        assertEquals(5L, coins.silver)
+        assertEquals(6L, coins.copper)
+        assertEquals(SIX_TIER_SAMPLE_COPPER, coins.totalCopper)
+
+        assertEquals(
+            "1 iridium sovereign, 2 runic coins, 3 platinum pieces, 4 gold crowns, 5 silver nobles, 6 copper farthings",
+            coins.formatText(),
+        )
+        assertEquals("1I 2R 3P 4G 5S 6C", coins.formatShort())
     }
 
     /**
@@ -52,6 +81,30 @@ class ItemModelsTest {
         )
         assertEquals("1 gold crown, 2 silver nobles, 1 copper farthing", mixed.formatText())
         assertEquals("1G 2S 1C", mixed.formatShort())
+    }
+
+    /**
+     * Verifies [CurrencyHelper.parseCurrency] and [CurrencyHelper.convert] across all 6 denominations.
+     */
+    @Test
+    fun `CurrencyHelper parses multi-tier strings and converts denominations`() {
+        assertEquals(SIX_TIER_SAMPLE_COPPER, CurrencyHelper.parseCurrency("1I 2R 3P 4G 5S 6C"))
+        assertEquals(
+            CurrencyHelper.COPPER_PER_IRIDIUM * 2L + CurrencyHelper.COPPER_PER_GOLD * 5L,
+            CurrencyHelper.parseCurrency("2 iridium, 5 gold"),
+        )
+        assertEquals(250L, CurrencyHelper.parseCurrency("250"))
+        assertNull(CurrencyHelper.parseCurrency(""))
+        assertNull(CurrencyHelper.parseCurrency("50 bananas"))
+        assertNull(CurrencyHelper.parseCurrency("-10"))
+
+        val (goldFromPlat, rem1) = CurrencyHelper.convert(3L, CurrencyTier.PLATINUM, CurrencyTier.GOLD)
+        assertEquals(300L, goldFromPlat)
+        assertEquals(0L, rem1)
+
+        val (goldFromSilver, rem2) = CurrencyHelper.convert(250L, CurrencyTier.SILVER, CurrencyTier.GOLD)
+        assertEquals(2L, goldFromSilver)
+        assertEquals(50L * CurrencyHelper.COPPER_PER_SILVER, rem2)
     }
 
     /**

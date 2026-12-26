@@ -8,6 +8,8 @@ import com.mudreimagined.features.character.PlayerRepository
 import com.mudreimagined.features.character.PostgresPlayerRepository
 import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.combat.CombatService
+import com.mudreimagined.features.items.ContainerService
+import com.mudreimagined.features.items.DefaultContainerService
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.ItemCatalogRepository
 import com.mudreimagined.features.items.RoomGroundRepository
@@ -22,6 +24,7 @@ import org.koin.dsl.module
 
 val gameEngineModule = module {
     single<ItemCatalogRepository> { InMemoryItemCatalogRepository() }
+    single<ContainerService> { DefaultContainerService() }
     single { RoomGroundRepository(get()) }
     single<SpellCatalogRepository> { InMemorySpellCatalogRepository() }
     single<CharacterCatalogRepository> { InMemoryCharacterCatalogRepository() }
@@ -35,7 +38,7 @@ val gameEngineModule = module {
     single { CombatService(get(), get(), get(), get(), get()) }
     single { ChatService(get(), get(), get(), get()) }
     single { RoomFormatter(get(), get(), get(), get(), get(), get()) }
-    single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), getOrNull()) }
+    single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), getOrNull(), getOrNull(), getOrNull(), getOrNull()) }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }
     single { WorldTickEngine(get(), get(), get(), get(), get(), get(), getOrNull()) }
 }

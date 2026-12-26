@@ -269,6 +269,8 @@ class CharacterServiceTest {
         val (service, _) = createService()
         val itemCatalog = InMemoryItemCatalogRepository()
         val player = service.getOrCreateCharacter(FIRST_SESSION_ID)
+        // Ensure strength meets battle axe strReq (70)
+        player.baseStats = player.baseStats.copy(strength = 75)
 
         val buckler = itemCatalog.createInstance(BUCKLER_ITEM_ID)!!
         val battleAxe = itemCatalog.createInstance(TWO_HANDED_AXE_ITEM_ID)!!
@@ -300,6 +302,66 @@ class CharacterServiceTest {
     }
 
     /**
+     * Verifies multi-slot rings (finger_left/finger_right), multi-slot wrists (wrist_left/wrist_right),
+     * and enforcement of strReq, allowedClassIds, and allowedRaceIds on equip.
+     */
+    @Test
+    fun `equipItem supports dual finger and wrist slots and enforces stat, class, and race restrictions`() {
+        val (service, _) = createService()
+        val itemCatalog = InMemoryItemCatalogRepository()
+        val player = service.getOrCreateCharacter(FIRST_SESSION_ID) // Human (1) Paladin (6), STR=60
+
+        val ring1 = itemCatalog.createInstance(19)!! // silver ring of warding
+        val ring2 = itemCatalog.createInstance(43)!! // emerald signet ring
+        val bracer1 = itemCatalog.createInstance(42)!! // bronze bracer
+        val bracer2 = itemCatalog.createInstance(42)!! // bronze bracer
+        val heavyAxe = itemCatalog.createInstance(TWO_HANDED_AXE_ITEM_ID)!! // strReq = 70
+        val mageOnlyRobe = com.mudreimagined.features.items.ItemInstance(
+            template = com.mudreimagined.features.items.ItemTemplate(
+                id = 901,
+                name = "archmage vestment",
+                description = "Mage-only vestment.",
+                itemType = com.mudreimagined.features.items.ItemType.ARMOR,
+                wearSlot = WearSlot.TORSO,
+                allowedClassIds = setOf(MAGE_CLASS_ID),
+            ),
+        )
+        val elfOnlyHelm = com.mudreimagined.features.items.ItemInstance(
+            template = com.mudreimagined.features.items.ItemTemplate(
+                id = 902,
+                name = "elven circlet",
+                description = "Elf-only circlet.",
+                itemType = com.mudreimagined.features.items.ItemType.ARMOR,
+                wearSlot = WearSlot.HEAD,
+                allowedRaceIds = setOf(InMemoryCharacterCatalogRepository.RACE_ID_ELF),
+            ),
+        )
+
+        player.inventory.addAll(listOf(ring1, ring2, bracer1, bracer2, heavyAxe, mageOnlyRobe, elfOnlyHelm))
+
+        // Equipping two rings fills finger_left then finger_right without overwriting
+        assertTrue(service.equipItem(player, "silver ring of warding").isSuccess)
+        assertTrue(service.equipItem(player, "emerald signet ring").isSuccess)
+        assertEquals(ring1.instanceId, player.equipped[WearSlot.SLOT_FINGER_LEFT]?.instanceId)
+        assertEquals(ring2.instanceId, player.equipped[WearSlot.SLOT_FINGER_RIGHT]?.instanceId)
+
+        // Equipping two wrist items fills wrist_left then wrist_right without overwriting
+        assertTrue(service.equipItem(player, "bronze bracer").isSuccess)
+        assertTrue(service.equipItem(player, "bronze bracer").isSuccess)
+        assertEquals(bracer1.instanceId, player.equipped[WearSlot.SLOT_WRIST_LEFT]?.instanceId)
+        assertEquals(bracer2.instanceId, player.equipped[WearSlot.SLOT_WRIST_RIGHT]?.instanceId)
+
+        // Strength requirement failure (60 < 70)
+        assertTrue(service.equipItem(player, "battle axe").isFailure)
+
+        // Class restriction failure (Paladin != Mage)
+        assertTrue(service.equipItem(player, "archmage vestment").isFailure)
+
+        // Race restriction failure (Human != Elf)
+        assertTrue(service.equipItem(player, "elven circlet").isFailure)
+    }
+
+    /**
      * Verifies consumables restore HP/Mana, cure poison, and scrolls teach new spells once.
      */
     @Test
@@ -307,6 +369,8 @@ class CharacterServiceTest {
         val (service, _) = createService()
         val itemCatalog = InMemoryItemCatalogRepository()
         val player = service.getOrCreateCharacter(FIRST_SESSION_ID)
+        // Ensure strength meets battle axe strReq (70)
+        player.baseStats = player.baseStats.copy(strength = 75)
 
         player.currentHp = (player.maxHp - DAMAGED_HP_OFFSET).coerceAtLeast(1)
         player.currentMana = (player.maxMana - SPENT_MANA_OFFSET).coerceAtLeast(0)

@@ -38,7 +38,7 @@ enum class WearSlot(val slotId: String, val displayName: String) {
     TWO_HANDED("weapon", "Two Handed"),
     HEAD("worn-2", "Head"),
     HANDS("worn-3", "Hands"),
-    FINGER("worn-4", "Finger"),
+    FINGER("finger_left", "Finger"),
     FEET("worn-5", "Feet"),
     ARMS("worn-6", "Arms"),
     BACK("worn-7", "Back"),
@@ -47,12 +47,51 @@ enum class WearSlot(val slotId: String, val displayName: String) {
     WAIST("worn-10", "Waist"),
     TORSO("worn-11", "Torso"),
     OFF_HAND("worn-12", "Off-Hand"),
-    WRIST("worn-14", "Wrist"),
+    WRIST("wrist_left", "Wrist"),
     EARS("worn-15", "Ears"),
     EYES("worn-18", "Eyes"),
-    FACE("worn-19", "Face"),
+    FACE("worn-19", "Face");
+
+    companion object {
+        const val SLOT_FINGER_LEFT = "finger_left"
+        const val SLOT_FINGER_RIGHT = "finger_right"
+        const val SLOT_WRIST_LEFT = "wrist_left"
+        const val SLOT_WRIST_RIGHT = "wrist_right"
+
+        val FINGER_SLOTS: List<String> = listOf(SLOT_FINGER_LEFT, SLOT_FINGER_RIGHT)
+        val WRIST_SLOTS: List<String> = listOf(SLOT_WRIST_LEFT, SLOT_WRIST_RIGHT)
+
+        /**
+         * Returns the candidate equipment slot keys for a [WearSlot] in fill order.
+         *
+         * @param slot Target wear slot.
+         * @return Ordered list of slot keys (two entries for multi-slot rings and wrists).
+         */
+        fun candidateSlotKeys(slot: WearSlot): List<String> = when (slot) {
+            FINGER -> FINGER_SLOTS
+            WRIST -> WRIST_SLOTS
+            else -> listOf(slot.slotId)
+        }
+
+        /**
+         * Returns a player-friendly display label for a concrete equipment slot key.
+         *
+         * @param slotKey Concrete slot key stored in `PlayerCharacter.equipped`.
+         * @return Human-readable slot label (e.g. `"Left Finger"`, `"Right Wrist"`).
+         */
+        fun resolveSlotDisplayName(slotKey: String): String = when (slotKey) {
+            SLOT_FINGER_LEFT -> "Left Finger"
+            SLOT_FINGER_RIGHT -> "Right Finger"
+            SLOT_WRIST_LEFT -> "Left Wrist"
+            SLOT_WRIST_RIGHT -> "Right Wrist"
+            else -> entries.firstOrNull { it.slotId == slotKey }?.displayName ?: slotKey
+        }
+    }
 }
 
+/**
+ * Immutable static definition of an item in the game catalog.
+ */
 data class ItemTemplate(
     val id: Int,
     val name: String,
@@ -79,66 +118,247 @@ data class ItemTemplate(
     val curesPoison: Boolean = false,
     val teachesSpellId: Int? = null,
     val statBonuses: Map<String, Int> = emptyMap(), // "STR", "INT", "WIL", "AGI", "HLT", "CHM", "AC", "MR", "MAX_HP"
+    val isJunk: Boolean = false,
+    val isLoyal: Boolean = false,
+    val allowedClassIds: Set<Int> = emptySet(),
+    val allowedRaceIds: Set<Int> = emptySet(),
+    val containerCapacityWeight: Int = 0,
 )
 
+/**
+ * Live runtime instance of an item carried by a player, worn, stored in a container, or resting on the ground.
+ */
 data class ItemInstance(
     val instanceId: String = UUID.randomUUID().toString().take(8),
     val template: ItemTemplate,
     var remainingUses: Int = template.maxUses,
     var isLit: Boolean = false,
-)
+    var isLoyal: Boolean = template.isLoyal,
+    val contents: MutableList<ItemInstance> = mutableListOf(),
+) {
+    /** Returns `true` when this item is classified as vendor junk. */
+    val isJunk: Boolean get() = template.isJunk
 
+    /** Returns `true` when this item is a usable container with positive weight capacity. */
+    val isContainer: Boolean get() = template.itemType == ItemType.CONTAINER && template.containerCapacityWeight > 0
+
+    /**
+     * Returns the combined weight of all items currently stored inside this container.
+     */
+    fun contentsWeight(): Int = contents.sumOf { it.totalWeight() }
+
+    /**
+     * Returns this item's own weight plus the recursive weight of any items contained inside it.
+     */
+    fun totalWeight(): Int = template.weight + contentsWeight()
+}
+
+/**
+ * The 6 currency denominations of MUD: Reimagined (F-014.4), scaling at exactly 100:1 per tier.
+ *
+ * @property key Canonical lowercase key for persistence and parsing.
+ * @property shortCode Single-letter shorthand used in compact currency readouts.
+ * @property singularName Singular prose label.
+ * @property pluralName Plural prose label.
+ * @property copperValue Value of 1 coin of this tier in copper.
+ */
+enum class CurrencyTier(
+    val key: String,
+    val shortCode: String,
+    val singularName: String,
+    val pluralName: String,
+    val copperValue: Long,
+) {
+    COPPER("copper", "C", "copper farthing", "copper farthings", CurrencyHelper.COPPER_PER_COPPER),
+    SILVER("silver", "S", "silver noble", "silver nobles", CurrencyHelper.COPPER_PER_SILVER),
+    GOLD("gold", "G", "gold crown", "gold crowns", CurrencyHelper.COPPER_PER_GOLD),
+    PLATINUM("platinum", "P", "platinum piece", "platinum pieces", CurrencyHelper.COPPER_PER_PLATINUM),
+    RUNIC("runic", "R", "runic coin", "runic coins", CurrencyHelper.COPPER_PER_RUNIC),
+    IRIDIUM("iridium", "I", "iridium sovereign", "iridium sovereigns", CurrencyHelper.COPPER_PER_IRIDIUM);
+
+    companion object {
+        /**
+         * Resolves a [CurrencyTier] from its key, short code, or prefix (case-insensitive).
+         *
+         * @param token Raw denomination token such as `"g"`, `"gold"`, `"iridium"`, `"r"`, or `"c"`.
+         * @return Matching [CurrencyTier], or `null` if unrecognized.
+         */
+        fun parse(token: String): CurrencyTier? {
+            val normalized = token.trim().lowercase()
+            if (normalized.isEmpty()) return null
+            return entries.firstOrNull {
+                it.key == normalized ||
+                    it.shortCode.equals(normalized, ignoreCase = true) ||
+                    it.singularName == normalized ||
+                    it.pluralName == normalized
+            } ?: when (normalized) {
+                "cu", "cp", "farthing", "farthings" -> COPPER
+                "ag", "sp", "noble", "nobles" -> SILVER
+                "au", "gp", "crown", "crowns" -> GOLD
+                "pt", "pp", "plat", "piece", "pieces" -> PLATINUM
+                "ru", "rp", "rune", "runes" -> RUNIC
+                "ir", "ip", "irid", "sovereign", "sovereigns" -> IRIDIUM
+                else -> null
+            }
+        }
+    }
+}
+
+/**
+ * 6-tier 100:1 currency conversion, formatting, and parsing utility (F-014.4).
+ *
+ * Denominations:
+ * 1. Copper (`1L`)
+ * 2. Silver (`100L`)
+ * 3. Gold (`10_000L`)
+ * 4. Platinum (`1_000_000L`)
+ * 5. Runic (`100_000_000L`)
+ * 6. Iridium (`10_000_000_000L`)
+ */
 object CurrencyHelper {
-    const val COPPER_PER_SILVER = 10L
-    const val COPPER_PER_GOLD = 100L
-    const val COPPER_PER_PLATINUM = 10_000L
-    const val COPPER_PER_RUNIC = 1_000_000L
+    const val TIER_RATIO = 100L
+    const val COPPER_PER_COPPER = 1L
+    const val COPPER_PER_SILVER = 100L
+    const val COPPER_PER_GOLD = 10_000L
+    const val COPPER_PER_PLATINUM = 1_000_000L
+    const val COPPER_PER_RUNIC = 100_000_000L
+    const val COPPER_PER_IRIDIUM = 10_000_000_000L
+    private const val COINS_PER_WEIGHT_UNIT = 3L
 
+    private val CURRENCY_TOKEN_REGEX = Regex("""(\d+)\s*([a-zA-Z]+)""")
+
+    /**
+     * Breakdown of a total copper amount across all 6 currency tiers.
+     */
     data class Coins(
-        val runic: Long,
-        val platinum: Long,
-        val gold: Long,
-        val silver: Long,
-        val copper: Long,
+        val iridium: Long = 0L,
+        val runic: Long = 0L,
+        val platinum: Long = 0L,
+        val gold: Long = 0L,
+        val silver: Long = 0L,
+        val copper: Long = 0L,
     ) {
         val totalCopper: Long
-            get() = runic * COPPER_PER_RUNIC +
+            get() = iridium * COPPER_PER_IRIDIUM +
+                runic * COPPER_PER_RUNIC +
                 platinum * COPPER_PER_PLATINUM +
                 gold * COPPER_PER_GOLD +
                 silver * COPPER_PER_SILVER +
                 copper
 
         val weight: Int
-            get() = ((runic / 3) + (platinum / 3) + (gold / 3) + (silver / 3) + (copper / 3)).toInt()
+            get() = ((iridium / COINS_PER_WEIGHT_UNIT) +
+                (runic / COINS_PER_WEIGHT_UNIT) +
+                (platinum / COINS_PER_WEIGHT_UNIT) +
+                (gold / COINS_PER_WEIGHT_UNIT) +
+                (silver / COINS_PER_WEIGHT_UNIT) +
+                (copper / COINS_PER_WEIGHT_UNIT)).toInt()
 
+        /**
+         * Formats the coin breakdown in human-readable prose (e.g., `"1 gold crown, 2 silver nobles"`).
+         */
         fun formatText(): String {
             val parts = mutableListOf<String>()
-            if (runic > 0) parts += "$runic runic coin${if (runic == 1L) "" else "s"}"
-            if (platinum > 0) parts += "$platinum platinum piece${if (platinum == 1L) "" else "s"}"
-            if (gold > 0) parts += "$gold gold crown${if (gold == 1L) "" else "s"}"
-            if (silver > 0) parts += "$silver silver noble${if (silver == 1L) "" else "s"}"
-            if (copper > 0) parts += "$copper copper farthing${if (copper == 1L) "" else "s"}"
+            if (iridium > 0) parts += formatTierText(iridium, CurrencyTier.IRIDIUM)
+            if (runic > 0) parts += formatTierText(runic, CurrencyTier.RUNIC)
+            if (platinum > 0) parts += formatTierText(platinum, CurrencyTier.PLATINUM)
+            if (gold > 0) parts += formatTierText(gold, CurrencyTier.GOLD)
+            if (silver > 0) parts += formatTierText(silver, CurrencyTier.SILVER)
+            if (copper > 0) parts += formatTierText(copper, CurrencyTier.COPPER)
             return if (parts.isEmpty()) "nothing" else parts.joinToString(", ")
         }
 
+        /**
+         * Formats the coin breakdown in compact shorthand (e.g., `"1I 2R 3P 4G 5S 6C"`).
+         */
         fun formatShort(): String {
             val parts = mutableListOf<String>()
-            if (runic > 0) parts += "${runic}R"
-            if (platinum > 0) parts += "${platinum}P"
-            if (gold > 0) parts += "${gold}G"
-            if (silver > 0) parts += "${silver}S"
-            if (copper > 0 || parts.isEmpty()) parts += "${copper}C"
+            if (iridium > 0) parts += "${iridium}${CurrencyTier.IRIDIUM.shortCode}"
+            if (runic > 0) parts += "${runic}${CurrencyTier.RUNIC.shortCode}"
+            if (platinum > 0) parts += "${platinum}${CurrencyTier.PLATINUM.shortCode}"
+            if (gold > 0) parts += "${gold}${CurrencyTier.GOLD.shortCode}"
+            if (silver > 0) parts += "${silver}${CurrencyTier.SILVER.shortCode}"
+            if (copper > 0 || parts.isEmpty()) parts += "${copper}${CurrencyTier.COPPER.shortCode}"
             return parts.joinToString(" ")
         }
+
+        private fun formatTierText(amount: Long, tier: CurrencyTier): String =
+            "$amount ${if (amount == 1L) tier.singularName else tier.pluralName}"
     }
 
+    /**
+     * Breaks a raw copper total into normalized 6-tier [Coins] (clamping negatives to zero).
+     *
+     * @param totalCopper Raw amount in copper.
+     * @return Normalized [Coins] breakdown across Iridium, Runic, Platinum, Gold, Silver, and Copper.
+     */
     fun breakdown(totalCopper: Long): Coins {
         var rem = totalCopper.coerceAtLeast(0L)
+        val i = rem / COPPER_PER_IRIDIUM; rem %= COPPER_PER_IRIDIUM
         val r = rem / COPPER_PER_RUNIC; rem %= COPPER_PER_RUNIC
         val p = rem / COPPER_PER_PLATINUM; rem %= COPPER_PER_PLATINUM
         val g = rem / COPPER_PER_GOLD; rem %= COPPER_PER_GOLD
         val s = rem / COPPER_PER_SILVER; rem %= COPPER_PER_SILVER
-        return Coins(r, p, g, s, rem)
+        return Coins(iridium = i, runic = r, platinum = p, gold = g, silver = s, copper = rem)
+    }
+
+    /**
+     * Converts [amount] coins of a specific [tier] into copper.
+     *
+     * @param amount Non-negative coin count.
+     * @param tier Source [CurrencyTier].
+     * @return Equivalent copper value.
+     */
+    fun toCopper(amount: Long, tier: CurrencyTier): Long =
+        amount.coerceAtLeast(0L) * tier.copperValue
+
+    /**
+     * Converts [amount] coins from [from] tier into whole coins of [to] tier (integer floor)
+     * plus any remainder in copper.
+     *
+     * @param amount Coin count in [from] denomination.
+     * @param from Source denomination.
+     * @param to Target denomination.
+     * @return Pair of `(convertedWholeCoins, remainderCopper)`.
+     */
+    fun convert(amount: Long, from: CurrencyTier, to: CurrencyTier): Pair<Long, Long> {
+        val totalCopper = toCopper(amount, from)
+        val whole = totalCopper / to.copperValue
+        val remainderCopper = totalCopper % to.copperValue
+        return whole to remainderCopper
+    }
+
+    /**
+     * Parses a human-entered currency string (e.g. `"2g 50s"`, `"1I 3R"`, `"500"`, `"3 platinum 10 copper"`)
+     * into a total copper value.
+     *
+     * @param input Raw currency string.
+     * @return Total copper amount, or `null` if the string is blank or contains invalid tokens.
+     */
+    fun parseCurrency(input: String): Long? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+
+        // Plain integer defaults to copper
+        trimmed.toLongOrNull()?.let { plain ->
+            return if (plain >= 0L) plain else null
+        }
+
+        val cleaned = trimmed.replace(",", " ")
+        val matches = CURRENCY_TOKEN_REGEX.findAll(cleaned).toList()
+        if (matches.isEmpty()) return null
+
+        // Ensure no stray unparsed non-whitespace text remains
+        val leftover = CURRENCY_TOKEN_REGEX.replace(cleaned, "").trim()
+        if (leftover.isNotEmpty()) return null
+
+        var total = 0L
+        for (match in matches) {
+            val amount = match.groupValues[1].toLongOrNull() ?: return null
+            val tier = CurrencyTier.parse(match.groupValues[2]) ?: return null
+            total += toCopper(amount, tier)
+        }
+        return total
     }
 }
 
@@ -181,6 +401,15 @@ class InMemoryItemCatalogRepository : ItemCatalogRepository {
         // Scrolls
         ItemTemplate(30, "scroll of fireball", "A scorched parchment detailing the Fireball incantation.", ItemType.SCROLL, weight = 4, priceCopper = 350, maxUses = 1, teachesSpellId = 3),
         ItemTemplate(31, "scroll of haste", "A crackling scroll containing the Haste enchantment.", ItemType.SCROLL, weight = 4, priceCopper = 400, maxUses = 1, teachesSpellId = 8),
+        // Containers & Accessories
+        ItemTemplate(40, "leather backpack", "A roomy stitched-leather pack with sturdy shoulder straps.", ItemType.CONTAINER, WearSlot.BACK, weight = 15, priceCopper = 120, containerCapacityWeight = 200),
+        ItemTemplate(41, "belt pouch", "A compact waxed-canvas pouch clipped to a waist belt.", ItemType.CONTAINER, WearSlot.WAIST, weight = 5, priceCopper = 45, containerCapacityWeight = 60),
+        ItemTemplate(42, "bronze bracer", "A hammered bronze vambrace that guards the wrist.", ItemType.ARMOR, WearSlot.WRIST, weight = 12, priceCopper = 110, armorClassTenths = 15, damageResistTenths = 5, armorType = 3),
+        ItemTemplate(43, "emerald signet ring", "A polished gold band set with a deep green emerald.", ItemType.ARMOR, WearSlot.FINGER, weight = 2, priceCopper = 450, armorClassTenths = 10, statBonuses = mapOf("CHM" to 2)),
+        // Vendor Junk
+        ItemTemplate(50, "chipped goblin fang", "A jagged yellow fang prized only by scrap peddlers.", ItemType.KEY, weight = 2, priceCopper = 16, isJunk = true),
+        ItemTemplate(51, "tarnished copper trinket", "A bent decorative clasp corroded with verdigris.", ItemType.KEY, weight = 4, priceCopper = 30, isJunk = true),
+        ItemTemplate(52, "frayed rat tail", "A matted tail tossed into a hunter's pouch for bounty coin.", ItemType.KEY, weight = 1, priceCopper = 10, isJunk = true),
     ).associateBy { it.id }
 
     override fun getById(id: Int): ItemTemplate? = items[id]

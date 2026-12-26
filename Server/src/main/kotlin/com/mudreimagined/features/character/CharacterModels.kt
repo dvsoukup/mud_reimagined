@@ -197,6 +197,7 @@ class PlayerCharacter(
     var bankCopper: Long = 0L
     var briefMode: Boolean = false
     var kills: Int = 0
+    var title: String = computeClassTitle(level, charClass)
 
     val isUnconscious: Boolean get() = currentHp <= 0 && currentHp > DEFAULT_DEATH_HP
     val isDead: Boolean get() = currentHp <= DEFAULT_DEATH_HP
@@ -227,12 +228,21 @@ class PlayerCharacter(
         return PrimaryStats(str, intel, wil, agi, hlt, chm)
     }
 
-    fun title(): String {
-        val band = ((level - 1) / 5).coerceIn(0, charClass.levelTitles.lastIndex)
-        return charClass.levelTitles[band]
-    }
+    fun title(): String = title
 
     companion object {
         const val DEFAULT_DEATH_HP = -15
+        private const val TITLE_LEVEL_INTERVAL = 5
+
+        /**
+         * Computes the 5-level milestone title from [charClass]'s title table without creating a
+         * cross-feature dependency cycle.
+         */
+        fun computeClassTitle(level: Int, charClass: ClassDefinition): String {
+            if (charClass.levelTitles.isEmpty()) return charClass.name
+            val clamped = level.coerceAtLeast(1)
+            val idx = if (clamped < TITLE_LEVEL_INTERVAL) 0 else clamped / TITLE_LEVEL_INTERVAL
+            return charClass.levelTitles[idx.coerceIn(0, charClass.levelTitles.lastIndex)]
+        }
     }
 }

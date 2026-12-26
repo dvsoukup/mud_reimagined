@@ -5,6 +5,8 @@ import com.mudreimagined.features.authentication.authenticationModule
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.commands.GameTransport
 import com.mudreimagined.features.commands.gameEngineModule
+import com.mudreimagined.features.economy.economyModule
+import com.mudreimagined.features.progression.progressionModule
 import com.mudreimagined.features.quests.questModule
 import com.mudreimagined.features.realm.RealmTransport
 import com.mudreimagined.features.realm.realmModule
@@ -53,6 +55,8 @@ fun Application.module() {
             healthModule,
             reputationModule,
             questModule,
+            economyModule,
+            progressionModule,
             gameEngineModule,
             realmModule,
             worldNavigationModule,
