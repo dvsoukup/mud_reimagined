@@ -10,6 +10,7 @@ using MudReimagined.Protocol;
 using MudReimagined.Shared.DI;
 using MudReimagined.Shared.Network;
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 
 namespace MudReimagined.Features.World.Diorama;
 
@@ -187,11 +188,49 @@ public partial class DioramaWorldController : Node3D
         DisplayServer.WindowSetPosition(winPos);
     }
 
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr Win32SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", EntryPoint = "SetClassLongPtrW")]
+    private static extern IntPtr Win32SetClassLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    private const uint WmGetIcon = 0x007F;
+    private const uint WmSetIcon = 0x0080;
+    private const int GclpHIcon = -14;
+    private const int GclpHIconSm = -34;
+
     private static void ApplyWindowIcon()
     {
         if (OS.GetName().Equals("Windows", StringComparison.OrdinalIgnoreCase))
         {
             DisplayServer.SetNativeIcon("res://assets/icon.ico");
+
+            // Godot 4.3 registers its Win32 WNDCLASS with IDI_APPLICATION (the blank white window icon)
+            // and only updates WM_SETICON, not GCLP_HICON / GCLP_HICONSM. Mirroring the loaded native
+            // HICON handles onto the window class ensures the Windows 11 taskbar displays our custom icon.
+            try
+            {
+                IntPtr hwnd = new(DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle));
+                if (hwnd != IntPtr.Zero)
+                {
+                    IntPtr hBig = Win32SendMessage(hwnd, WmGetIcon, new IntPtr(1), IntPtr.Zero);
+                    IntPtr hSmall = Win32SendMessage(hwnd, WmGetIcon, IntPtr.Zero, IntPtr.Zero);
+                    if (hBig != IntPtr.Zero)
+                    {
+                        Win32SetClassLongPtr(hwnd, GclpHIcon, hBig);
+                        Win32SendMessage(hwnd, WmSetIcon, new IntPtr(1), hBig);
+                    }
+                    if (hSmall != IntPtr.Zero)
+                    {
+                        Win32SetClassLongPtr(hwnd, GclpHIconSm, hSmall);
+                        Win32SendMessage(hwnd, WmSetIcon, IntPtr.Zero, hSmall);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore Win32 interop failures on non-standard hosts.
+            }
             return;
         }
 
