@@ -13,7 +13,10 @@ enum class WeaponStyle(
     MACE("mace", listOf("smash", "bludgeon", "clobber", "crush", "pummel"), listOf("shatter", "obliterate", "pulverize")),
     AXE("axe", listOf("chop", "hack", "cleave", "hew", "split"), listOf("bisect", "decimate", "maul")),
     STAFF("staff", listOf("crack", "whack", "sweep", "thwack", "strike"), listOf("shatter", "wallop", "stagger")),
-    UNARMED("unarmed", listOf("punch", "strike", "jab", "kick", "palm-strike"), listOf("devastate", "flatten", "shatter"));
+    UNARMED("unarmed", listOf("punch", "strike", "jab", "kick", "palm-strike"), listOf("devastate", "flatten", "shatter")),
+    BOW("bow", listOf("shoot", "loose an arrow at", "pierce", "nick", "strike"), listOf("skewer", "impale", "pierce the heart of")),
+    CROSSBOW("crossbow", listOf("shoot", "bolt", "pierce", "punch through", "strike"), listOf("impale", "shatter", "skewer")),
+    THROWN("thrown", listOf("hurl at", "pelts", "strike", "nick", "pierce"), listOf("impale", "skewer", "decimate"));
 
     fun pickVerb(isCrit: Boolean, rng: kotlin.random.Random = kotlin.random.Random): String =
         if (isCrit) critVerbs.random(rng) else normalVerbs.random(rng)
@@ -31,6 +34,7 @@ enum class ItemType(val displayName: String) {
     CONTAINER("Container"),
     FOOD("Food"),
     DRINK("Drink"),
+    AMMO("Ammunition"),
 }
 
 enum class WearSlot(val slotId: String, val displayName: String) {
@@ -79,6 +83,11 @@ data class ItemTemplate(
     val curesPoison: Boolean = false,
     val teachesSpellId: Int? = null,
     val statBonuses: Map<String, Int> = emptyMap(), // "STR", "INT", "WIL", "AGI", "HLT", "CHM", "AC", "MR", "MAX_HP"
+    val isRanged: Boolean = false,
+    val maxRangeRooms: Int = 0,
+    val ammoType: String? = null,
+    val isLoyal: Boolean = false,
+    val isNotDroppable: Boolean = false,
 )
 
 data class ItemInstance(
@@ -181,6 +190,14 @@ class InMemoryItemCatalogRepository : ItemCatalogRepository {
         // Scrolls
         ItemTemplate(30, "scroll of fireball", "A scorched parchment detailing the Fireball incantation.", ItemType.SCROLL, weight = 4, priceCopper = 350, maxUses = 1, teachesSpellId = 3),
         ItemTemplate(31, "scroll of haste", "A crackling scroll containing the Haste enchantment.", ItemType.SCROLL, weight = 4, priceCopper = 400, maxUses = 1, teachesSpellId = 8),
+        // Ranged Weapons & Ammunition
+        ItemTemplate(40, "hunting shortbow", "A supple ash shortbow suited for quick skirmish volleys.", ItemType.WEAPON, WearSlot.TWO_HANDED, weight = 25, priceCopper = 120, minDamage = 4, maxDamage = 10, accuracy = 6, speed = 950, strReq = 30, twoHanded = true, weaponStyle = WeaponStyle.BOW, isRanged = true, maxRangeRooms = 1, ammoType = "arrow"),
+        ItemTemplate(41, "heavy crossbow", "A windlass-cranked steel crossbow that drives bolts through plate.", ItemType.WEAPON, WearSlot.TWO_HANDED, weight = 55, priceCopper = 380, minDamage = 8, maxDamage = 18, accuracy = 8, speed = 1350, strReq = 45, twoHanded = true, weaponStyle = WeaponStyle.CROSSBOW, isRanged = true, maxRangeRooms = 1, ammoType = "bolt"),
+        ItemTemplate(42, "balanced throwing knives", "A bandolier of weighted steel throwing knives.", ItemType.WEAPON, WearSlot.WEAPON, weight = 18, priceCopper = 95, minDamage = 3, maxDamage = 8, accuracy = 5, speed = 800, strReq = 25, weaponStyle = WeaponStyle.THROWN, maxUses = 10, isRanged = true, maxRangeRooms = 1),
+        ItemTemplate(43, "quiver of iron arrows", "A leather quiver packed with twenty fletched iron arrows.", ItemType.AMMO, weight = 12, priceCopper = 30, maxUses = 20, ammoType = "arrow"),
+        ItemTemplate(44, "case of steel bolts", "A waxed leather bolt case holding twenty steel crossbow bolts.", ItemType.AMMO, weight = 15, priceCopper = 45, maxUses = 20, ammoType = "bolt"),
+        // Loyal Heirloom
+        ItemTemplate(45, "loyal signet ring", "A soulbound family signet that refuses to leave its bearer even in death.", ItemType.ARMOR, WearSlot.FINGER, weight = 1, priceCopper = 0, armorClassTenths = 5, isLoyal = true),
     ).associateBy { it.id }
 
     override fun getById(id: Int): ItemTemplate? = items[id]

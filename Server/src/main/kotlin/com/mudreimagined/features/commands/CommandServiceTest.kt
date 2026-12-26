@@ -4,6 +4,8 @@ import com.mudreimagined.features.character.DefaultCharacterService
 import com.mudreimagined.features.character.InMemoryCharacterCatalogRepository
 import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.combat.CombatService
+import com.mudreimagined.features.combat.InterleavedRoundScheduler
+import com.mudreimagined.features.messages.InMemoryMessageCatalogRepository
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.RoomGroundRepository
 import com.mudreimagined.features.magic.InMemorySpellCatalogRepository
@@ -138,7 +140,15 @@ class CommandServiceTest {
         val charService = DefaultCharacterService(charCatalog, itemCatalog, spellCatalog, bus)
         val monsterService = MonsterService(worldRepo, itemCatalog, groundRepo)
         val terminal = TerminalEmitter(bus)
-        val combatService = CombatService(charService, monsterService, terminal, bus)
+        val combatService = CombatService(
+            characterService = charService,
+            monsterService = monsterService,
+            terminal = terminal,
+            messageBus = bus,
+            messageCatalog = InMemoryMessageCatalogRepository(),
+            roundScheduler = InterleavedRoundScheduler(),
+            worldRepository = worldRepo,
+        )
         val spellService = SpellService(spellCatalog, charService, monsterService, terminal, bus)
         val chatService = ChatService(charService, worldRepo, bus, terminal)
         val roomFormatter = RoomFormatter(worldRepo, monsterService, groundRepo, charService, terminal, secretsService)

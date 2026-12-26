@@ -8,6 +8,10 @@ import com.mudreimagined.features.character.PlayerRepository
 import com.mudreimagined.features.character.PostgresPlayerRepository
 import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.combat.CombatService
+import com.mudreimagined.features.combat.CorpseRepository
+import com.mudreimagined.features.combat.CorpseService
+import com.mudreimagined.features.combat.InMemoryCorpseRepository
+import com.mudreimagined.features.combat.InterleavedRoundScheduler
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.ItemCatalogRepository
 import com.mudreimagined.features.items.RoomGroundRepository
@@ -32,10 +36,13 @@ val gameEngineModule = module {
     single<CharacterService> { DefaultCharacterService(get(), get(), get(), get(), get(), get()) }
     single { MonsterService(get(), get(), get()) }
     single { SpellService(get(), get(), get(), get(), get(), get()) }
-    single { CombatService(get(), get(), get(), get(), get()) }
+    single<CorpseRepository> { InMemoryCorpseRepository() }
+    single { InterleavedRoundScheduler() }
+    single { CorpseService(get(), get(), get(), get()) }
+    single { CombatService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { ChatService(get(), get(), get(), get()) }
     single { RoomFormatter(get(), get(), get(), get(), get(), get()) }
     single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), getOrNull()) }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }
-    single { WorldTickEngine(get(), get(), get(), get(), get(), get(), getOrNull()) }
+    single { WorldTickEngine(get(), get(), get(), get(), get(), get(), getOrNull(), getOrNull()) }
 }

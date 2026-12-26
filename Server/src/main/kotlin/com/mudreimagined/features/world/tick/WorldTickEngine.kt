@@ -3,6 +3,7 @@ package com.mudreimagined.features.world.tick
 import com.mudreimagined.features.character.CharacterFormulas
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.combat.CombatService
+import com.mudreimagined.features.combat.CorpseService
 import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.items.ItemType
@@ -37,6 +38,7 @@ class WorldTickEngine(
     private val terminal: TerminalEmitter,
     private val messageBus: MessageBus,
     private val metricsRegistry: ServerMetricsRegistry? = null,
+    private val corpseService: CorpseService? = null,
 ) {
     private val logger = LoggerFactory.getLogger(WorldTickEngine::class.java)
     private var scope: CoroutineScope? = null
@@ -151,6 +153,9 @@ class WorldTickEngine(
                 category = "room",
             )
         }
+
+        // Advance player corpse decomposition stages & despawn expired corpses
+        corpseService?.processDecompositionTick()
 
         // Spell duration ticks & out-of-combat stamina refill
         for (player in characterService.allCharacters()) {

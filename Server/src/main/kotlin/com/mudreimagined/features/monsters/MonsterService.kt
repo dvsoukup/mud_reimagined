@@ -52,6 +52,44 @@ enum class MobType(val wireKey: String, val displayName: String) {
 }
 
 /**
+ * Special on-hit proc effects that a monster attack slot may trigger.
+ */
+enum class MonsterSpecialProc {
+    NONE,
+    POISON,
+    KNOCKDOWN,
+    LIFE_DRAIN,
+    STUN,
+}
+
+/**
+ * Defines a single energy-budgeted attack slot available to a monster within a combat round.
+ *
+ * @property name Descriptive name of the attack (e.g., "claw swipe", "venomous bite").
+ * @property verb Action verb emitted in combat swing events.
+ * @property accuracyMod Additive accuracy modifier applied to the monster's base accuracy.
+ * @property minDamage Minimum base damage roll for this slot.
+ * @property maxDamage Maximum base damage roll for this slot.
+ * @property energyCost Energy consumed from the monster's per-round energy budget.
+ * @property specialProc Optional special effect triggered on a successful hit.
+ * @property procChancePercent Percentage chance (0..100) for [specialProc] to trigger on hit.
+ */
+data class MonsterAttackSlot(
+    val name: String,
+    val verb: String = "strike",
+    val accuracyMod: Int = 0,
+    val minDamage: Int,
+    val maxDamage: Int,
+    val energyCost: Int = DEFAULT_ENERGY_COST,
+    val specialProc: MonsterSpecialProc = MonsterSpecialProc.NONE,
+    val procChancePercent: Int = 0,
+) {
+    companion object {
+        const val DEFAULT_ENERGY_COST = 500
+    }
+}
+
+/**
  * Alignment values matching MajorMUD conventions:
  * 0 = Passive, 1/2/5/6 = Hostile, 3 = Peaceful, 4 = Guard/Lawful
  */
@@ -83,8 +121,34 @@ data class MonsterInstance(
     val carriedItems: MutableList<ItemInstance> = mutableListOf(),
     var carriedCopper: Long = 0L,
     val activeSpells: MutableList<ActiveSpellEffect> = mutableListOf(),
+    val agility: Int = DEFAULT_AGILITY,
+    val roundEnergy: Int = DEFAULT_ROUND_ENERGY,
+    val attackSlots: List<MonsterAttackSlot> = emptyList(),
 ) {
     val isAlive: Boolean get() = currentHp > 0
+
+    /**
+     * Returns the monster's configured attack slots, or a single default slot derived from its base damage.
+     */
+    fun effectiveAttackSlots(): List<MonsterAttackSlot> =
+        if (attackSlots.isNotEmpty()) {
+            attackSlots
+        } else {
+            listOf(
+                MonsterAttackSlot(
+                    name = "attack",
+                    verb = "strike",
+                    minDamage = minDamage,
+                    maxDamage = maxDamage,
+                    energyCost = roundEnergy,
+                ),
+            )
+        }
+
+    companion object {
+        const val DEFAULT_AGILITY = 50
+        const val DEFAULT_ROUND_ENERGY = 1_000
+    }
 
     fun healthConditionText(): String {
         val pct = if (maxHp > 0) (currentHp * 100) / maxHp else 0
@@ -120,6 +184,19 @@ class MonsterService(
 
     companion object {
         const val DEFAULT_RESPAWN_DELAY_MS = 90_000L
+        private const val DEFAULT_MONSTER_BASE_AGILITY = 42
+        private const val AGILITY_PER_LEVEL = 3
+        private const val MAX_MONSTER_AGILITY = 100
+        private const val MULTI_ATTACK_MIN_LEVEL = 4
+        private const val SINGLE_ATTACK_ENERGY_COST = 1_000
+        private const val MULTI_PRIMARY_ENERGY_COST = 550
+        private const val MULTI_SECONDARY_ENERGY_COST = 450
+        private const val SECONDARY_DAMAGE_NUMERATOR = 3
+        private const val SECONDARY_DAMAGE_DENOMINATOR = 4
+        private const val SECONDARY_ACCURACY_MOD = -5
+        private const val VENOM_PROC_CHANCE_PERCENT = 25
+        private const val KNOCKDOWN_PROC_CHANCE_PERCENT = 20
+        private const val LIFE_DRAIN_PROC_CHANCE_PERCENT = 20
     }
 
     fun getMonstersInRoom(roomId: String): List<MonsterInstance> {
@@ -273,6 +350,9 @@ class MonsterService(
         }
         val copper = if (hostile) Random.nextLong(8L * level, 28L * level + 10L) else 0L
 
+        val agility = (DEFAULT_MONSTER_BASE_AGILITY + level * AGILITY_PER_LEVEL).coerceAtMost(MAX_MONSTER_AGILITY)
+        val attackSlots = buildDefaultAttackSlots(lower, level, minDmg, maxDmg)
+
         return MonsterInstance(
             templateId = entityId,
             name = name,
@@ -296,6 +376,75 @@ class MonsterService(
             isStationary = !hostile && !isGuard,
             carriedItems = carried,
             carriedCopper = copper,
+            agility = agility,
+            roundEnergy = MonsterInstance.DEFAULT_ROUND_ENERGY,
+            attackSlots = attackSlots,
+        )
+    }
+
+    /**
+     * Builds thematic energy-budgeted attack slots and special hit procs for a spawned monster.
+     */
+    private fun buildDefaultAttackSlots(
+        lowerName: String,
+        level: Int,
+        minDmg: Int,
+        maxDmg: Int,
+    ): List<MonsterAttackSlot> {
+        val isVenomous = lowerName.contains("spider") || lowerName.contains("snake") ||
+            lowerName.contains("viper") || lowerName.contains("scorpion") || lowerName.contains("slime")
+        val isHeavyBruiser = lowerName.contains("dragon") || lowerName.contains("troll") ||
+            lowerName.contains("ogre") || lowerName.contains("golem")
+        val isVampiric = lowerName.contains("vampire") || lowerName.contains("wraith") ||
+            lowerName.contains("lich")
+
+        val primaryProc = when {
+            isVenomous -> MonsterSpecialProc.POISON
+            isHeavyBruiser -> MonsterSpecialProc.KNOCKDOWN
+            isVampiric -> MonsterSpecialProc.LIFE_DRAIN
+            else -> MonsterSpecialProc.NONE
+        }
+        val primaryProcChance = when (primaryProc) {
+            MonsterSpecialProc.POISON -> VENOM_PROC_CHANCE_PERCENT
+            MonsterSpecialProc.KNOCKDOWN -> KNOCKDOWN_PROC_CHANCE_PERCENT
+            MonsterSpecialProc.LIFE_DRAIN -> LIFE_DRAIN_PROC_CHANCE_PERCENT
+            else -> 0
+        }
+
+        if (level < MULTI_ATTACK_MIN_LEVEL) {
+            return listOf(
+                MonsterAttackSlot(
+                    name = "primary strike",
+                    verb = "strike",
+                    minDamage = minDmg,
+                    maxDamage = maxDmg,
+                    energyCost = SINGLE_ATTACK_ENERGY_COST,
+                    specialProc = primaryProc,
+                    procChancePercent = primaryProcChance,
+                ),
+            )
+        }
+
+        val secondaryMin = (minDmg * SECONDARY_DAMAGE_NUMERATOR / SECONDARY_DAMAGE_DENOMINATOR).coerceAtLeast(1)
+        val secondaryMax = (maxDmg * SECONDARY_DAMAGE_NUMERATOR / SECONDARY_DAMAGE_DENOMINATOR).coerceAtLeast(secondaryMin)
+        return listOf(
+            MonsterAttackSlot(
+                name = "primary strike",
+                verb = "strike",
+                minDamage = minDmg,
+                maxDamage = maxDmg,
+                energyCost = MULTI_PRIMARY_ENERGY_COST,
+                specialProc = primaryProc,
+                procChancePercent = primaryProcChance,
+            ),
+            MonsterAttackSlot(
+                name = "follow-up strike",
+                verb = "slash",
+                accuracyMod = SECONDARY_ACCURACY_MOD,
+                minDamage = secondaryMin,
+                maxDamage = secondaryMax,
+                energyCost = MULTI_SECONDARY_ENERGY_COST,
+            ),
         )
     }
 }

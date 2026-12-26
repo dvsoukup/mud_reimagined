@@ -142,6 +142,7 @@ enum class PendingCombatAction {
     KICK,
     JUMPKICK,
     CAST_SPELL,
+    RANGED_ATTACK,
 }
 
 class PlayerCharacter(
