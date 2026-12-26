@@ -270,6 +270,52 @@ object MessageFormatter {
     }
 
     /**
+     * Formats an individual target impact line for a room/AoE offensive spell (F-012.2),
+     * showing each affected mob's own damage roll or elemental immunity clearly.
+     *
+     * @param catalog Message catalog for optional spell template lookup.
+     * @param spellId Numeric spell identifier.
+     * @param spellName Display name of the spell.
+     * @param elementName Display name of the spell's element (e.g., "Fire", "Cold").
+     * @param targetName Name of the affected monster.
+     * @param damage Final per-target damage dealt (0 when completely resisted/immune).
+     * @return Formatted per-mob impact line for terminal output.
+     */
+    fun formatRoomSpellTargetHit(
+        catalog: MessageCatalogRepository,
+        spellId: Int,
+        spellName: String,
+        elementName: String,
+        targetName: String,
+        damage: Int,
+    ): String {
+        if (damage <= 0) {
+            return "$targetName completely resists your $spellName!"
+        }
+        val binding = resolveSpellBinding(catalog, spellId, spellName)
+        val rawTarget = binding?.castMsgBId?.let { catalog.getSpellMessage(it)?.roomObserverText }.orEmpty()
+        val normalized = normalizeTemplate(rawTarget)
+        if (normalized.isNotEmpty()) {
+            val placeholders = placeholderRegex.findAll(normalized).map { it.value }.toList()
+            when (placeholders) {
+                listOf("%s", "%d") -> return formatTemplate(normalized, targetName, damage)
+                listOf("%s", "%s", "%d") -> return formatTemplate(normalized, targetName, spellName.lowercase(), damage)
+            }
+        }
+        val verb = when (elementName.lowercase()) {
+            "fire" -> "is seared by"
+            "cold" -> "is battered by"
+            "lightning" -> "is jolted by"
+            "acid" -> "is burned by"
+            "poison" -> "is withered by"
+            "holy" -> "is smitten by"
+            "shadow" -> "is wracked by"
+            else -> "is struck by"
+        }
+        return "$targetName $verb your $spellName for $damage damage!"
+    }
+
+    /**
      * Formats a beneficial/healing spell cast message from `content.messages_spells` (`cast_effect`).
      */
     fun formatBeneficialSpellCast(

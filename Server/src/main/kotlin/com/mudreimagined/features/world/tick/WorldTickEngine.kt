@@ -7,6 +7,7 @@ import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.items.ItemType
 import com.mudreimagined.features.magic.SpellService
+import com.mudreimagined.features.monsters.MonsterAiService
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.system.observability.ServerMetricsRegistry
 import com.mudreimagined.protocol.eventEnvelope
@@ -37,6 +38,7 @@ class WorldTickEngine(
     private val terminal: TerminalEmitter,
     private val messageBus: MessageBus,
     private val metricsRegistry: ServerMetricsRegistry? = null,
+    private val monsterAiService: MonsterAiService? = null,
 ) {
     private val logger = LoggerFactory.getLogger(WorldTickEngine::class.java)
     private var scope: CoroutineScope? = null
@@ -151,6 +153,9 @@ class WorldTickEngine(
                 category = "room",
             )
         }
+
+        // Patrol & wander movement for idle non-stationary monsters
+        monsterAiService?.processPatrolAndWanderTick()
 
         // Spell duration ticks & out-of-combat stamina refill
         for (player in characterService.allCharacters()) {

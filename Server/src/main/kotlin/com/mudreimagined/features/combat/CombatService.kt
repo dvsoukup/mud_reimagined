@@ -11,8 +11,11 @@ import com.mudreimagined.features.items.WeaponStyle
 import com.mudreimagined.features.messages.InMemoryMessageCatalogRepository
 import com.mudreimagined.features.messages.MessageCatalogRepository
 import com.mudreimagined.features.messages.MessageFormatter
+import com.mudreimagined.features.monsters.MonsterAiActionResult
+import com.mudreimagined.features.monsters.MonsterAiService
 import com.mudreimagined.features.monsters.MonsterInstance
 import com.mudreimagined.features.monsters.MonsterService
+import com.mudreimagined.features.skills.SkillService
 import com.mudreimagined.protocol.combatSwingEvent
 import com.mudreimagined.protocol.eventEnvelope
 import com.mudreimagined.shared.bus.MessageBus
@@ -27,6 +30,8 @@ class CombatService(
     private val terminal: TerminalEmitter,
     private val messageBus: MessageBus,
     private val messageCatalog: MessageCatalogRepository = InMemoryMessageCatalogRepository(),
+    private val monsterAiService: MonsterAiService? = null,
+    private val skillService: SkillService? = null,
 ) {
     private val queueStampGen = AtomicLong(1L)
 
@@ -41,6 +46,12 @@ class CombatService(
     ) {
         if (player.isUnconscious) {
             terminal.sendLineToSession(player.sessionId, "You are unconscious and cannot fight!", MudColorRole.COMBAT_HIT, "combat")
+            return
+        }
+
+        val abilityCheck = skillService?.validateCombatAbility(player, action)
+        if (abilityCheck != null && !abilityCheck.allowed) {
+            terminal.sendLineToSession(player.sessionId, abilityCheck.denialReason, MudColorRole.COMBAT_HIT, "combat")
             return
         }
 
@@ -169,7 +180,8 @@ class CombatService(
             .filter { it.sessionId == killer.sessionId || (it.inCombat && it.combatTargetInstanceId == monster.instanceId) }
             .distinctBy { it.sessionId }
 
-        val share = ceil(monster.expReward.toDouble() / participants.size.coerceAtLeast(1)).toLong()
+        val scaledExp = monsterAiService?.calculateScaledXpReward(monster, killer.level) ?: monster.expReward
+        val share = ceil(scaledExp.toDouble() / participants.size.coerceAtLeast(1)).toLong()
 
         for (p in participants) {
             p.experience += share
@@ -342,6 +354,12 @@ class CombatService(
                     if (attackKind == AttackKind.SMASH && (stats.strength + player.level > target.magicResist + 30)) {
                         target.smashKnockdownTicks = 15
                         terminal.sendLineToSession(player.sessionId, "Your mighty smash knocks ${target.name} sprawling!", MudColorRole.COMBAT_GOOD, "combat")
+                    } else if (attackKind == AttackKind.BASH) {
+                        val stunTicks = skillService?.rollBashStunTicks(player, target, rng) ?: 0
+                        if (stunTicks > 0) {
+                            target.smashKnockdownTicks = maxOf(target.smashKnockdownTicks, stunTicks)
+                            terminal.sendLineToSession(player.sessionId, "Your bash stuns ${target.name}!", MudColorRole.COMBAT_GOOD, "combat")
+                        }
                     }
                 }
                 AttackOutcomeType.CRITICAL -> {
@@ -395,8 +413,27 @@ class CombatService(
             for (m in monsters) {
                 if (!m.isAlive) continue
                 val target = pickMonsterTarget(m, roomPlayers, rng) ?: continue
-                executeSingleMonsterSwing(m, target, rng)
-                if (target.isDead) affectedRooms.add(roomId)
+                val aiAction = monsterAiService?.tryMonsterCombatAction(m, target, monsters, rng)
+                    ?: MonsterAiActionResult.Melee
+                when (aiAction) {
+                    is MonsterAiActionResult.Fled -> {
+                        affectedRooms.add(roomId)
+                        affectedRooms.add(aiAction.destinationRoomId)
+                    }
+                    is MonsterAiActionResult.CastSpell -> {
+                        if (target.isDead) {
+                            handlePlayerDeath(target)
+                            affectedRooms.add(roomId)
+                        } else if (target.isUnconscious) {
+                            target.inCombat = false
+                            terminal.sendLineToSession(target.sessionId, "You drop to the ground, mortally wounded!", MudColorRole.UNCONSCIOUS, "combat")
+                        }
+                    }
+                    MonsterAiActionResult.Melee -> {
+                        executeSingleMonsterSwing(m, target, rng)
+                        if (target.isDead) affectedRooms.add(roomId)
+                    }
+                }
             }
         }
     }

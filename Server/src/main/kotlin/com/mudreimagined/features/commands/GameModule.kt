@@ -11,11 +11,12 @@ import com.mudreimagined.features.combat.CombatService
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.ItemCatalogRepository
 import com.mudreimagined.features.items.RoomGroundRepository
-import com.mudreimagined.features.magic.InMemorySpellCatalogRepository
+import com.mudreimagined.features.magic.PostgresSpellCatalogRepository
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.magic.SpellService
 import com.mudreimagined.features.messages.MessageCatalogRepository
 import com.mudreimagined.features.messages.PostgresMessageCatalogRepository
+import com.mudreimagined.features.monsters.MonsterAiService
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.world.tick.WorldTickEngine
 import org.koin.dsl.module
@@ -23,7 +24,7 @@ import org.koin.dsl.module
 val gameEngineModule = module {
     single<ItemCatalogRepository> { InMemoryItemCatalogRepository() }
     single { RoomGroundRepository(get()) }
-    single<SpellCatalogRepository> { InMemorySpellCatalogRepository() }
+    single<SpellCatalogRepository> { PostgresSpellCatalogRepository(get()) }
     single<CharacterCatalogRepository> { InMemoryCharacterCatalogRepository() }
     single<PlayerRepository> { PostgresPlayerRepository(get()) }
     single<MessageCatalogRepository> { PostgresMessageCatalogRepository(get()) }
@@ -31,11 +32,12 @@ val gameEngineModule = module {
     single { TerminalEmitter(get()) }
     single<CharacterService> { DefaultCharacterService(get(), get(), get(), get(), get(), get()) }
     single { MonsterService(get(), get(), get()) }
+    single { MonsterAiService(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { SpellService(get(), get(), get(), get(), get(), get()) }
-    single { CombatService(get(), get(), get(), get(), get()) }
+    single { CombatService(get(), get(), get(), get(), get(), getOrNull(), getOrNull()) }
     single { ChatService(get(), get(), get(), get()) }
     single { RoomFormatter(get(), get(), get(), get(), get(), get()) }
-    single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), getOrNull()) }
+    single { CommandService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), getOrNull(), getOrNull(), getOrNull(), getOrNull()) }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }
-    single { WorldTickEngine(get(), get(), get(), get(), get(), get(), getOrNull()) }
+    single { WorldTickEngine(get(), get(), get(), get(), get(), get(), getOrNull(), getOrNull()) }
 }
