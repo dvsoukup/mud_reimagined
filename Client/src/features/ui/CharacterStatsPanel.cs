@@ -38,11 +38,12 @@ public partial class CharacterStatsPanel : PanelContainer
     private GlassyVitalBar _manaBar = null!;
     private GlassyVitalBar _xpBar = null!;
     private Label _movementLabel = null!;
+    private Label _movementTimeLabel = null!;
     private ProgressBar _movementBar = null!;
     private StyleBoxFlat _movementFillStyle = null!;
     private long _lastMovementReadyAtEpochMs;
-    private float _movementCooldownTotalSec;
-    private float _movementElapsedSec;
+    private double _movementChargeDurationSec = 2.50;
+    private double _movementElapsedSec;
     private bool _movementRecharging;
 
     private Label _wealthValueLabel = null!;
@@ -168,10 +169,26 @@ public partial class CharacterStatsPanel : PanelContainer
         moveCol.AddThemeConstantOverride("separation", 2);
         moveOuterRow.AddChild(moveCol);
 
-        _movementLabel = new Label { Text = "Movement" };
+        var moveHeaderRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        moveCol.AddChild(moveHeaderRow);
+
+        _movementLabel = new Label
+        {
+            Text = "Movement",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
         _movementLabel.AddThemeFontSizeOverride("font_size", 9);
         _movementLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
-        moveCol.AddChild(_movementLabel);
+        moveHeaderRow.AddChild(_movementLabel);
+
+        _movementTimeLabel = new Label
+        {
+            Text = $"{_movementChargeDurationSec:0.00}s",
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        _movementTimeLabel.AddThemeFontSizeOverride("font_size", 9);
+        _movementTimeLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
+        moveHeaderRow.AddChild(_movementTimeLabel);
 
         _movementBar = new ProgressBar
         {
@@ -293,17 +310,26 @@ public partial class CharacterStatsPanel : PanelContainer
     {
         if (!_movementRecharging || _movementBar is null) return;
 
-        _movementElapsedSec += (float)delta;
-        float progress = _movementCooldownTotalSec > 0.001f
-            ? Math.Clamp(_movementElapsedSec / _movementCooldownTotalSec, 0f, 1f)
-            : 1f;
+        _movementElapsedSec += delta;
+        double progress = _movementChargeDurationSec > 0.001
+            ? Math.Clamp(_movementElapsedSec / _movementChargeDurationSec, 0.0, 1.0)
+            : 1.0;
         _movementBar.Value = progress;
 
-        if (progress >= 1f)
+        double remainingSec = Math.Max(0.0, _movementChargeDurationSec - _movementElapsedSec);
+        if (_movementTimeLabel is not null)
+        {
+            _movementTimeLabel.Text = progress >= 1.0
+                ? $"{_movementChargeDurationSec:0.00}s"
+                : $"{remainingSec:0.00}s";
+        }
+
+        if (progress >= 1.0)
         {
             _movementRecharging = false;
             _movementFillStyle.BgColor = ObsidianGlassTokens.AccentEmerald;
             _movementLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+            _movementTimeLabel?.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
         }
     }
 
@@ -318,19 +344,29 @@ public partial class CharacterStatsPanel : PanelContainer
         _localPlayerName = s.Name;
         _partyPanel?.SetLocalPlayerName(s.Name);
 
+        // Always keep displayed charge duration (double in seconds) synced with server movement math
+        if (s.MovementCooldownMs > 0)
+        {
+            _movementChargeDurationSec = s.MovementCooldownMs / 1000.0;
+            if (!_movementRecharging && _movementTimeLabel is not null)
+            {
+                _movementTimeLabel.Text = $"{_movementChargeDurationSec:0.00}s";
+            }
+        }
+
         // Sync thin Movement cooldown bar whenever the server starts a new movement cooldown
         if (s.MovementReadyAtEpochMs > _lastMovementReadyAtEpochMs && s.MovementCooldownMs > 0)
         {
             _lastMovementReadyAtEpochMs = s.MovementReadyAtEpochMs;
             long nowEpochMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             long remainingMs = Math.Clamp(s.MovementReadyAtEpochMs - nowEpochMs, 0L, s.MovementCooldownMs);
-            _movementCooldownTotalSec = s.MovementCooldownMs / 1000f;
-            _movementElapsedSec = Math.Max(0f, (s.MovementCooldownMs - remainingMs) / 1000f);
+            _movementChargeDurationSec = s.MovementCooldownMs / 1000.0;
+            _movementElapsedSec = Math.Max(0.0, (s.MovementCooldownMs - remainingMs) / 1000.0);
             _movementRecharging = remainingMs > 0L;
             if (_movementBar is not null)
             {
                 _movementBar.Value = _movementRecharging
-                    ? Math.Clamp(_movementElapsedSec / _movementCooldownTotalSec, 0f, 1f)
+                    ? Math.Clamp(_movementElapsedSec / _movementChargeDurationSec, 0.0, 1.0)
                     : 1.0;
                 _movementFillStyle.BgColor = _movementRecharging
                     ? ObsidianGlassTokens.AccentCyan
@@ -338,6 +374,15 @@ public partial class CharacterStatsPanel : PanelContainer
                 _movementLabel.AddThemeColorOverride(
                     "font_color",
                     _movementRecharging ? ObsidianGlassTokens.AccentCyan : ObsidianGlassTokens.TextDim);
+                if (_movementTimeLabel is not null)
+                {
+                    _movementTimeLabel.Text = _movementRecharging
+                        ? $"{remainingMs / 1000.0:0.00}s"
+                        : $"{_movementChargeDurationSec:0.00}s";
+                    _movementTimeLabel.AddThemeColorOverride(
+                        "font_color",
+                        _movementRecharging ? ObsidianGlassTokens.AccentCyan : ObsidianGlassTokens.AccentEmerald);
+                }
             }
         }
 

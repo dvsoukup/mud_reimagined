@@ -670,7 +670,16 @@ class DefaultCharacterService(
                 if (player.level >= 3) combatAbilities.add("jumpkick")
             }
 
-            movementCooldownMs = player.lastMovementCooldownMs
+            val liveMoveCooldownMs = if (player.movementReadyAtMs > System.currentTimeMillis() && player.lastMovementCooldownMs > 0L) {
+                player.lastMovementCooldownMs
+            } else {
+                com.mudreimagined.features.world.tick.MovementSpeedCalculator().calculateCooldownMs(
+                    agility = stats.agility,
+                    encumbrancePercent = encumPct,
+                    modifiers = com.mudreimagined.features.world.tick.MovementSpeedCalculator.resolveModifiers(player),
+                )
+            }
+            movementCooldownMs = liveMoveCooldownMs
             movementReadyAtEpochMs = player.movementReadyAtMs
         }
     }
