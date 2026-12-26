@@ -381,7 +381,7 @@ public partial class ActorActionWheel : Control
 
         var normal = new StyleBoxFlat
         {
-            BgColor = new Color(0.06f, 0.08f, 0.13f, 0.92f),
+            BgColor = ObsidianGlassTokens.PaneBgFallback,
             BorderColor = accent,
             BorderWidthTop = 2,
             BorderWidthBottom = 2,
@@ -391,6 +391,10 @@ public partial class ActorActionWheel : Control
             CornerRadiusTopRight = 18,
             CornerRadiusBottomLeft = 18,
             CornerRadiusBottomRight = 18,
+            ShadowColor = ObsidianGlassTokens.PaneShadowColor,
+            ShadowSize = 10,
+            ShadowOffset = new Vector2(0, 4),
+            AntiAliasing = true,
         };
         var hover = (StyleBoxFlat)normal.Duplicate();
         hover.BgColor = accent.Darkened(0.55f);
@@ -399,7 +403,7 @@ public partial class ActorActionWheel : Control
         btn.AddThemeStyleboxOverride("normal", normal);
         btn.AddThemeStyleboxOverride("hover", hover);
         btn.AddThemeStyleboxOverride("pressed", hover);
-        btn.AddThemeColorOverride("font_color", Colors.White);
+        btn.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
         return btn;
     }
 
@@ -411,23 +415,12 @@ public partial class ActorActionWheel : Control
             CustomMinimumSize = new Vector2(minWidth, 0),
             Visible = false,
         };
-        panel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
-        {
-            BgColor = new Color(0.05f, 0.07f, 0.12f, 0.96f),
-            BorderColor = new Color(0.35f, 0.50f, 0.70f, 0.92f),
-            BorderWidthTop = 1,
-            BorderWidthBottom = 1,
-            BorderWidthLeft = 1,
-            BorderWidthRight = 1,
-            CornerRadiusTopLeft = 8,
-            CornerRadiusTopRight = 8,
-            CornerRadiusBottomLeft = 8,
-            CornerRadiusBottomRight = 8,
-            ContentMarginLeft = 8,
-            ContentMarginRight = 8,
-            ContentMarginTop = 6,
-            ContentMarginBottom = 6,
-        });
+        panel.AddThemeStyleboxOverride("panel", ObsidianGlassStyleFactory.Default.CreateFloatingPaneStyle(
+            accent: ObsidianSpecularAccent.Cyan,
+            contentMarginH: 8,
+            contentMarginV: 6,
+            cornerRadius: 10,
+            transparentFillForShader: false));
         return panel;
     }
 
@@ -440,6 +433,7 @@ public partial class ActorActionWheel : Control
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         btn.AddThemeFontSizeOverride("font_size", 11);
+        ObsidianGlassStyleFactory.Default.StyleButton(btn, primary: false);
         btn.Pressed += onClick;
         parent.AddChild(btn);
     }

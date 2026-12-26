@@ -4,14 +4,20 @@ using MudReimagined.Protocol;
 namespace MudReimagined.Features.UI;
 
 /// <summary>
-/// Bottom-left traditional MajorMUD colored terminal pane (occupies ~20% of left side height).
-/// Displays server-styled room descriptions, ground notices, NPCs/mobs, exits, combat logs,
-/// and provides a classic MUD command prompt input with command history.
+/// Bottom-left traditional MajorMUD colored terminal pane styled with the Obsidian Glass
+/// floating pane theme (F-048.1 &amp; F-048.2). Displays server-styled room descriptions,
+/// combat logs, clickable exits, and a recessed glass command prompt with history.
 /// </summary>
 public partial class MudTerminalPanel : PanelContainer
 {
     public event Action<string>? CommandSubmitted;
     public event Action<string>? ExitDirectionClicked;
+
+    private const int TerminalFontSizePx = 13;
+    private const int ExitPillCornerRadiusPx = 6;
+    private const int MaxExitLabelLength = 18;
+
+    private readonly IObsidianGlassTheme _theme;
 
     private RichTextLabel _log = null!;
     private LineEdit _input = null!;
@@ -20,32 +26,47 @@ public partial class MudTerminalPanel : PanelContainer
     private int _historyIndex = -1;
 
     public bool HasInputFocus => _input is not null && _input.HasFocus();
+    public bool HasSelectedLogText => _log is not null && !string.IsNullOrEmpty(_log.GetSelectedText());
+
+    public void FocusInput()
+    {
+        if (_input is not null && !_input.HasFocus())
+        {
+            _input.GrabFocus();
+        }
+    }
+
+    /// <summary>Parameterless constructor required by Godot node instantiation.</summary>
+    public MudTerminalPanel() : this(ObsidianGlassStyleFactory.Default) { }
+
+    /// <summary>Creates the World Terminal panel with injected Obsidian Glass theme service.</summary>
+    public MudTerminalPanel(IObsidianGlassTheme theme)
+    {
+        _theme = theme;
+    }
 
     public override void _Ready()
     {
-        var panelStyle = new StyleBoxFlat
+        var contentHost = _theme.ApplyFloatingPane(
+            this,
+            accent: ObsidianSpecularAccent.Cyan,
+            headerHeightPx: ObsidianGlassTokens.PaneHeaderHeightPx + 4);
+
+        var vbox = new VBoxContainer
         {
-            BgColor = new Color(0.035f, 0.047f, 0.07f, 0.98f),
-            BorderColor = new Color(0.2f, 0.28f, 0.38f, 0.9f),
-            BorderWidthTop = 2,
-            BorderWidthBottom = 1,
-            BorderWidthLeft = 1,
-            BorderWidthRight = 1,
-            ContentMarginLeft = 10,
-            ContentMarginRight = 10,
-            ContentMarginTop = 6,
-            ContentMarginBottom = 6,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
         };
-        AddThemeStyleboxOverride("panel", panelStyle);
+        vbox.AddThemeConstantOverride("separation", 6);
+        contentHost.AddChild(vbox);
 
-        var vbox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
-        vbox.AddThemeConstantOverride("separation", 4);
-        AddChild(vbox);
+        // Frosted Pane Header with inline clickable exits strip
+        var headerRow = _theme.CreatePaneHeader("WORLD TERMINAL", out _, null, ObsidianSpecularAccent.Cyan);
+        vbox.AddChild(headerRow);
 
-        // Compact clickable exits strip at top of terminal
         _exitsBar = new HBoxContainer();
-        _exitsBar.AddThemeConstantOverride("separation", 6);
-        vbox.AddChild(_exitsBar);
+        _exitsBar.AddThemeConstantOverride("separation", 5);
+        headerRow.AddChild(_exitsBar);
 
         // Scrolling colored MUD terminal output
         _log = new RichTextLabel
@@ -56,31 +77,36 @@ public partial class MudTerminalPanel : PanelContainer
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
-        _log.AddThemeFontSizeOverride("normal_font_size", 13);
-        _log.AddThemeFontSizeOverride("bold_font_size", 13);
+        _log.AddThemeFontSizeOverride("normal_font_size", TerminalFontSizePx);
+        _log.AddThemeFontSizeOverride("bold_font_size", TerminalFontSizePx);
+        _log.AddThemeColorOverride("default_color", ObsidianGlassTokens.TextMain);
         vbox.AddChild(_log);
 
-        // Command input bar
+        // Recessed glass command input bar
         var inputRow = new HBoxContainer();
         inputRow.AddThemeConstantOverride("separation", 6);
         vbox.AddChild(inputRow);
 
-        var promptLbl = new Label { Text = ">" };
-        promptLbl.AddThemeColorOverride("font_color", new Color(0.29f, 0.87f, 0.50f));
-        promptLbl.AddThemeFontSizeOverride("font_size", 14);
+        var promptLbl = new Label { Text = "❯" };
+        promptLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
+        promptLbl.AddThemeFontSizeOverride("font_size", 13);
         inputRow.AddChild(promptLbl);
 
         _input = new LineEdit
         {
-            PlaceholderText = "Type MUD command (look, n/s/e/w, attack <mob>, cast <spell>, get all, inv, stat, rest, help)...",
+            PlaceholderText = "Enter command (look, n/s/e/w, attack <mob>, cast <spell>, get all, inv, stat, rest, help)...",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             CaretBlink = true,
         };
+        _input.AddThemeFontSizeOverride("font_size", 12);
+        _theme.StyleLineEdit(_input);
         _input.TextSubmitted += OnTextSubmitted;
         _input.GuiInput += OnInputGuiEvent;
         inputRow.AddChild(_input);
 
-        var sendBtn = new Button { Text = "Send" };
+        var sendBtn = new Button { Text = "Send", CustomMinimumSize = new Vector2(58, 0) };
+        sendBtn.AddThemeFontSizeOverride("font_size", 12);
+        _theme.StyleButton(sendBtn, primary: true);
         sendBtn.Pressed += () => OnTextSubmitted(_input.Text);
         inputRow.AddChild(sendBtn);
     }
@@ -100,8 +126,8 @@ public partial class MudTerminalPanel : PanelContainer
         foreach (Node child in _exitsBar.GetChildren()) child.QueueFree();
 
         var lbl = new Label { Text = "Exits:" };
-        lbl.AddThemeFontSizeOverride("font_size", 12);
-        lbl.AddThemeColorOverride("font_color", new Color(0.29f, 0.87f, 0.50f));
+        lbl.AddThemeFontSizeOverride("font_size", 11);
+        lbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
         _exitsBar.AddChild(lbl);
 
         var roomLookup = snapshot.VisibleRooms.ToDictionary(r => r.RoomId, StringComparer.OrdinalIgnoreCase);
@@ -110,15 +136,19 @@ public partial class MudTerminalPanel : PanelContainer
             string destName = roomLookup.TryGetValue(ex.TargetRoomId, out var target)
                 ? target.Name
                 : ex.TargetRoomId;
-            if (destName.Length > 18) destName = destName[..17] + "…";
+            if (destName.Length > MaxExitLabelLength) destName = destName[..(MaxExitLabelLength - 1)] + "…";
 
             var btn = new Button { Text = $"{ex.Direction}: {destName}" };
-            btn.AddThemeFontSizeOverride("font_size", 11);
+            btn.AddThemeFontSizeOverride("font_size", 10);
+            btn.AddThemeStyleboxOverride("normal", _theme.CreateButtonStyle(active: false, hovered: false, cornerRadius: ExitPillCornerRadiusPx));
+            btn.AddThemeStyleboxOverride("hover", _theme.CreateButtonStyle(active: true, hovered: true, cornerRadius: ExitPillCornerRadiusPx));
+            btn.AddThemeStyleboxOverride("pressed", _theme.CreateButtonStyle(active: true, hovered: true, cornerRadius: ExitPillCornerRadiusPx));
             btn.AddThemeColorOverride("font_color", ex.IsHidden
-                ? new Color(0.22f, 0.94f, 0.86f)
+                ? ObsidianGlassTokens.AccentEmerald
                 : ex.Direction is "U" or "D"
-                    ? new Color(0.55f, 0.86f, 1.0f)
-                    : new Color(0.94f, 0.8f, 0.46f));
+                    ? ObsidianGlassTokens.AccentCyan
+                    : ObsidianGlassTokens.AccentAmber);
+
             string dir = ex.Direction;
             btn.Pressed += () => ExitDirectionClicked?.Invoke(dir);
             _exitsBar.AddChild(btn);
@@ -139,7 +169,7 @@ public partial class MudTerminalPanel : PanelContainer
             if (_history.Count == 0 || _history[^1] != cmd)
                 _history.Add(cmd);
             _historyIndex = _history.Count;
-            _log.AppendText($"[color=#64748b]> {MudColorPalette.EscapeBbcode(cmd)}[/color]\n");
+            _log.AppendText($"[color={ObsidianGlassTokens.TextDimHex}]❯ {MudColorPalette.EscapeBbcode(cmd)}[/color]\n");
         }
         CommandSubmitted?.Invoke(cmd);
     }

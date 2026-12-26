@@ -12,10 +12,25 @@ public partial class DeveloperToolsBar : PanelContainer
     public event Action<string>? TeleportRequested;
     public event Action<string>? JumpOrSearchRequested;
 
+    private const int BarHeightPx = 38;
+    private const int BarCornerRadiusPx = 12;
+
+    private readonly IObsidianGlassTheme _theme;
+    private readonly List<MenuButton> _menuButtons = new();
     private LineEdit _quickJumpInput = null!;
 
     public bool HasInputFocus => _quickJumpInput is not null && _quickJumpInput.HasFocus();
+    public bool IsAnyMenuPopupVisible => _menuButtons.Any(b => IsInstanceValid(b) && b.GetPopup().Visible);
     public void ReleaseInputFocus() => _quickJumpInput?.ReleaseFocus();
+
+    /// <summary>Parameterless constructor required by Godot node instantiation.</summary>
+    public DeveloperToolsBar() : this(ObsidianGlassStyleFactory.Default) { }
+
+    /// <summary>Creates the Developer Tools bar with injected Obsidian Glass theme service.</summary>
+    public DeveloperToolsBar(IObsidianGlassTheme theme)
+    {
+        _theme = theme;
+    }
 
     private sealed record TeleportEntry(string Label, string RoomId);
     private sealed record TeleportCategory(string Name, TeleportEntry[] Entries);
@@ -92,20 +107,16 @@ public partial class DeveloperToolsBar : PanelContainer
 
     public override void _Ready()
     {
-        CustomMinimumSize = new Vector2(0, 34);
+        CustomMinimumSize = new Vector2(0, BarHeightPx);
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
 
-        var barStyle = new StyleBoxFlat
-        {
-            BgColor = new Color(0.055f, 0.072f, 0.105f, 1.0f),
-            BorderColor = new Color(0.24f, 0.34f, 0.48f, 0.9f),
-            BorderWidthBottom = 1,
-            ContentMarginLeft = 10,
-            ContentMarginRight = 10,
-            ContentMarginTop = 3,
-            ContentMarginBottom = 3,
-        };
-        AddThemeStyleboxOverride("panel", barStyle);
+        var contentHost = _theme.ApplyFloatingPane(
+            this,
+            accent: ObsidianSpecularAccent.Amber,
+            headerHeightPx: 0f,
+            contentMarginH: 12,
+            contentMarginV: 4,
+            cornerRadius: BarCornerRadiusPx);
 
         var row = new HBoxContainer
         {
@@ -113,7 +124,7 @@ public partial class DeveloperToolsBar : PanelContainer
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
         row.AddThemeConstantOverride("separation", 8);
-        AddChild(row);
+        contentHost.AddChild(row);
 
         // Developer Tools title badge
         var titleBadge = new Label
@@ -122,10 +133,16 @@ public partial class DeveloperToolsBar : PanelContainer
             VerticalAlignment = VerticalAlignment.Center,
         };
         titleBadge.AddThemeFontSizeOverride("font_size", 11);
-        titleBadge.AddThemeColorOverride("font_color", new Color(0.95f, 0.76f, 0.36f));
+        titleBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
         row.AddChild(titleBadge);
 
         var sep = new VSeparator();
+        sep.AddThemeStyleboxOverride("separator", new StyleBoxLine
+        {
+            Color = ObsidianGlassTokens.DividerColor,
+            Thickness = 1,
+            Vertical = true,
+        });
         row.AddChild(sep);
 
         // 1. Teleport Menu (expandable by region/biome)
@@ -144,14 +161,16 @@ public partial class DeveloperToolsBar : PanelContainer
         _quickJumpInput = new LineEdit
         {
             PlaceholderText = "Room ID (16/847) or search...",
-            CustomMinimumSize = new Vector2(210, 24),
+            CustomMinimumSize = new Vector2(210, 26),
         };
         _quickJumpInput.AddThemeFontSizeOverride("font_size", 12);
+        _theme.StyleLineEdit(_quickJumpInput);
         _quickJumpInput.TextSubmitted += OnQuickJumpSubmitted;
         row.AddChild(_quickJumpInput);
 
-        var goBtn = new Button { Text = "Go", CustomMinimumSize = new Vector2(36, 24) };
+        var goBtn = new Button { Text = "Go", CustomMinimumSize = new Vector2(40, 26) };
         goBtn.AddThemeFontSizeOverride("font_size", 12);
+        _theme.StyleButton(goBtn, primary: true);
         goBtn.Pressed += () => OnQuickJumpSubmitted(_quickJumpInput.Text);
         row.AddChild(goBtn);
     }
@@ -188,7 +207,7 @@ public partial class DeveloperToolsBar : PanelContainer
         return btn;
     }
 
-    private static MenuButton BuildCharacterMenu()
+    private MenuButton BuildCharacterMenu()
     {
         var btn = CreateMenuButton("Character ▾");
         var popup = btn.GetPopup();
@@ -201,7 +220,7 @@ public partial class DeveloperToolsBar : PanelContainer
         return btn;
     }
 
-    private static MenuButton BuildSpellsMenu()
+    private MenuButton BuildSpellsMenu()
     {
         var btn = CreateMenuButton("Spells ▾");
         var popup = btn.GetPopup();
@@ -212,16 +231,17 @@ public partial class DeveloperToolsBar : PanelContainer
         return btn;
     }
 
-    private static MenuButton CreateMenuButton(string text)
+    private MenuButton CreateMenuButton(string text)
     {
         var btn = new MenuButton
         {
             Text = text,
             Flat = false,
-            CustomMinimumSize = new Vector2(0, 24),
+            CustomMinimumSize = new Vector2(0, 26),
         };
         btn.AddThemeFontSizeOverride("font_size", 12);
-        btn.AddThemeColorOverride("font_color", new Color(0.86f, 0.92f, 0.98f));
+        _theme.StyleMenuButton(btn);
+        _menuButtons.Add(btn);
         return btn;
     }
 

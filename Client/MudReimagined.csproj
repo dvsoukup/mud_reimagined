@@ -13,6 +13,13 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
   </ItemGroup>
 
+  <!-- Exclude unit test project from the Godot client assembly -->
+  <ItemGroup>
+    <Compile Remove="tests\**" />
+    <EmbeddedResource Remove="tests\**" />
+    <None Remove="tests\**" />
+  </ItemGroup>
+
   <!-- Generate C# Protobuf types directly from the shared ../proto directory -->
   <ItemGroup>
     <Protobuf Include="..\proto\*.proto" ProtoRoot="..\proto" GrpcServices="None" />

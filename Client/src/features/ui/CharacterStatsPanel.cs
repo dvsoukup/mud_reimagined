@@ -4,13 +4,23 @@ using MudReimagined.Protocol;
 namespace MudReimagined.Features.UI;
 
 /// <summary>
-/// Top-left pane on the right side of the game window.
-/// Displays Character identity, glassy rounded HP bar (with trailing yellow damage slide),
-/// glassy rounded Mana/Kai bar, XP bar, core stats, and all active Status Effects
-/// (buffs, spells like Barkskin, poison, stuns, etc.) with their source in parentheses.
+/// Top-left pane on the right side of the game window (left of the always-visible Interactive Map).
+/// Styled with the Obsidian Glass floating pane theme (F-048.1 &amp; F-048.2): displays Character
+/// identity, glossy 3-stop liquid-gradient HP/Mana/XP bars, compact stat pills, active Status
+/// Effects with sources, and a compact Party summary header ready for F-029.5.
 /// </summary>
 public partial class CharacterStatsPanel : PanelContainer
 {
+    private const int SectionSeparationPx = 7;
+    private const int VitalBarHeightPx = 20;
+    private const int XpBarHeightPx = 15;
+    private const int HeaderFontSizePx = 14;
+    private const int SubFontSizePx = 11;
+    private const int BadgeCornerRadiusPx = 7;
+
+    private readonly IObsidianGlassTheme _theme;
+
+    private Label _levelBadge = null!;
     private Label _nameLabel = null!;
     private Label _subLabel = null!;
     private Label _statusBadge = null!;
@@ -19,25 +29,41 @@ public partial class CharacterStatsPanel : PanelContainer
     private GlassyVitalBar _manaBar = null!;
     private GlassyVitalBar _xpBar = null!;
 
+    private Label _wealthValueLabel = null!;
+    private Label _encumValueLabel = null!;
+    private Label _livesValueLabel = null!;
+
     private VBoxContainer _statusEffectsList = null!;
-    private Label _wealthEncumLabel = null!;
+    private Label _partySummaryLabel = null!;
+
+    /// <summary>Parameterless constructor required by Godot node instantiation.</summary>
+    public CharacterStatsPanel() : this(ObsidianGlassStyleFactory.Default) { }
+
+    /// <summary>Creates the Character &amp; Party panel with injected Obsidian Glass theme service.</summary>
+    public CharacterStatsPanel(IObsidianGlassTheme theme)
+    {
+        _theme = theme;
+    }
 
     public override void _Ready()
     {
-        var panelStyle = new StyleBoxFlat
+        var contentHost = _theme.ApplyFloatingPane(
+            this,
+            accent: ObsidianSpecularAccent.Cyan,
+            headerHeightPx: ObsidianGlassTokens.PaneHeaderHeightPx + 4);
+
+        var rootVBox = new VBoxContainer
         {
-            BgColor = new Color(0.055f, 0.072f, 0.105f, 0.98f),
-            BorderColor = new Color(0.22f, 0.30f, 0.42f, 0.9f),
-            BorderWidthTop = 1,
-            BorderWidthBottom = 1,
-            BorderWidthLeft = 2,
-            BorderWidthRight = 1,
-            ContentMarginLeft = 10,
-            ContentMarginRight = 10,
-            ContentMarginTop = 8,
-            ContentMarginBottom = 8,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
         };
-        AddThemeStyleboxOverride("panel", panelStyle);
+        rootVBox.AddThemeConstantOverride("separation", SectionSeparationPx);
+        contentHost.AddChild(rootVBox);
+
+        // Frosted Pane Header
+        var headerRow = _theme.CreatePaneHeader("CHARACTER & PARTY", out var badge, "Lvl 1", ObsidianSpecularAccent.Cyan);
+        _levelBadge = badge!;
+        rootVBox.AddChild(headerRow);
 
         var scroll = new ScrollContainer
         {
@@ -45,71 +71,91 @@ public partial class CharacterStatsPanel : PanelContainer
             SizeFlagsVertical = SizeFlags.ExpandFill,
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
         };
-        AddChild(scroll);
+        rootVBox.AddChild(scroll);
 
         var vbox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        vbox.AddThemeConstantOverride("separation", 6);
+        vbox.AddThemeConstantOverride("separation", SectionSeparationPx);
         scroll.AddChild(vbox);
 
-        // Header
-        var header = new Label { Text = "CHARACTER" };
-        header.AddThemeFontSizeOverride("font_size", 11);
-        header.AddThemeColorOverride("font_color", new Color(0.58f, 0.68f, 0.80f));
-        vbox.AddChild(header);
+        // Identity block
+        var identityRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        identityRow.AddThemeConstantOverride("separation", 6);
+        vbox.AddChild(identityRow);
 
-        _nameLabel = new Label { Text = "Connecting..." };
-        _nameLabel.AddThemeFontSizeOverride("font_size", 15);
-        _nameLabel.AddThemeColorOverride("font_color", new Color(0.95f, 0.82f, 0.48f));
-        vbox.AddChild(_nameLabel);
+        _nameLabel = new Label
+        {
+            Text = "Connecting...",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            ClipText = true,
+        };
+        _nameLabel.AddThemeFontSizeOverride("font_size", HeaderFontSizePx);
+        _nameLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
+        identityRow.AddChild(_nameLabel);
 
-        _subLabel = new Label { Text = "Level 1 • Neutral • Lives: 9", AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        _subLabel.AddThemeFontSizeOverride("font_size", 11);
-        _subLabel.AddThemeColorOverride("font_color", new Color(0.74f, 0.82f, 0.90f));
+        _statusBadge = new Label { Text = "Ready" };
+        _statusBadge.AddThemeFontSizeOverride("font_size", SubFontSizePx);
+        _statusBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
+        identityRow.AddChild(_statusBadge);
+
+        _subLabel = new Label
+        {
+            Text = "Neutral • Standing Ready",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        _subLabel.AddThemeFontSizeOverride("font_size", SubFontSizePx);
+        _subLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
         vbox.AddChild(_subLabel);
 
-        _statusBadge = new Label { Text = "Standing Ready" };
-        _statusBadge.AddThemeFontSizeOverride("font_size", 12);
-        _statusBadge.AddThemeColorOverride("font_color", new Color(0.29f, 0.87f, 0.50f));
-        vbox.AddChild(_statusBadge);
+        // Glossy 3-Stop Liquid-Gradient Vital Bars
+        var barsBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        barsBox.AddThemeConstantOverride("separation", 5);
+        vbox.AddChild(barsBox);
 
-        vbox.AddChild(new HSeparator());
-
-        // Glassy Pill-Rounded HP Bar (with 0.5s yellow damage trail)
         _hpBar = new GlassyVitalBar
         {
-            CustomMinimumSize = new Vector2(0, 22),
+            CustomMinimumSize = new Vector2(0, VitalBarHeightPx),
             EnableDamageTrail = true,
-            TopColor = new Color(0.32f, 0.94f, 0.50f),
-            BottomColor = new Color(0.08f, 0.54f, 0.24f),
+            EnableCriticalGlow = true,
         };
-        vbox.AddChild(_hpBar);
+        _hpBar.SetGradient(ObsidianGlassTokens.HpLiquidGradient);
+        barsBox.AddChild(_hpBar);
 
-        // Glassy Pill-Rounded Mana / Kai Bar
         _manaBar = new GlassyVitalBar
         {
-            CustomMinimumSize = new Vector2(0, 22),
+            CustomMinimumSize = new Vector2(0, VitalBarHeightPx),
             EnableDamageTrail = false,
-            TopColor = new Color(0.38f, 0.76f, 1.0f),
-            BottomColor = new Color(0.10f, 0.32f, 0.78f),
         };
-        vbox.AddChild(_manaBar);
+        _manaBar.SetGradient(ObsidianGlassTokens.ManaLiquidGradient);
+        barsBox.AddChild(_manaBar);
 
-        // Glassy Pill-Rounded XP Bar
         _xpBar = new GlassyVitalBar
         {
-            CustomMinimumSize = new Vector2(0, 14),
+            CustomMinimumSize = new Vector2(0, XpBarHeightPx),
             EnableDamageTrail = false,
-            TopColor = new Color(1.0f, 0.84f, 0.34f),
-            BottomColor = new Color(0.68f, 0.44f, 0.08f),
         };
-        vbox.AddChild(_xpBar);
+        _xpBar.SetGradient(ObsidianGlassTokens.XpLiquidGradient);
+        barsBox.AddChild(_xpBar);
 
-        vbox.AddChild(new HSeparator());
+        // Compact Recessed Stat Pills (Wealth / Encum / Lives)
+        var pillsGrid = new GridContainer
+        {
+            Columns = 3,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        pillsGrid.AddThemeConstantOverride("h_separation", 6);
+        pillsGrid.AddThemeConstantOverride("v_separation", 6);
+        vbox.AddChild(pillsGrid);
 
-        // Dedicated STATUS EFFECTS section (spells, buffs, poison, stuns + source in parentheses)
+        _wealthValueLabel = AddStatPill(pillsGrid, "WEALTH", "--", ObsidianGlassTokens.AccentAmber);
+        _encumValueLabel = AddStatPill(pillsGrid, "ENCUM", "--", ObsidianGlassTokens.AccentEmerald);
+        _livesValueLabel = AddStatPill(pillsGrid, "LIVES", "9", ObsidianGlassTokens.AccentCyan);
+
+        vbox.AddChild(_theme.CreateDivider());
+
+        // Dedicated STATUS EFFECTS section
         var fxHeader = new Label { Text = "STATUS EFFECTS" };
-        fxHeader.AddThemeFontSizeOverride("font_size", 11);
-        fxHeader.AddThemeColorOverride("font_color", new Color(0.58f, 0.68f, 0.80f));
+        fxHeader.AddThemeFontSizeOverride("font_size", 10);
+        fxHeader.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
         vbox.AddChild(fxHeader);
 
         _statusEffectsList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -117,62 +163,71 @@ public partial class CharacterStatsPanel : PanelContainer
         vbox.AddChild(_statusEffectsList);
         RenderStatusEffects(Array.Empty<ActiveBuffProto>());
 
-        vbox.AddChild(new HSeparator());
+        vbox.AddChild(_theme.CreateDivider());
 
-        _wealthEncumLabel = new Label { Text = "Wealth: --", AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        _wealthEncumLabel.AddThemeFontSizeOverride("font_size", 11);
-        _wealthEncumLabel.AddThemeColorOverride("font_color", new Color(0.84f, 0.86f, 0.72f));
-        vbox.AddChild(_wealthEncumLabel);
+        // Compact Party Section (integration point for F-029.5)
+        var partyHeaderRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var partyTitle = new Label
+        {
+            Text = "PARTY",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        partyTitle.AddThemeFontSizeOverride("font_size", 10);
+        partyTitle.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+        partyHeaderRow.AddChild(partyTitle);
+
+        _partySummaryLabel = new Label { Text = "Solo (1/10)" };
+        _partySummaryLabel.AddThemeFontSizeOverride("font_size", 10);
+        _partySummaryLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
+        partyHeaderRow.AddChild(_partySummaryLabel);
+        vbox.AddChild(partyHeaderRow);
     }
 
+    /// <summary>Updates all character vitals, identity, pills, and status effects from server state.</summary>
     public void ApplyState(CharacterStateEvent s)
     {
-        _nameLabel.Text = $"{s.Name}  (Lv {s.Level})";
-        _subLabel.Text = $"{s.RaceName} {s.ClassName} • {s.Title} • {s.AlignmentName} • Lives: {s.Lives}";
+        _levelBadge.Text = $"Lvl {s.Level}";
+        _nameLabel.Text = s.Name;
+        _subLabel.Text = $"{s.RaceName} {s.ClassName} • {s.Title} • {s.AlignmentName}";
 
         // Status Badge
         if (s.IsUnconscious)
         {
-            _statusBadge.Text = "UNCONSCIOUS (Bleeding)";
-            _statusBadge.AddThemeColorOverride("font_color", new Color(0.98f, 0.28f, 0.28f));
+            _statusBadge.Text = "UNCONSCIOUS";
+            _statusBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentRose);
         }
         else if (s.InCombat)
         {
-            _statusBadge.Text = $"⚔ Fighting: {s.CombatTargetName}";
-            _statusBadge.AddThemeColorOverride("font_color", new Color(0.98f, 0.78f, 0.20f));
+            _statusBadge.Text = $"⚔ {s.CombatTargetName}";
+            _statusBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
         }
         else if (s.IsResting)
         {
-            _statusBadge.Text = "Resting (3x HP Regen)";
-            _statusBadge.AddThemeColorOverride("font_color", new Color(0.29f, 0.87f, 0.50f));
+            _statusBadge.Text = "Resting";
+            _statusBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
         }
         else if (s.IsMeditating)
         {
-            _statusBadge.Text = "Meditating (Mana Regen)";
-            _statusBadge.AddThemeColorOverride("font_color", new Color(0.45f, 0.75f, 1.0f));
+            _statusBadge.Text = "Meditating";
+            _statusBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
         }
         else if (s.IsSneaking)
         {
-            _statusBadge.Text = "Sneaking in Shadows";
-            _statusBadge.AddThemeColorOverride("font_color", new Color(0.75f, 0.65f, 0.98f));
+            _statusBadge.Text = "Sneaking";
+            _statusBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentViolet);
         }
         else
         {
-            _statusBadge.Text = "Standing Ready";
-            _statusBadge.AddThemeColorOverride("font_color", new Color(0.55f, 0.78f, 0.65f));
+            _statusBadge.Text = "Ready";
+            _statusBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
         }
 
-        // Glassy HP Bar with health-banded gradient + trailing yellow damage slide
+        // Glossy 3-Stop Liquid HP Bar
         float hpRatio = s.MaxHp > 0 ? (float)s.CurrentHp / s.MaxHp : 0f;
-        if (hpRatio > 0.5f)
-            _hpBar.SetColors(new Color(0.32f, 0.94f, 0.50f), new Color(0.08f, 0.54f, 0.24f));
-        else if (hpRatio > 0.25f)
-            _hpBar.SetColors(new Color(1.0f, 0.82f, 0.24f), new Color(0.76f, 0.40f, 0.06f));
-        else
-            _hpBar.SetColors(new Color(1.0f, 0.36f, 0.36f), new Color(0.64f, 0.08f, 0.12f));
+        _hpBar.SetGradient(ObsidianGlassTokens.HpGradientForRatio(hpRatio));
         _hpBar.SetProgress(hpRatio, $"HP  {s.CurrentHp} / {s.MaxHp}", animateTrail: true);
 
-        // Glassy Mana / Kai Bar
+        // Glossy 3-Stop Liquid Mana / Kai Bar
         string resLabel = string.IsNullOrEmpty(s.ResourceLabel) ? "MA" : s.ResourceLabel;
         if (s.MaxMana > 0)
         {
@@ -184,15 +239,55 @@ public partial class CharacterStatsPanel : PanelContainer
             _manaBar.SetProgress(0f, "MA  0 / 0 (Non-Caster)", animateTrail: false);
         }
 
-        // Glassy XP Bar
+        // Glossy 3-Stop Liquid XP Bar
         float xpRatio = s.NextLevelExperience > 0 ? (float)s.Experience / s.NextLevelExperience : 0f;
-        _xpBar.SetProgress(xpRatio, $"XP {s.Experience:N0} / {s.NextLevelExperience:N0}", animateTrail: false);
+        _xpBar.SetProgress(xpRatio, $"XP  {s.Experience:N0} / {s.NextLevelExperience:N0}", animateTrail: false);
 
-        // Status Effects with source in parentheses
+        // Compact recessed stat pills
+        _wealthValueLabel.Text = FormatCopper(s.TotalCopper);
+        int encumPct = s.MaxEncumbrance > 0 ? (int)MathF.Round((float)s.Encumbrance / s.MaxEncumbrance * 100f) : 0;
+        _encumValueLabel.Text = $"{encumPct}%";
+        _encumValueLabel.AddThemeColorOverride("font_color", encumPct >= 80
+            ? ObsidianGlassTokens.AccentRose
+            : encumPct >= 55
+                ? ObsidianGlassTokens.AccentAmber
+                : ObsidianGlassTokens.AccentEmerald);
+        _livesValueLabel.Text = s.Lives.ToString();
+
+        // Status Effects
         RenderStatusEffects(s.ActiveBuffs);
+    }
 
-        _wealthEncumLabel.Text =
-            $"Wealth: {FormatCopper(s.TotalCopper)}  •  Encum: {s.Encumbrance}/{s.MaxEncumbrance} ({s.EncumbranceTier})";
+    private Label AddStatPill(GridContainer grid, string caption, string initialValue, Color valueColor)
+    {
+        var pill = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        pill.AddThemeStyleboxOverride("panel", _theme.CreateInsetCardStyle(focused: false, cornerRadius: 8, padH: 6, padV: 4));
+
+        var box = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        box.AddThemeConstantOverride("separation", 1);
+        pill.AddChild(box);
+
+        var capLbl = new Label
+        {
+            Text = caption,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        capLbl.AddThemeFontSizeOverride("font_size", 9);
+        capLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+        box.AddChild(capLbl);
+
+        var valLbl = new Label
+        {
+            Text = initialValue,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            ClipText = true,
+        };
+        valLbl.AddThemeFontSizeOverride("font_size", 11);
+        valLbl.AddThemeColorOverride("font_color", valueColor);
+        box.AddChild(valLbl);
+
+        grid.AddChild(pill);
+        return valLbl;
     }
 
     private void RenderStatusEffects(IEnumerable<ActiveBuffProto> effects)
@@ -203,8 +298,8 @@ public partial class CharacterStatsPanel : PanelContainer
         if (list.Count == 0)
         {
             var noneLbl = new Label { Text = "None active" };
-            noneLbl.AddThemeFontSizeOverride("font_size", 11);
-            noneLbl.AddThemeColorOverride("font_color", new Color(0.45f, 0.52f, 0.62f));
+            noneLbl.AddThemeFontSizeOverride("font_size", SubFontSizePx);
+            noneLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
             _statusEffectsList.AddChild(noneLbl);
             return;
         }
@@ -215,22 +310,22 @@ public partial class CharacterStatsPanel : PanelContainer
             bool isStun = fx.Category.Equals("stun", StringComparison.OrdinalIgnoreCase);
 
             var bgCol = fx.Beneficial
-                ? new Color(0.08f, 0.22f, 0.34f, 0.90f)
+                ? new Color(0.06f, 0.16f, 0.28f, 0.85f)
                 : isPoison
-                    ? new Color(0.14f, 0.28f, 0.10f, 0.92f)
-                    : new Color(0.32f, 0.10f, 0.12f, 0.92f);
+                    ? new Color(0.10f, 0.22f, 0.12f, 0.88f)
+                    : new Color(0.28f, 0.08f, 0.12f, 0.88f);
 
             var borderCol = fx.Beneficial
-                ? new Color(0.32f, 0.72f, 0.98f, 0.85f)
+                ? ObsidianGlassTokens.TabActiveBorder
                 : isPoison
-                    ? new Color(0.56f, 0.92f, 0.24f, 0.90f)
-                    : new Color(0.96f, 0.34f, 0.34f, 0.90f);
+                    ? new Color(0.204f, 0.827f, 0.600f, 0.72f)
+                    : new Color(0.957f, 0.247f, 0.369f, 0.75f);
 
             var textCol = fx.Beneficial
-                ? new Color(0.84f, 0.95f, 1.0f)
+                ? ObsidianGlassTokens.TextMain
                 : isPoison
-                    ? new Color(0.82f, 1.0f, 0.62f)
-                    : new Color(1.0f, 0.80f, 0.80f);
+                    ? new Color(0.75f, 0.98f, 0.82f)
+                    : new Color(1.0f, 0.82f, 0.85f);
 
             var badge = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
             badge.AddThemeStyleboxOverride("panel", new StyleBoxFlat
@@ -241,14 +336,14 @@ public partial class CharacterStatsPanel : PanelContainer
                 BorderWidthTop = 1,
                 BorderWidthRight = 1,
                 BorderWidthBottom = 1,
-                CornerRadiusTopLeft = 6,
-                CornerRadiusTopRight = 6,
-                CornerRadiusBottomLeft = 6,
-                CornerRadiusBottomRight = 6,
-                ContentMarginLeft = 7,
-                ContentMarginRight = 7,
-                ContentMarginTop = 3,
-                ContentMarginBottom = 3,
+                CornerRadiusTopLeft = BadgeCornerRadiusPx,
+                CornerRadiusTopRight = BadgeCornerRadiusPx,
+                CornerRadiusBottomLeft = BadgeCornerRadiusPx,
+                CornerRadiusBottomRight = BadgeCornerRadiusPx,
+                ContentMarginLeft = 8,
+                ContentMarginRight = 8,
+                ContentMarginTop = 4,
+                ContentMarginBottom = 4,
             });
 
             string sourceText = string.IsNullOrWhiteSpace(fx.SourceName) ? "" : $" ({fx.SourceName})";
@@ -260,7 +355,7 @@ public partial class CharacterStatsPanel : PanelContainer
                 Text = $"{icon} {fx.Name}{sourceText}{durationText}",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
             };
-            lbl.AddThemeFontSizeOverride("font_size", 11);
+            lbl.AddThemeFontSizeOverride("font_size", SubFontSizePx);
             lbl.AddThemeColorOverride("font_color", textCol);
             badge.AddChild(lbl);
 

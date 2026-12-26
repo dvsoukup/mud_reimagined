@@ -1,4 +1,5 @@
 using Godot;
+using MudReimagined.Features.UI;
 
 namespace MudReimagined.Features.World.Diorama;
 
@@ -38,16 +39,11 @@ public partial class AnimatedEntityCutout : Node3D
 
     private const float BarWidth = 1.72f;
     private const float BarHeight = 0.20f;
-    private const float TrailHoldSeconds = 0.12f;
-    private const float TrailSlideSeconds = 0.50f;
+    private const float BarGlowMargin = 0.14f;
 
     private int _currentHp = 100;
     private int _maxHp = 100;
-    private float _hpRatio = 1f;
-    private float _trailRatio = 1f;
-    private float _trailStartRatio = 1f;
-    private float _trailHoldTimer;
-    private float _trailSlideTimer;
+    private readonly VitalBarAnimator _hpBarAnimator = new();
 
     private float _phase;
     private float _breathSpeed;
@@ -121,6 +117,9 @@ public partial class AnimatedEntityCutout : Node3D
         };
         AddChild(_overheadAnchor);
 
+        float quadWidth = BarWidth + 2f * BarGlowMargin;
+        float quadHeight = BarHeight + 2f * BarGlowMargin;
+
         _sharedHpBarShader ??= GD.Load<Shader>("res://src/features/world/diorama/glass_hp_bar.gdshader");
         _hpBarMat = new ShaderMaterial
         {
@@ -128,12 +127,15 @@ public partial class AnimatedEntityCutout : Node3D
             RenderPriority = 12,
         };
         _hpBarMat.SetShaderParameter("aspect", BarWidth / BarHeight);
+        _hpBarMat.SetShaderParameter("quad_extent", new Vector2(quadWidth / BarHeight, quadHeight / BarHeight));
         _hpBarMat.SetShaderParameter("hp_ratio", 1.0f);
         _hpBarMat.SetShaderParameter("trail_ratio", 1.0f);
+        _hpBarMat.SetShaderParameter("heal_ratio", 1.0f);
+        _hpBarMat.SetShaderParameter("critical_intensity", 0.0f);
 
         _hpBarMesh = new MeshInstance3D
         {
-            Mesh = new QuadMesh { Size = new Vector2(BarWidth, BarHeight) },
+            Mesh = new QuadMesh { Size = new Vector2(quadWidth, quadHeight) },
             MaterialOverride = _hpBarMat,
             Position = new Vector3(0f, 0f, 0.002f),
         };
@@ -187,34 +189,7 @@ public partial class AnimatedEntityCutout : Node3D
         _currentHp = Math.Clamp(currentHp, 0, _maxHp);
         float newRatio = (float)_currentHp / _maxHp;
 
-        if (!animateTrail)
-        {
-            _hpRatio = newRatio;
-            _trailRatio = newRatio;
-            _trailStartRatio = newRatio;
-            _trailHoldTimer = 0f;
-            _trailSlideTimer = 0f;
-        }
-        else if (newRatio < _hpRatio)
-        {
-            // Keep yellow trail at the higher previous value (accumulates across rapid multi-swings!),
-            // drop the main HP bar immediately, hold briefly, then slide yellow down over 0.5s.
-            _trailRatio = MathF.Max(_trailRatio, _hpRatio);
-            _trailStartRatio = _trailRatio;
-            _hpRatio = newRatio;
-            _trailHoldTimer = TrailHoldSeconds;
-            _trailSlideTimer = TrailSlideSeconds;
-        }
-        else
-        {
-            // Healing: snap/raise both bars cleanly
-            _hpRatio = newRatio;
-            if (_trailRatio < newRatio)
-            {
-                _trailRatio = newRatio;
-                _trailStartRatio = newRatio;
-            }
-        }
+        _hpBarAnimator.SetValue(newRatio, animate: animateTrail);
 
         if (_hpTextLabel is not null)
         {
@@ -227,15 +202,21 @@ public partial class AnimatedEntityCutout : Node3D
     {
         if (_hpBarMat is null) return;
 
-        float hp = Mathf.Clamp(_hpRatio, 0f, 1f);
-        float tr = Mathf.Clamp(_trailRatio, 0f, 1f);
-        var (topCol, botCol) = GetCurrentHpGradient(hp);
+        float hp = Mathf.Clamp(_hpBarAnimator.FillRatio, 0f, 1f);
+        float tr = Mathf.Clamp(_hpBarAnimator.DamageTrailRatio, 0f, 1f);
+        float heal = Mathf.Clamp(_hpBarAnimator.HealPreviewRatio, 0f, 1f);
+        float target = Mathf.Clamp(_hpBarAnimator.TargetRatio, 0f, 1f);
+        var grad = GetCurrentHpGradient(target);
+        float critIntensity = (IsPlayer && ObsidianGlassTokens.IsCriticalHp(target)) ? 1.0f : 0.0f;
 
         _hpBarMat.SetShaderParameter("hp_ratio", hp);
         _hpBarMat.SetShaderParameter("trail_ratio", tr);
-        _hpBarMat.SetShaderParameter("fill_top_color", topCol);
-        _hpBarMat.SetShaderParameter("fill_bottom_color", botCol);
-        _spriteMat?.SetShaderParameter("hp_ratio", hp);
+        _hpBarMat.SetShaderParameter("heal_ratio", heal);
+        _hpBarMat.SetShaderParameter("critical_intensity", critIntensity);
+        _hpBarMat.SetShaderParameter("fill_top_color", grad.Top);
+        _hpBarMat.SetShaderParameter("fill_mid_color", grad.Mid);
+        _hpBarMat.SetShaderParameter("fill_bottom_color", grad.Bottom);
+        _spriteMat?.SetShaderParameter("hp_ratio", target);
     }
 
     private static int MobTypeToShaderId(string mobType) => mobType.ToLowerInvariant() switch
@@ -264,17 +245,21 @@ public partial class AnimatedEntityCutout : Node3D
         return new Color(0.42f, 0.90f, 0.98f, 1f);                    // Peaceful NPC Cyan
     }
 
-    private (Color Top, Color Bottom) GetCurrentHpGradient(float ratio)
+    private VitalBarGradient GetCurrentHpGradient(float ratio)
     {
-        if (IsPlayer || !Hostile)
+        if (IsPlayer)
         {
-            if (ratio > 0.5f)
-                return (new Color(0.32f, 0.94f, 0.50f), new Color(0.08f, 0.54f, 0.24f));
-            if (ratio > 0.25f)
-                return (new Color(1.0f, 0.82f, 0.24f), new Color(0.76f, 0.40f, 0.06f));
-            return (new Color(1.0f, 0.36f, 0.36f), new Color(0.64f, 0.08f, 0.12f));
+            return ObsidianGlassTokens.HpGradientForRatio(ratio);
         }
-        return (new Color(0.98f, 0.32f, 0.34f), new Color(0.60f, 0.07f, 0.11f));
+        if (!Hostile)
+        {
+            if (ratio > ObsidianGlassTokens.HpWarningThreshold)
+                return ObsidianGlassTokens.HpHealPreviewGradient;
+            if (ratio > ObsidianGlassTokens.HpCriticalThreshold)
+                return ObsidianGlassTokens.HpWarningGradient;
+            return ObsidianGlassTokens.HpCriticalGradient;
+        }
+        return ObsidianGlassTokens.HpLiquidGradient;
     }
 
     public void SetTargeted(bool targeted)
@@ -317,26 +302,10 @@ public partial class AnimatedEntityCutout : Node3D
     {
         if (IsDeadRemoved) return;
 
-        // Always update the 0.5s trailing yellow damage bar even during brief death delay
-        if (_trailRatio > _hpRatio + 0.001f)
+        // Always update the animated damage trail / inverse green heal preview even during brief death delay
+        if (_hpBarAnimator.Tick(dt))
         {
-            if (_trailHoldTimer > 0f)
-            {
-                _trailHoldTimer = MathF.Max(0f, _trailHoldTimer - dt);
-            }
-            else if (_trailSlideTimer > 0f)
-            {
-                _trailSlideTimer = MathF.Max(0f, _trailSlideTimer - dt);
-                float t = 1f - (_trailSlideTimer / TrailSlideSeconds);
-                float eased = 1f - MathF.Pow(1f - t, 3f); // smooth cubic ease-out
-                _trailRatio = Mathf.Lerp(_trailStartRatio, _hpRatio, eased);
-                ApplyBarMeshes();
-            }
-            else
-            {
-                _trailRatio = _hpRatio;
-                ApplyBarMeshes();
-            }
+            ApplyBarMeshes();
         }
 
         // Orient overhead nameplate + HP bar cleanly to match the active camera
@@ -389,7 +358,7 @@ public partial class AnimatedEntityCutout : Node3D
         _spriteMat.SetShaderParameter("target_highlight", (_isTargeted && inRoom) ? 1.0f : 0.0f);
 
         // Organic idle breathing + ragged wounded posture when below 45% HP
-        float woundFactor = MathF.Max(0f, 1f - (_hpRatio / 0.45f));
+        float woundFactor = MathF.Max(0f, 1f - (_hpBarAnimator.TargetRatio / 0.45f));
         float breathRate = _breathSpeed * (1f + woundFactor * 0.85f);
         float breath = MathF.Sin(time * breathRate + _phase);
         float sway = MathF.Sin(time * (breathRate * 0.55f) + _phase * 1.3f);

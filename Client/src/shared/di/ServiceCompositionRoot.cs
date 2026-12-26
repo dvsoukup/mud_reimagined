@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using MudReimagined.Features.Game;
+using MudReimagined.Features.UI;
 using MudReimagined.Features.World.Diorama;
 using MudReimagined.Features.World.Navigation;
 using MudReimagined.Shared.Bus;
@@ -20,6 +21,9 @@ public static class ServiceCompositionRoot
         // Shared infrastructure
         services.AddSingleton<IWebSocketClient, NetWebSocketClient>();
         services.AddSingleton<IClientEventBus, ClientEventBus>();
+
+        // UI Theme (Obsidian Glass — F-048)
+        services.AddSingleton<IObsidianGlassTheme, ObsidianGlassStyleFactory>();
 
         // World navigation, game commands/events & 2.5D diorama services
         services.AddSingleton<IArtAssetRegistry, ArtAssetRegistry>();
