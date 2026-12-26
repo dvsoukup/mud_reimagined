@@ -68,6 +68,20 @@ Both `Client/` and `Server/` **must** follow a **folder-by-feature** organizatio
    - Build complex behavior by composing small, focused collaborators and interfaces rather than deep inheritance hierarchies.
    - Avoid base classes that accumulate unrelated shared state or behavior.
 
+4. **No Magic Numbers**
+   - **NEVER** use raw magic numbers (or unexplained literal values) in code.
+   - Always assign meaningful, descriptive names using constants, `const`/`companion object` values (Kotlin), `const`/`static readonly` fields (C#), or enums where appropriate so that any human reading the code can immediately understand the intent.
+
+5. **Header-First Comments & Readable Complexity**
+   - Document functions and methods with **header comments** (e.g., KDoc `/** ... */` in Kotlin, XML doc comments `/// ...` in C#) that clearly describe what the function does, its parameters, and what it returns.
+   - Avoid cluttering straightforward function bodies with redundant line-by-line comments.
+   - Add targeted **in-body comments** when logic grows more complex—such as tricky loops, deeply nested conditionals, or non-obvious edge cases—to help human readers follow the flow.
+
+6. **Test Coverage & Maintaining Existing Tests**
+   - All newly added code **must** include unit test coverage covering core behavior as well as important edge cases and error paths.
+   - **Mocking Database Calls:** For code that interacts with the database, mock the database/repository layer (enabled by DI) and supply fake/in-memory test data so tests stay fast, deterministic, and independent of a live PostgreSQL instance.
+   - **Respecting Failing Tests:** When updating core logic intentionally changes expected behavior, updating the directly affected existing tests to match the new specification is appropriate. However, if **unrelated tests** start failing, treat that as a real warning sign—investigate whether your change accidentally introduced a regression before touching those tests. Never blindly modify or silence failing tests to force a green build.
+
 ---
 
 ## 4. Server Layered Architecture (Service-Oriented)

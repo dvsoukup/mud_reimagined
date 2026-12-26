@@ -59,10 +59,20 @@ application {
 }
 
 // Point Protobuf plugin at the repository's shared ../proto directory
+// Support unit tests co-located right next to implementations (*Test.kt in src/main/kotlin)
 sourceSets {
     main {
+        kotlin {
+            exclude("**/*Test.kt")
+        }
         proto {
             srcDir("../proto")
+        }
+    }
+    test {
+        kotlin {
+            srcDir("src/main/kotlin")
+            include("**/*Test.kt")
         }
     }
 }
