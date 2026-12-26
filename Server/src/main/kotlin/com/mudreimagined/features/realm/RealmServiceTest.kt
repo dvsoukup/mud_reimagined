@@ -22,7 +22,9 @@ class RealmServiceTest {
         override fun getItemMessage(id: Int): ItemMessageEntry? = null
         override fun getMonsterBinding(monsterId: Int): MonsterMessageBinding? = null
         override fun getItemBinding(itemId: Int): ItemMessageBinding? = null
+        override fun findItemBindingByName(itemName: String): ItemMessageBinding? = null
         override fun getSpellBinding(spellId: Int): SpellMessageBinding? = null
+        override fun findSpellBindingByName(spellName: String): SpellMessageBinding? = null
     }
 
     private class FakeRealmRepository : RealmRepository {

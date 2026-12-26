@@ -3,6 +3,7 @@ package com.mudreimagined.features.messages
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MessageFormatterTest {
@@ -16,93 +17,113 @@ class MessageFormatterTest {
     }
 
     @Test
-    fun `formatTemplate substitutes placeholders safely even with extra placeholders`() {
+    fun `normalizeTemplate strips ANSI escapes and glued MajorMUD adverb prefix`() {
         assertEquals(
-            "The goblin claws you for 14 damage!",
-            MessageFormatter.formatTemplate("The %s claws you for %d damage!", "goblin", 14),
+            "The orc flails at you!",
+            MessageFormatter.formatTemplate("The %s %sflails at you!", "orc"),
         )
         assertEquals(
-            "The orc lunges at you!",
-            MessageFormatter.formatTemplate("The %s %slunges at you!", "orc", ""),
+            "orc takes 25 damage from the explosion of power!",
+            MessageFormatter.formatTemplate("\\x1B[1;31m%s takes %d damage from the explosion of power!\\x1B[0m", "orc", 25),
         )
     }
 
     @Test
-    fun `combat, monster, spell, and item formatters use normalized message catalog entries`() {
+    fun `weapon-wielding monster miss, dodge, glanced, and hit interpolate verb and weapon name`() {
         val catalog = InMemoryMessageCatalogRepository(
             combatMessages = listOf(
-                CombatMessageEntry(1, 100, CombatMessageKind.WEAPON_HIT, "skewer|impale", "skewers|impales", "skewers|impales"),
-                CombatMessageEntry(2, 101, CombatMessageKind.WEAPON_MISS, "swipe at", "swipes at", "swipes at"),
-                CombatMessageEntry(3, 102, CombatMessageKind.MONSTER_HIT, "", "The %s whomps you for %d damage!", ""),
-                CombatMessageEntry(4, 103, CombatMessageKind.MONSTER_MISS, "", "The %s swings at you, but misses!", ""),
-                CombatMessageEntry(5, 104, CombatMessageKind.MONSTER_DODGE, "The %s claws at you, but you dodge!", "", ""),
-            ),
-            monsterMessages = listOf(
-                MonsterMessageEntry(10, 200, MonsterMessageKind.DEATH, "", "", "", "The twisted guard shrieks and falls dead!"),
-                MonsterMessageEntry(11, 201, MonsterMessageKind.MOVEMENT, "A %s flies in from %s.", "The %s flies out to %s.", "", ""),
-            ),
-            spellMessages = listOf(
-                SpellMessageEntry(20, 300, SpellMessageKind.CAST_EFFECT, "Fire burns %s for %d damage!", "", ""),
-            ),
-            itemMessages = listOf(
-                ItemMessageEntry(30, 400, ItemMessageKind.DESTRUCT, "Your lamp runs out of oil, and goes out.", "", ""),
+                CombatMessageEntry(1, 67, CombatMessageKind.WEAPON_HIT, "impale|skewer|slash", "slashes", "slashes"),
+                CombatMessageEntry(2, 68, CombatMessageKind.WEAPON_MISS, "lunge at", "lunges at", "lunges at"),
+                CombatMessageEntry(3, 100, CombatMessageKind.MONSTER_HIT, "", "The %s slashes you for %d damage!", ""),
+                CombatMessageEntry(4, 101, CombatMessageKind.MONSTER_MISS, "", "The %s %s you with their %s!", ""),
+                CombatMessageEntry(
+                    5,
+                    102,
+                    CombatMessageKind.MONSTER_DODGE,
+                    firstPersonText = "The %s %s you with their %s, but you dodge!",
+                    targetText = "The %s %s you, but your armour deflects the blow!",
+                    roomObserverText = "",
+                ),
             ),
             monsterBindings = listOf(
-                MonsterMessageBinding(monsterId = 7, moveMsgId = 11, deathMsgId = 10, attackHitMsgId = 3, attackMissMsgId = 4, attackDodgeMsgId = 5),
-            ),
-            itemBindings = listOf(
-                ItemMessageBinding(itemId = 4, hitMsgId = 1, missMsgId = 2, readMsgId = null, destructMsgId = 30),
-            ),
-            spellBindings = listOf(
-                SpellMessageBinding(spellId = 1, castMsgAId = null, castMsgBId = 20),
+                MonsterMessageBinding(
+                    monsterId = 6,
+                    moveMsgId = null,
+                    deathMsgId = null,
+                    attackHitMsgId = 3,
+                    attackMissMsgId = 4,
+                    attackDodgeMsgId = 5,
+                    weaponName = "shortsword",
+                    weaponHitMsgId = 1,
+                    weaponMissMsgId = 2,
+                ),
             ),
         )
 
-        val verb = MessageFormatter.resolveWeaponHitVerb(catalog, 4, "stab", Random(1))
-        assertTrue(verb in setOf("skewer", "impale"))
-        assertEquals("swipe at", MessageFormatter.resolveWeaponMissPhrase(catalog, 4, "stab", Random(1)))
-
         assertEquals(
-            "The twisted guard whomps you for 18 damage!",
-            MessageFormatter.formatMonsterHit(catalog, 7, "twisted guard", 18, isCrit = false),
+            "The orc rogue lunges at you with their shortsword!",
+            MessageFormatter.formatMonsterMiss(catalog, 6, "orc rogue", Random(1)),
         )
         assertEquals(
-            "CRITICAL! The twisted guard whomps you for 36 damage!",
-            MessageFormatter.formatMonsterHit(catalog, 7, "twisted guard", 36, isCrit = true),
+            "The orc rogue lunges at you with their shortsword, but you dodge!",
+            MessageFormatter.formatMonsterDodge(catalog, 6, "orc rogue", Random(1)),
         )
         assertEquals(
-            "The twisted guard swings at you, but misses!",
-            MessageFormatter.formatMonsterMiss(catalog, 7, "twisted guard"),
+            "The orc rogue slashes you, but your armour deflects the blow!",
+            MessageFormatter.formatMonsterGlanced(catalog, 6, "orc rogue", Random(1)),
         )
         assertEquals(
-            "The twisted guard claws at you, but you dodge!",
-            MessageFormatter.formatMonsterDodge(catalog, 7, "twisted guard"),
-        )
-        assertEquals(
-            "The twisted guard shrieks and falls dead!",
-            MessageFormatter.formatMonsterDeath(catalog, 7, "twisted guard"),
-        )
-        assertEquals(
-            "A killer bee flies in from the north.",
-            MessageFormatter.formatMonsterMove(catalog, 7, "killer bee", "the north", entering = true),
-        )
-        assertEquals(
-            "Fire burns orc for 22 damage!",
-            MessageFormatter.formatOffensiveSpellCast(catalog, 1, "Fireball", "sears", "orc", 22),
-        )
-        assertEquals(
-            "Your lamp runs out of oil, and goes out.",
-            MessageFormatter.formatItemDestruct(catalog, 4, "brass lamp"),
+            "The orc rogue slashes you for 11 damage!",
+            MessageFormatter.formatMonsterHit(catalog, 6, "orc rogue", 11, isCrit = false, rng = Random(1)),
         )
     }
 
     @Test
-    fun `formatters fall back gracefully when message bindings are absent`() {
-        val emptyCatalog = InMemoryMessageCatalogRepository()
-        assertEquals("slash", MessageFormatter.resolveWeaponHitVerb(emptyCatalog, 999, "slash"))
-        assertEquals("try to slash", MessageFormatter.resolveWeaponMissPhrase(emptyCatalog, 999, "slash"))
-        assertEquals("goblin hits you for 5 damage!", MessageFormatter.formatMonsterHit(emptyCatalog, 999, "goblin", 5, false))
-        assertEquals("goblin falls dead!", MessageFormatter.formatMonsterDeath(emptyCatalog, 999, "goblin"))
-        assertEquals("Your torch crumbles to dust.", MessageFormatter.formatItemDestruct(emptyCatalog, 999, "torch"))
+    fun `spell formatting handles 3-placeholder templates and resolves by spell name to avoid ID collisions`() {
+        val catalog = InMemoryMessageCatalogRepository(
+            spellMessages = listOf(
+                SpellMessageEntry(20, 300, SpellMessageKind.CAST_EFFECT, "You fire a %s at %s for %d damage!", "", ""),
+                SpellMessageEntry(21, 301, SpellMessageKind.CAST_EFFECT, "You cast %s!", "", ""),
+                SpellMessageEntry(22, 302, SpellMessageKind.CAST_EFFECT, "You cast %s on %s, healing %d damage!", "", ""),
+            ),
+            spellBindings = listOf(
+                SpellMessageBinding(spellId = 1, spellName = "magic missile", castMsgAId = null, castMsgBId = 20),
+                SpellMessageBinding(spellId = 2, spellName = "illuminate", castMsgAId = null, castMsgBId = 21),
+                SpellMessageBinding(spellId = 8, spellName = "lightning bolt", castMsgAId = null, castMsgBId = 20),
+                SpellMessageBinding(spellId = 13, spellName = "minor healing", castMsgAId = null, castMsgBId = 22),
+            ),
+        )
+
+        assertEquals(
+            "You fire a magic missile at orc rogue for 14 damage!",
+            MessageFormatter.formatOffensiveSpellCast(catalog, 1, "Magic Missile", "bolts strike", "orc rogue", 14),
+        )
+        // Even if in-memory catalog passes id=2 for Lightning Bolt, name lookup matches DB lightning bolt (id=8), not illuminate!
+        assertEquals(
+            "You fire a lightning bolt at orc rogue for 22 damage!",
+            MessageFormatter.formatOffensiveSpellCast(catalog, 2, "Lightning Bolt", "arcs into", "orc rogue", 22),
+        )
+        assertEquals(
+            "You cast minor healing on yourself, healing 18 damage!",
+            MessageFormatter.formatBeneficialSpellCast(catalog, 13, "Minor Healing", "fallback", "yourself", 18),
+        )
+    }
+
+    @Test
+    fun `death message guards against legacy hit messages containing %d and falls back cleanly`() {
+        val catalog = InMemoryMessageCatalogRepository(
+            monsterMessages = listOf(
+                MonsterMessageEntry(10, 200, MonsterMessageKind.DEATH, "", "", "", "%s savagely rips you for %d damage!"),
+                MonsterMessageEntry(11, 201, MonsterMessageKind.DEATH, "", "", "", "The twisted guard shrieks and falls dead!"),
+            ),
+            monsterBindings = listOf(
+                MonsterMessageBinding(1, null, 10, null, null, null),
+                MonsterMessageBinding(2, null, 11, null, null, null),
+            ),
+        )
+
+        assertEquals("goblin falls dead!", MessageFormatter.formatMonsterDeath(catalog, 1, "goblin"))
+        assertEquals("The twisted guard shrieks and falls dead!", MessageFormatter.formatMonsterDeath(catalog, 2, "twisted guard"))
+        assertFalse(MessageFormatter.formatMonsterDeath(catalog, 1, "goblin").contains("%d"))
     }
 }

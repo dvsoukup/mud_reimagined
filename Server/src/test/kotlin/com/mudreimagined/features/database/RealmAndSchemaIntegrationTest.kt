@@ -84,6 +84,17 @@ class RealmAndSchemaIntegrationTest {
         // Verify MessageCatalogRepository resolves real normalized messages from PostgreSQL
         val spellBinding = messageCatalog.getSpellBinding(1) // magic missile
         assertNotNull(spellBinding, "Spell #1 binding should be loaded")
+        val mmLine = MessageFormatter.formatOffensiveSpellCast(messageCatalog, 1, "Magic Missile", "fallback", "orc rogue", 12)
+        assertEquals("You fire a magic missile at orc rogue for 12 damage!", mmLine)
+
+        // Verify weapon-wielding monster #6 (orc rogue with shortsword) formats cleanly with no empty placeholders
+        val orcMiss = MessageFormatter.formatMonsterMiss(messageCatalog, 6, "orc rogue")
+        assertEquals("The orc rogue lunges at you with their shortsword!", orcMiss)
+        val orcDodge = MessageFormatter.formatMonsterDodge(messageCatalog, 6, "orc rogue")
+        assertEquals("The orc rogue lunges at you with their shortsword, but you dodge!", orcDodge)
+        val orcHit = MessageFormatter.formatMonsterHit(messageCatalog, 6, "orc rogue", 9, isCrit = false)
+        assertEquals("The orc rogue slashes you for 9 damage!", orcHit)
+
         val deathLine = MessageFormatter.formatMonsterDeath(messageCatalog, 1, "Monster")
         assertTrue(deathLine.isNotBlank())
     }

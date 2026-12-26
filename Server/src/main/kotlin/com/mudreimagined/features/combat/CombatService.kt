@@ -317,6 +317,7 @@ class CombatService(
                 else -> MessageFormatter.resolveWeaponHitVerb(
                     catalog = messageCatalog,
                     itemId = weapon?.id,
+                    itemName = weapon?.name,
                     fallbackVerb = weaponStyle.pickVerb(res.outcome == AttackOutcomeType.CRITICAL, rng),
                     rng = rng,
                 )
@@ -325,7 +326,7 @@ class CombatService(
             when (res.outcome) {
                 AttackOutcomeType.MISS -> {
                     val missPhrase = if (attackKind == AttackKind.NORMAL) {
-                        MessageFormatter.resolveWeaponMissPhrase(messageCatalog, weapon?.id, verb, rng)
+                        MessageFormatter.resolveWeaponMissPhrase(messageCatalog, weapon?.id, weapon?.name, verb, rng)
                     } else {
                         "try to $verb"
                     }
@@ -460,15 +461,17 @@ class CombatService(
 
         when (res.outcome) {
             AttackOutcomeType.MISS -> {
-                val missLine = MessageFormatter.formatMonsterMiss(messageCatalog, monster.templateId, monster.name)
+                val missLine = MessageFormatter.formatMonsterMiss(messageCatalog, monster.templateId, monster.name, rng)
                 terminal.sendLineToSession(target.sessionId, missLine, MudColorRole.COMBAT_MISS, "combat")
             }
             AttackOutcomeType.DODGED -> {
-                val dodgeLine = MessageFormatter.formatMonsterDodge(messageCatalog, monster.templateId, monster.name)
+                val dodgeLine = MessageFormatter.formatMonsterDodge(messageCatalog, monster.templateId, monster.name, rng)
                 terminal.sendLineToSession(target.sessionId, dodgeLine, MudColorRole.COMBAT_MISS, "combat")
             }
-            AttackOutcomeType.GLANCED ->
-                terminal.sendLineToSession(target.sessionId, "${monster.name}'s blow glances harmlessly off your armor!", MudColorRole.COMBAT_MISS, "combat")
+            AttackOutcomeType.GLANCED -> {
+                val glancedLine = MessageFormatter.formatMonsterGlanced(messageCatalog, monster.templateId, monster.name, rng)
+                terminal.sendLineToSession(target.sessionId, glancedLine, MudColorRole.COMBAT_MISS, "combat")
+            }
             AttackOutcomeType.HIT, AttackOutcomeType.CRITICAL -> {
                 target.currentHp -= res.damage
                 val hitLine = MessageFormatter.formatMonsterHit(
@@ -477,6 +480,7 @@ class CombatService(
                     monsterName = monster.name,
                     damage = res.damage,
                     isCrit = res.outcome == AttackOutcomeType.CRITICAL,
+                    rng = rng,
                 )
                 terminal.sendLineToSession(target.sessionId, hitLine, MudColorRole.COMBAT_HIT, "combat")
 

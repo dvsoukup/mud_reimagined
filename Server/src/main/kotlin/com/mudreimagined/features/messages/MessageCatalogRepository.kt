@@ -16,7 +16,9 @@ interface MessageCatalogRepository {
     fun getItemMessage(id: Int): ItemMessageEntry?
     fun getMonsterBinding(monsterId: Int): MonsterMessageBinding?
     fun getItemBinding(itemId: Int): ItemMessageBinding?
+    fun findItemBindingByName(itemName: String): ItemMessageBinding?
     fun getSpellBinding(spellId: Int): SpellMessageBinding?
+    fun findSpellBindingByName(spellName: String): SpellMessageBinding?
 }
 
 /**
@@ -37,7 +39,13 @@ class InMemoryMessageCatalogRepository(
     private val itemById = itemMessages.associateBy { it.id }
     private val monsterBindingsById = monsterBindings.associateBy { it.monsterId }
     private val itemBindingsById = itemBindings.associateBy { it.itemId }
+    private val itemBindingsByName = itemBindings
+        .filter { it.itemName.isNotBlank() }
+        .associateBy { it.itemName.trim().lowercase() }
     private val spellBindingsById = spellBindings.associateBy { it.spellId }
+    private val spellBindingsByName = spellBindings
+        .filter { it.spellName.isNotBlank() }
+        .associateBy { it.spellName.trim().lowercase() }
 
     override fun reload() = Unit
     override fun getCombatMessage(id: Int): CombatMessageEntry? = combatById[id]
@@ -46,7 +54,11 @@ class InMemoryMessageCatalogRepository(
     override fun getItemMessage(id: Int): ItemMessageEntry? = itemById[id]
     override fun getMonsterBinding(monsterId: Int): MonsterMessageBinding? = monsterBindingsById[monsterId]
     override fun getItemBinding(itemId: Int): ItemMessageBinding? = itemBindingsById[itemId]
+    override fun findItemBindingByName(itemName: String): ItemMessageBinding? =
+        itemBindingsByName[itemName.trim().lowercase()]
     override fun getSpellBinding(spellId: Int): SpellMessageBinding? = spellBindingsById[spellId]
+    override fun findSpellBindingByName(spellName: String): SpellMessageBinding? =
+        spellBindingsByName[spellName.trim().lowercase()]
 }
 
 /**
@@ -64,7 +76,9 @@ class PostgresMessageCatalogRepository(
     private val itemById = ConcurrentHashMap<Int, ItemMessageEntry>()
     private val monsterBindingsById = ConcurrentHashMap<Int, MonsterMessageBinding>()
     private val itemBindingsById = ConcurrentHashMap<Int, ItemMessageBinding>()
+    private val itemBindingsByName = ConcurrentHashMap<String, ItemMessageBinding>()
     private val spellBindingsById = ConcurrentHashMap<Int, SpellMessageBinding>()
+    private val spellBindingsByName = ConcurrentHashMap<String, SpellMessageBinding>()
 
     init {
         runCatching { reload() }
@@ -165,8 +179,12 @@ class PostgresMessageCatalogRepository(
                         m.death_msg_id,
                         ma.hit_msg_id,
                         ma.miss_msg_id,
-                        ma.dodge_msg_id
+                        ma.dodge_msg_id,
+                        w.name AS weapon_name,
+                        w.hit_msg_id AS weapon_hit_msg_id,
+                        w.miss_msg_id AS weapon_miss_msg_id
                     FROM content.monsters m
+                    LEFT JOIN content.items w ON w.id = m.weapon_number AND m.weapon_number > 0
                     LEFT JOIN LATERAL (
                         SELECT hit_msg_id, miss_msg_id, dodge_msg_id
                         FROM content.monster_attacks a
@@ -185,41 +203,58 @@ class PostgresMessageCatalogRepository(
                             attackHitMsgId = rs.getObject("hit_msg_id")?.let { (it as Number).toInt() },
                             attackMissMsgId = rs.getObject("miss_msg_id")?.let { (it as Number).toInt() },
                             attackDodgeMsgId = rs.getObject("dodge_msg_id")?.let { (it as Number).toInt() },
+                            weaponName = rs.getString("weapon_name")?.trim()?.takeIf { it.isNotEmpty() },
+                            weaponHitMsgId = rs.getObject("weapon_hit_msg_id")?.let { (it as Number).toInt() },
+                            weaponMissMsgId = rs.getObject("weapon_miss_msg_id")?.let { (it as Number).toInt() },
                         )
                     }
                 }
             }
 
             val newItemBindings = HashMap<Int, ItemMessageBinding>()
+            val newItemBindingsByName = HashMap<String, ItemMessageBinding>()
             conn.createStatement().use { stmt ->
                 stmt.executeQuery(
-                    "SELECT id, hit_msg_id, miss_msg_id, read_msg_id, destruct_msg_id FROM content.items",
+                    "SELECT id, name, hit_msg_id, miss_msg_id, read_msg_id, destruct_msg_id FROM content.items",
                 ).use { rs ->
                     while (rs.next()) {
                         val itemId = rs.getInt("id")
-                        newItemBindings[itemId] = ItemMessageBinding(
+                        val itemName = rs.getString("name")?.trim().orEmpty()
+                        val binding = ItemMessageBinding(
                             itemId = itemId,
+                            itemName = itemName,
                             hitMsgId = rs.getObject("hit_msg_id")?.let { (it as Number).toInt() },
                             missMsgId = rs.getObject("miss_msg_id")?.let { (it as Number).toInt() },
                             readMsgId = rs.getObject("read_msg_id")?.let { (it as Number).toInt() },
                             destructMsgId = rs.getObject("destruct_msg_id")?.let { (it as Number).toInt() },
                         )
+                        newItemBindings[itemId] = binding
+                        if (itemName.isNotEmpty()) {
+                            newItemBindingsByName.putIfAbsent(itemName.lowercase(), binding)
+                        }
                     }
                 }
             }
 
             val newSpellBindings = HashMap<Int, SpellMessageBinding>()
+            val newSpellBindingsByName = HashMap<String, SpellMessageBinding>()
             conn.createStatement().use { stmt ->
                 stmt.executeQuery(
-                    "SELECT id, cast_msg_a_id, cast_msg_b_id FROM content.spells",
+                    "SELECT id, name, cast_msg_a_id, cast_msg_b_id FROM content.spells",
                 ).use { rs ->
                     while (rs.next()) {
                         val spellId = rs.getInt("id")
-                        newSpellBindings[spellId] = SpellMessageBinding(
+                        val spellName = rs.getString("name")?.trim().orEmpty()
+                        val binding = SpellMessageBinding(
                             spellId = spellId,
+                            spellName = spellName,
                             castMsgAId = rs.getObject("cast_msg_a_id")?.let { (it as Number).toInt() },
                             castMsgBId = rs.getObject("cast_msg_b_id")?.let { (it as Number).toInt() },
                         )
+                        newSpellBindings[spellId] = binding
+                        if (spellName.isNotEmpty()) {
+                            newSpellBindingsByName.putIfAbsent(spellName.lowercase(), binding)
+                        }
                     }
                 }
             }
@@ -230,7 +265,9 @@ class PostgresMessageCatalogRepository(
             itemById.clear(); itemById.putAll(newItems)
             monsterBindingsById.clear(); monsterBindingsById.putAll(newMonsterBindings)
             itemBindingsById.clear(); itemBindingsById.putAll(newItemBindings)
+            itemBindingsByName.clear(); itemBindingsByName.putAll(newItemBindingsByName)
             spellBindingsById.clear(); spellBindingsById.putAll(newSpellBindings)
+            spellBindingsByName.clear(); spellBindingsByName.putAll(newSpellBindingsByName)
 
             logger.info(
                 "Loaded normalized message catalogs: combat={}, monsters={}, spells={}, items={}",
@@ -248,5 +285,9 @@ class PostgresMessageCatalogRepository(
     override fun getItemMessage(id: Int): ItemMessageEntry? = itemById[id]
     override fun getMonsterBinding(monsterId: Int): MonsterMessageBinding? = monsterBindingsById[monsterId]
     override fun getItemBinding(itemId: Int): ItemMessageBinding? = itemBindingsById[itemId]
+    override fun findItemBindingByName(itemName: String): ItemMessageBinding? =
+        itemBindingsByName[itemName.trim().lowercase()]
     override fun getSpellBinding(spellId: Int): SpellMessageBinding? = spellBindingsById[spellId]
+    override fun findSpellBindingByName(spellName: String): SpellMessageBinding? =
+        spellBindingsByName[spellName.trim().lowercase()]
 }

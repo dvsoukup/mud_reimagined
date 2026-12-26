@@ -4,12 +4,19 @@ import kotlin.random.Random
 
 /**
  * Formats normalized `content.messages_*` templates into player-facing terminal text,
- * handling pipe-delimited verb choices (e.g., `slice|carve|dissect|cleave`) and
- * `%s` / `%d` placeholders with graceful fallbacks.
+ * handling pipe-delimited verb choices (e.g., `slice|carve|dissect|cleave`),
+ * legacy MajorMUD adverb prefix slots (`%s` glued directly before a verb), ANSI escape stripping,
+ * and `%s` / `%d` placeholders with graceful fallbacks.
  */
 object MessageFormatter {
 
     private val placeholderRegex = Regex("%[sd]")
+    private val gluedAdverbRegex = Regex("%s(?=[a-zA-Z])")
+    private val ansiEscapeRegex = Regex("""(?:\u001B|\\x1[bB])\[[0-9;]*[a-zA-Z]""")
+
+    private const val DEFAULT_MONSTER_WEAPON_NAME = "weapon"
+    private const val DEFAULT_MONSTER_HIT_VERB = "strikes"
+    private const val DEFAULT_MONSTER_MISS_VERB = "swings at"
 
     /**
      * Picks one variant from a pipe-delimited verb/phrase string (e.g., `slice|carve|cleave`).
@@ -21,43 +28,55 @@ object MessageFormatter {
     }
 
     /**
+     * Strips raw ANSI escape codes and removes MajorMUD's glued adverb `%s` prefix
+     * (e.g., `%sflails` -> `flails`) prior to positional placeholder substitution.
+     */
+    fun normalizeTemplate(raw: String): String =
+        ansiEscapeRegex.replace(raw, "")
+            .let { gluedAdverbRegex.replace(it, "") }
+            .trim()
+
+    /**
      * Safely substitutes `%s` and `%d` placeholders sequentially without throwing on arity mismatch.
      */
     fun formatTemplate(template: String, vararg args: Any): String {
+        val normalized = normalizeTemplate(template)
         var idx = 0
-        return placeholderRegex.replace(template) {
+        return placeholderRegex.replace(normalized) {
             if (idx < args.size) args[idx++].toString() else ""
         }.replace(Regex("\\s{2,}"), " ").trim()
     }
 
     /**
-     * Resolves a player weapon hit verb from `content.messages_combat` (`weapon_hit`) if bound,
-     * falling back to [fallbackVerb].
+     * Resolves a player weapon hit verb from `content.messages_combat` (`weapon_hit`) if bound
+     * for the matching item, falling back to [fallbackVerb].
      */
     fun resolveWeaponHitVerb(
         catalog: MessageCatalogRepository,
         itemId: Int?,
+        itemName: String? = null,
         fallbackVerb: String,
         rng: Random = Random,
     ): String {
-        val msgId = itemId?.let { catalog.getItemBinding(it)?.hitMsgId }
-        val entry = msgId?.let { catalog.getCombatMessage(it) }
+        val binding = resolveItemBinding(catalog, itemId, itemName)
+        val entry = binding?.hitMsgId?.let { catalog.getCombatMessage(it) }
         val picked = entry?.firstPersonText?.let { pickPipeVariant(it, rng) }.orEmpty()
         return picked.ifBlank { fallbackVerb }
     }
 
     /**
-     * Resolves a player weapon miss phrase from `content.messages_combat` (`weapon_miss`) if bound,
-     * falling back to `try to <fallbackVerb>`.
+     * Resolves a player weapon miss phrase from `content.messages_combat` (`weapon_miss`) if bound
+     * for the matching item, falling back to `try to <fallbackVerb>`.
      */
     fun resolveWeaponMissPhrase(
         catalog: MessageCatalogRepository,
         itemId: Int?,
+        itemName: String? = null,
         fallbackVerb: String,
         rng: Random = Random,
     ): String {
-        val msgId = itemId?.let { catalog.getItemBinding(it)?.missMsgId }
-        val entry = msgId?.let { catalog.getCombatMessage(it) }
+        val binding = resolveItemBinding(catalog, itemId, itemName)
+        val entry = binding?.missMsgId?.let { catalog.getCombatMessage(it) }
         val picked = entry?.firstPersonText?.let { pickPipeVariant(it, rng) }.orEmpty()
         return picked.ifBlank { "try to $fallbackVerb" }
     }
@@ -71,48 +90,111 @@ object MessageFormatter {
         monsterName: String,
         damage: Int,
         isCrit: Boolean,
+        rng: Random = Random,
     ): String {
-        val msgId = catalog.getMonsterBinding(monsterId)?.attackHitMsgId
-        val raw = msgId?.let { catalog.getCombatMessage(it)?.targetText }.orEmpty().trim()
+        val binding = catalog.getMonsterBinding(monsterId)
+        val raw = binding?.attackHitMsgId?.let { catalog.getCombatMessage(it)?.targetText }.orEmpty()
+        val normalized = normalizeTemplate(raw)
         val critPrefix = if (isCrit) "CRITICAL! " else ""
-        if (raw.isNotEmpty()) {
-            return critPrefix + formatTemplate(raw, monsterName, damage)
+        if (normalized.isNotEmpty() && !normalized.startsWith("You cast", ignoreCase = true)) {
+            val placeholders = placeholderRegex.findAll(normalized).map { it.value }.toList()
+            return when (placeholders) {
+                listOf("%s", "%d") -> critPrefix + formatTemplate(normalized, monsterName, damage)
+                listOf("%s", "%s", "%d") -> {
+                    val verb = resolveMonsterWeaponHitVerb(catalog, binding, rng)
+                    critPrefix + formatTemplate(normalized, monsterName, verb, damage)
+                }
+                listOf("%s") -> "$critPrefix${formatTemplate(normalized, monsterName)} ($damage damage!)"
+                else -> "${monsterName}${if (isCrit) " CRITICALLY" else ""} hits you for $damage damage!"
+            }
         }
         val critTag = if (isCrit) " CRITICALLY" else ""
         return "$monsterName$critTag hits you for $damage damage!"
     }
 
     /**
-     * Formats a monster melee miss message from `content.messages_combat` (`monster_miss`).
+     * Formats a monster melee miss message from `content.messages_combat` (`monster_miss`),
+     * interpolating the monster's weapon miss verb and weapon name when the template expects them.
      */
     fun formatMonsterMiss(
         catalog: MessageCatalogRepository,
         monsterId: Int,
         monsterName: String,
+        rng: Random = Random,
     ): String {
-        val msgId = catalog.getMonsterBinding(monsterId)?.attackMissMsgId
-        val raw = msgId?.let { catalog.getCombatMessage(it)?.targetText }.orEmpty().trim()
-        if (raw.isNotEmpty()) {
-            return formatTemplate(raw, monsterName, "", "")
+        val binding = catalog.getMonsterBinding(monsterId)
+        val raw = binding?.attackMissMsgId?.let { catalog.getCombatMessage(it)?.targetText }.orEmpty()
+        val normalized = normalizeTemplate(raw)
+        if (normalized.isNotEmpty()) {
+            val count = placeholderRegex.findAll(normalized).count()
+            return when (count) {
+                0 -> normalized
+                1 -> formatTemplate(normalized, monsterName)
+                2 -> formatTemplate(normalized, monsterName, resolveMonsterWeaponMissVerb(catalog, binding, rng))
+                3 -> formatTemplate(
+                    normalized,
+                    monsterName,
+                    resolveMonsterWeaponMissVerb(catalog, binding, rng),
+                    binding?.weaponName ?: DEFAULT_MONSTER_WEAPON_NAME,
+                )
+                else -> "$monsterName swings at you, but misses!"
+            }
         }
         return "$monsterName swings at you, but misses!"
     }
 
     /**
-     * Formats a monster melee dodge/deflect message from `content.messages_combat` (`monster_dodge`).
+     * Formats a monster melee dodge message from `content.messages_combat` (`monster_dodge`).
      */
     fun formatMonsterDodge(
         catalog: MessageCatalogRepository,
         monsterId: Int,
         monsterName: String,
+        rng: Random = Random,
     ): String {
-        val msgId = catalog.getMonsterBinding(monsterId)?.attackDodgeMsgId
-        val entry = msgId?.let { catalog.getCombatMessage(it) }
+        val binding = catalog.getMonsterBinding(monsterId)
+        val entry = binding?.attackDodgeMsgId?.let { catalog.getCombatMessage(it) }
         val raw = entry?.firstPersonText?.trim().orEmpty().ifEmpty { entry?.targetText?.trim().orEmpty() }
-        if (raw.isNotEmpty()) {
-            return formatTemplate(raw, monsterName, "", "")
+        val normalized = normalizeTemplate(raw)
+        if (normalized.isNotEmpty()) {
+            val count = placeholderRegex.findAll(normalized).count()
+            return when (count) {
+                0 -> normalized
+                1 -> formatTemplate(normalized, monsterName)
+                2 -> formatTemplate(normalized, monsterName, resolveMonsterWeaponHitVerb(catalog, binding, rng))
+                3 -> formatTemplate(
+                    normalized,
+                    monsterName,
+                    resolveMonsterWeaponMissVerb(catalog, binding, rng),
+                    binding?.weaponName ?: DEFAULT_MONSTER_WEAPON_NAME,
+                )
+                else -> "You dodge $monsterName's attack!"
+            }
         }
         return "You dodge $monsterName's attack!"
+    }
+
+    /**
+     * Formats a monster armor-deflect / glanced blow message from `content.messages_combat` (`monster_dodge.targetText`).
+     */
+    fun formatMonsterGlanced(
+        catalog: MessageCatalogRepository,
+        monsterId: Int,
+        monsterName: String,
+        rng: Random = Random,
+    ): String {
+        val binding = catalog.getMonsterBinding(monsterId)
+        val raw = binding?.attackDodgeMsgId?.let { catalog.getCombatMessage(it)?.targetText }.orEmpty()
+        val normalized = normalizeTemplate(raw)
+        if (normalized.isNotEmpty() && normalized.contains("armour", ignoreCase = true) || normalized.contains("armor", ignoreCase = true)) {
+            val count = placeholderRegex.findAll(normalized).count()
+            return when (count) {
+                1 -> formatTemplate(normalized, monsterName)
+                2 -> formatTemplate(normalized, monsterName, resolveMonsterWeaponHitVerb(catalog, binding, rng))
+                else -> "$monsterName's blow glances harmlessly off your armor!"
+            }
+        }
+        return "$monsterName's blow glances harmlessly off your armor!"
     }
 
     /**
@@ -124,9 +206,11 @@ object MessageFormatter {
         monsterName: String,
     ): String {
         val msgId = catalog.getMonsterBinding(monsterId)?.deathMsgId
-        val raw = msgId?.let { catalog.getMonsterMessage(it)?.deathText }.orEmpty().trim()
-        if (raw.isNotEmpty()) {
-            return formatTemplate(raw, monsterName)
+        val raw = msgId?.let { catalog.getMonsterMessage(it)?.deathText }.orEmpty()
+        val normalized = normalizeTemplate(raw)
+        // Guard against legacy rows where line3 was blank and line1 was a combat hit message (%d)
+        if (normalized.isNotEmpty() && !normalized.contains("%d")) {
+            return formatTemplate(normalized, monsterName)
         }
         return "$monsterName falls dead!"
     }
@@ -143,15 +227,18 @@ object MessageFormatter {
     ): String {
         val msgId = catalog.getMonsterBinding(monsterId)?.moveMsgId
         val entry = msgId?.let { catalog.getMonsterMessage(it) }
-        val raw = if (entering) entry?.enterRoomText.orEmpty().trim() else entry?.leaveRoomText.orEmpty().trim()
-        if (raw.isNotEmpty()) {
-            return formatTemplate(raw, monsterName, direction)
+        val raw = if (entering) entry?.enterRoomText.orEmpty() else entry?.leaveRoomText.orEmpty()
+        val normalized = normalizeTemplate(raw)
+        if (normalized.isNotEmpty()) {
+            return formatTemplate(normalized, monsterName, direction)
         }
         return if (entering) "$monsterName arrives from $direction." else "$monsterName leaves to $direction."
     }
 
     /**
-     * Formats a spell offensive cast message from `content.messages_spells` (`cast_effect`).
+     * Formats an offensive spell cast message from `content.messages_spells` (`cast_effect`),
+     * handling 3-placeholder (`%s` spell, `%s` target, `%d` damage), 2-placeholder (`%s` target, `%d` damage),
+     * and 1-placeholder templates cleanly.
      */
     fun formatOffensiveSpellCast(
         catalog: MessageCatalogRepository,
@@ -161,13 +248,55 @@ object MessageFormatter {
         targetName: String,
         damage: Int,
     ): String {
-        val msgId = catalog.getSpellBinding(spellId)?.castMsgBId
-        val raw = msgId?.let { catalog.getSpellMessage(it)?.casterText }.orEmpty().trim()
-        if (raw.isNotEmpty()) {
-            val formatted = formatTemplate(raw, targetName, damage)
-            return if (formatted.contains(damage.toString())) formatted else "$formatted ($damage damage!)"
+        val binding = resolveSpellBinding(catalog, spellId, spellName)
+        val raw = binding?.castMsgBId?.let { catalog.getSpellMessage(it)?.casterText }.orEmpty()
+        val normalized = normalizeTemplate(raw)
+        if (normalized.isNotEmpty()) {
+            val placeholders = placeholderRegex.findAll(normalized).map { it.value }.toList()
+            val formatted = when (placeholders) {
+                listOf("%s", "%s", "%d") -> formatTemplate(normalized, spellName.lowercase(), targetName, damage)
+                listOf("%s", "%d") -> formatTemplate(normalized, targetName, damage)
+                listOf("%s", "%s") -> "${formatTemplate(normalized, spellName.lowercase(), targetName)} ($damage damage!)"
+                listOf("%s") -> {
+                    val arg = if (normalized.startsWith("You cast", ignoreCase = true)) spellName.lowercase() else targetName
+                    "${formatTemplate(normalized, arg)} ($damage damage!)"
+                }
+                emptyList<String>() -> "$normalized ($damage damage!)"
+                else -> "You cast $spellName — $fallbackCastMessage $targetName for $damage damage!"
+            }
+            return formatted
         }
         return "You cast $spellName — $fallbackCastMessage $targetName for $damage damage!"
+    }
+
+    /**
+     * Formats a beneficial/healing spell cast message from `content.messages_spells` (`cast_effect`).
+     */
+    fun formatBeneficialSpellCast(
+        catalog: MessageCatalogRepository,
+        spellId: Int,
+        spellName: String,
+        fallbackMessage: String,
+        targetDisplay: String,
+        amount: Int? = null,
+    ): String {
+        val binding = resolveSpellBinding(catalog, spellId, spellName)
+        val raw = binding?.castMsgBId?.let { catalog.getSpellMessage(it)?.casterText }.orEmpty()
+        val normalized = normalizeTemplate(raw)
+        if (normalized.isNotEmpty()) {
+            val placeholders = placeholderRegex.findAll(normalized).map { it.value }.toList()
+            return when (placeholders) {
+                listOf("%s", "%s", "%d") -> if (amount != null) formatTemplate(normalized, spellName.lowercase(), targetDisplay, amount) else fallbackMessage
+                listOf("%s", "%s") -> formatTemplate(normalized, spellName.lowercase(), targetDisplay)
+                listOf("%s") -> {
+                    val arg = if (normalized.startsWith("You cast", ignoreCase = true)) spellName.lowercase() else targetDisplay
+                    formatTemplate(normalized, arg)
+                }
+                emptyList<String>() -> normalized
+                else -> fallbackMessage
+            }
+        }
+        return fallbackMessage
     }
 
     /**
@@ -178,11 +307,66 @@ object MessageFormatter {
         itemId: Int,
         itemName: String,
     ): String {
-        val msgId = catalog.getItemBinding(itemId)?.destructMsgId
-        val raw = msgId?.let { catalog.getItemMessage(it)?.userText }.orEmpty().trim()
-        if (raw.isNotEmpty()) {
-            return formatTemplate(raw, itemName)
+        val binding = resolveItemBinding(catalog, itemId, itemName)
+        val raw = binding?.destructMsgId?.let { catalog.getItemMessage(it)?.userText }.orEmpty()
+        val normalized = normalizeTemplate(raw)
+        if (normalized.isNotEmpty()) {
+            return formatTemplate(normalized, itemName)
         }
         return "Your $itemName crumbles to dust."
+    }
+
+    private fun resolveMonsterWeaponHitVerb(
+        catalog: MessageCatalogRepository,
+        binding: MonsterMessageBinding?,
+        rng: Random,
+    ): String {
+        val entry = binding?.weaponHitMsgId?.let { catalog.getCombatMessage(it) }
+        val picked = entry?.targetText?.let { pickPipeVariant(it, rng) }.orEmpty()
+        return picked.ifBlank { DEFAULT_MONSTER_HIT_VERB }
+    }
+
+    private fun resolveMonsterWeaponMissVerb(
+        catalog: MessageCatalogRepository,
+        binding: MonsterMessageBinding?,
+        rng: Random,
+    ): String {
+        val entry = binding?.weaponMissMsgId?.let { catalog.getCombatMessage(it) }
+        val picked = entry?.targetText?.let { pickPipeVariant(it, rng) }.orEmpty()
+        return picked.ifBlank { DEFAULT_MONSTER_MISS_VERB }
+    }
+
+    private fun resolveItemBinding(
+        catalog: MessageCatalogRepository,
+        itemId: Int?,
+        itemName: String?,
+    ): ItemMessageBinding? {
+        if (!itemName.isNullOrBlank()) {
+            val byName = catalog.findItemBindingByName(itemName)
+            if (byName != null) return byName
+        }
+        val byId = itemId?.let { catalog.getItemBinding(it) } ?: return null
+        // Avoid ID collisions between in-memory starter catalog IDs and PostgreSQL content.items IDs
+        if (!itemName.isNullOrBlank() && byId.itemName.isNotBlank() && !byId.itemName.equals(itemName, ignoreCase = true)) {
+            return null
+        }
+        return byId
+    }
+
+    private fun resolveSpellBinding(
+        catalog: MessageCatalogRepository,
+        spellId: Int,
+        spellName: String,
+    ): SpellMessageBinding? {
+        if (spellName.isNotBlank()) {
+            val byName = catalog.findSpellBindingByName(spellName)
+            if (byName != null) return byName
+        }
+        val byId = catalog.getSpellBinding(spellId) ?: return null
+        // Avoid ID collisions between InMemorySpellCatalogRepository IDs and PostgreSQL content.spells IDs
+        if (spellName.isNotBlank() && byId.spellName.isNotBlank() && !byId.spellName.equals(spellName, ignoreCase = true)) {
+            return null
+        }
+        return byId
     }
 }

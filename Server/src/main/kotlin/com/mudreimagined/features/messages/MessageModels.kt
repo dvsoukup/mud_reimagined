@@ -105,7 +105,8 @@ data class ItemMessageEntry(
 )
 
 /**
- * Maps a `content.monsters.id` to its normalized message FKs (movement, death, and primary attack messages).
+ * Maps a `content.monsters.id` to its normalized message FKs and equipped weapon info
+ * so monster combat messages can interpolate weapon verbs and weapon names accurately.
  */
 data class MonsterMessageBinding(
     val monsterId: Int,
@@ -114,13 +115,17 @@ data class MonsterMessageBinding(
     val attackHitMsgId: Int?,
     val attackMissMsgId: Int?,
     val attackDodgeMsgId: Int?,
+    val weaponName: String? = null,
+    val weaponHitMsgId: Int? = null,
+    val weaponMissMsgId: Int? = null,
 )
 
 /**
- * Maps a `content.items.id` to its normalized message FKs.
+ * Maps a `content.items.id` (and its canonical name) to its normalized message FKs.
  */
 data class ItemMessageBinding(
     val itemId: Int,
+    val itemName: String = "",
     val hitMsgId: Int?,
     val missMsgId: Int?,
     val readMsgId: Int?,
@@ -128,10 +133,11 @@ data class ItemMessageBinding(
 )
 
 /**
- * Maps a `content.spells.id` to its normalized `content.messages_spells` FKs.
+ * Maps a `content.spells.id` (and its canonical name) to its normalized `content.messages_spells` FKs.
  */
 data class SpellMessageBinding(
     val spellId: Int,
+    val spellName: String = "",
     val castMsgAId: Int?,
     val castMsgBId: Int?,
 )

@@ -143,21 +143,30 @@ class SpellService(
                 val before = target.currentHp
                 target.currentHp = (target.currentHp + magnitude).coerceAtMost(target.maxHp)
                 val healed = target.currentHp - before
-                terminal.sendLineToSession(
-                    caster.sessionId,
-                    "You cast ${spell.name} — ${spell.castMessage} ${if (target == caster) "you" else target.name} for $healed HP!",
-                    MudColorRole.SPELL_BENEFICIAL,
-                    "spell",
+                val targetDisplay = if (target == caster) "yourself" else target.name
+                val fallback = "You cast ${spell.name} — ${spell.castMessage} ${if (target == caster) "you" else target.name} for $healed HP!"
+                val line = MessageFormatter.formatBeneficialSpellCast(
+                    catalog = messageCatalog,
+                    spellId = spell.id,
+                    spellName = spell.name,
+                    fallbackMessage = fallback,
+                    targetDisplay = targetDisplay,
+                    amount = healed,
                 )
+                terminal.sendLineToSession(caster.sessionId, line, MudColorRole.SPELL_BENEFICIAL, "spell")
             }
             SpellEffectKind.CURE_POISON -> {
                 target.poisonLevel = 0
-                terminal.sendLineToSession(
-                    caster.sessionId,
-                    "You cast ${spell.name} — ${spell.castMessage} ${if (target == caster) "you" else target.name}.",
-                    MudColorRole.SPELL_BENEFICIAL,
-                    "spell",
+                val targetDisplay = if (target == caster) "yourself" else target.name
+                val fallback = "You cast ${spell.name} — ${spell.castMessage} ${if (target == caster) "you" else target.name}."
+                val line = MessageFormatter.formatBeneficialSpellCast(
+                    catalog = messageCatalog,
+                    spellId = spell.id,
+                    spellName = spell.name,
+                    fallbackMessage = fallback,
+                    targetDisplay = targetDisplay,
                 )
+                terminal.sendLineToSession(caster.sessionId, line, MudColorRole.SPELL_BENEFICIAL, "spell")
             }
             else -> {
                 target.activeSpells.removeIf { it.spellId == spell.id }
@@ -175,12 +184,16 @@ class SpellService(
                         ),
                     )
                 }
-                terminal.sendLineToSession(
-                    caster.sessionId,
-                    "You cast ${spell.name} — ${spell.castMessage} ${if (target == caster) "you" else target.name}!",
-                    MudColorRole.SPELL_BENEFICIAL,
-                    "spell",
+                val targetDisplay = if (target == caster) "yourself" else target.name
+                val fallback = "You cast ${spell.name} — ${spell.castMessage} ${if (target == caster) "you" else target.name}!"
+                val line = MessageFormatter.formatBeneficialSpellCast(
+                    catalog = messageCatalog,
+                    spellId = spell.id,
+                    spellName = spell.name,
+                    fallbackMessage = fallback,
+                    targetDisplay = targetDisplay,
                 )
+                terminal.sendLineToSession(caster.sessionId, line, MudColorRole.SPELL_BENEFICIAL, "spell")
             }
         }
     }
