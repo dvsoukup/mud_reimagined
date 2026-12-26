@@ -127,3 +127,116 @@ message ExitRevealedEvent {
   RoomExitProto exit = 2;
   string message = 3;
 }
+
+// ---------------------------------------------------------------------------
+// F-025: Content Almanac Search & Pagination
+// ---------------------------------------------------------------------------
+
+message AlmanacSearchRequest {
+  string category = 1;    // "ITEMS", "ROOMS", "MONSTERS", "SPELLS"
+  string query = 2;       // Substring or fuzzy search query
+  string filter_type = 3; // Optional itemType, biome, mobType, or spell school filter
+  string sort_by = 4;     // "NAME", "LEVEL", "VALUE", "WEIGHT", "DAMAGE", "AC", "MANA_COST", "MAP_NUMBER"
+  string sort_dir = 5;    // "ASC" or "DESC"
+  int32 min_level = 6;    // Optional minimum level filter (0 = unset)
+  int32 max_level = 7;    // Optional maximum level filter (0 = unset)
+  int32 page = 8;         // 1-based page number
+  int32 page_size = 9;    // Entries per page
+}
+
+message AlmanacEntryProto {
+  string id = 1;
+  string category = 2;
+  string name = 3;
+  string subtitle = 4;
+  string description = 5;
+  int32 level = 6;
+  int64 value = 7;
+  int32 weight = 8;
+  int32 min_damage = 9;
+  int32 max_damage = 10;
+  int32 armor_class = 11;
+  int32 mana_cost = 12;
+  int32 map_number = 13;
+  map<string, string> attributes = 14;
+}
+
+message AlmanacSearchResponse {
+  string category = 1;
+  string query = 2;
+  int32 page = 3;
+  int32 page_size = 4;
+  int32 total_items = 5;
+  int32 total_pages = 6;
+  repeated AlmanacEntryProto entries = 7;
+}
+
+// ---------------------------------------------------------------------------
+// F-026 & F-027: Interactive Realm Map Metadata & Room-to-Room Pathfinding
+// ---------------------------------------------------------------------------
+
+message FindPathRequest {
+  string from_room_id = 1;
+  string to_room_id = 2;
+  bool allow_hidden = 3;
+}
+
+message PathStepProto {
+  string direction = 1;
+  string room_id = 2;
+  string room_name = 3;
+  int32 map_number = 4;
+  bool is_teleport = 5;
+  bool is_hidden = 6;
+}
+
+message FindPathResponse {
+  bool found = 1;
+  string from_room_id = 2;
+  string to_room_id = 3;
+  int32 total_steps = 4;
+  repeated PathStepProto steps = 5;
+  string message = 6;
+}
+
+message GlobalMapRequest {
+  int32 map_filter = 1;    // 0 = all maps, > 0 = filter to specific map number
+  bool include_hidden = 2; // Include concealed secret exits in edge list
+}
+
+message MapRoomPoiProto {
+  string room_id = 1;
+  int32 map_number = 2;
+  int32 room_number = 3;
+  string name = 4;
+  string biome = 5;
+  int32 grid_x = 6;
+  int32 grid_y = 7;
+  int32 grid_z = 8;
+  int32 shop_id = 9;
+  bool is_shop = 10;
+  bool is_gang_shop = 11;
+  bool is_boss_room = 12;
+  bool has_secret_exit = 13;
+  bool has_special_command = 14;
+  bool has_room_spell = 15;
+  int32 recommended_zone_level = 16;
+}
+
+message MapEdgeProto {
+  string from_room_id = 1;
+  string to_room_id = 2;
+  string direction = 3;
+  bool is_door = 4;
+  bool is_hidden = 5;
+  bool is_teleport_link = 6;
+  bool is_cross_map = 7;
+}
+
+message GlobalMapResponse {
+  int32 map_filter = 1;
+  int32 total_rooms = 2;
+  int32 total_edges = 3;
+  repeated MapRoomPoiProto rooms = 4;
+  repeated MapEdgeProto edges = 5;
+}

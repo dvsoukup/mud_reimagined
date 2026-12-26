@@ -37,6 +37,11 @@ interface WorldRepository {
     fun getRoomCount(): Int
     fun getBiomeCounts(): Map<String, Int>
     fun searchRooms(query: String, maxResults: Int = 20): List<RoomData>
+
+    /**
+     * Returns all rooms loaded in the world repository.
+     */
+    fun allRooms(): Collection<RoomData> = emptyList()
 }
 
 class ResourceWorldRepository : WorldRepository {
@@ -50,6 +55,8 @@ class ResourceWorldRepository : WorldRepository {
     override fun getRoomCount(): Int = rooms.size
 
     override fun getBiomeCounts(): Map<String, Int> = cachedBiomeCounts
+
+    override fun allRooms(): Collection<RoomData> = rooms.values
 
     override fun searchRooms(query: String, maxResults: Int): List<RoomData> {
         val trimmed = query.trim()
