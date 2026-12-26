@@ -9,6 +9,7 @@ import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.items.CurrencyHelper
 import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.items.WeaponStyle
+import com.mudreimagined.features.messages.InMemoryMessageCatalogRepository
 import com.mudreimagined.features.messages.MessageCatalogRepository
 import com.mudreimagined.features.messages.MessageFormatter
 import com.mudreimagined.features.monsters.MonsterAiActionResult
@@ -76,7 +77,7 @@ class CombatService(
     private val monsterService: MonsterService,
     private val terminal: TerminalEmitter,
     private val messageBus: MessageBus,
-    private val messageCatalog: MessageCatalogRepository,
+    private val messageCatalog: MessageCatalogRepository = InMemoryMessageCatalogRepository(),
     private val roundScheduler: InterleavedRoundScheduler = InterleavedRoundScheduler(),
     private val corpseService: CorpseService? = null,
     private val worldRepository: WorldRepository? = null,
