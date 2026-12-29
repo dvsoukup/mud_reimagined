@@ -265,7 +265,7 @@ class RealmAndSchemaIntegrationTest {
                         stmt.executeUpdate()
                     }
                 }
-                conn.prepareStatement("DELETE FROM state.accounts WHERE id = ?").use { stmt ->
+                conn.prepareStatement("DELETE FROM global.accounts WHERE id = ?").use { stmt ->
                     stmt.setInt(1, account.id)
                     stmt.executeUpdate()
                 }

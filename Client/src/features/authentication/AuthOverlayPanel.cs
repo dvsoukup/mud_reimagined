@@ -23,21 +23,26 @@ public enum AuthOverlayTab
 /// </summary>
 public partial class AuthOverlayPanel : Control
 {
-    private const float ScrimAlpha = 0.72f;
-    private const float ModalMinWidthPx = 720f;
-    private const float ModalMinHeightPx = 580f;
-    private const int SectionSeparationPx = 10;
-    private const int RowSeparationPx = 8;
+    private const float ScrimAlpha = 1.0f;
+    private const float ContentWidthPx = 760f;
+    private const float CharacterListMinHeightPx = 280f;
+    private const float CharacterCreationScrollHeightPx = 540f;
+    private const int SectionSeparationPx = 12;
+    private const int RowSeparationPx = 10;
     private const int CompactSeparationPx = 6;
-    private const int FieldLabelWidthPx = 136;
+    private const int FieldLabelWidthPx = 156;
+    private const int InputMinHeightPx = 34;
+    private const int ButtonMinHeightPx = 36;
     private const int StatButtonSizePx = 28;
     private const int StatValueWidthPx = 42;
     private const int StatBoundsWidthPx = 86;
-    private const int FontSizeHeadingPx = 14;
+    private const int FontSizeTitlePx = 24;
+    private const int FontSizeHeadingPx = 15;
     private const int FontSizeBodyPx = 13;
-    private const int FontSizeCaptionPx = 11;
+    private const int FontSizeCaptionPx = 12;
     private const int FontSizeQrTokenPx = 15;
     private const double QrPollIntervalSeconds = 2.0;
+    private const string NewhavenSpawnRoomId = "1/1382";
 
     private readonly IObsidianGlassTheme _theme;
     private readonly CharacterCreationLogic _logic;
@@ -53,18 +58,30 @@ public partial class AuthOverlayPanel : Control
 
     private AuthOverlayTab _activeTab = AuthOverlayTab.Login;
     private Label? _headerBadge;
+    private Button? _closeButton;
     private Label _statusBanner = null!;
     private bool _awaitingRealmEntry;
+    private bool _requireAuthentication;
+    private bool _isAuthenticated;
+    private string _pendingEntryRoomId = NewhavenSpawnRoomId;
 
     // Login tab controls
     private LineEdit _loginEmailInput = null!;
     private LineEdit _loginPasswordInput = null!;
     private LineEdit _loginTotpInput = null!;
+    private VBoxContainer _phone2FaSection = null!;
+    private Label _phone2FaPromptLabel = null!;
+    private LineEdit _loginPhoneCodeInput = null!;
+    private Button _loginVerifyPhoneButton = null!;
+    private Button _loginResendPhoneButton = null!;
     private Button _loginSubmitButton = null!;
+    private Button _loginGoToRegisterButton = null!;
     private bool _totpRequired;
+    private bool _phone2FaRequired;
 
     // Register tab controls
     private LineEdit _registerEmailInput = null!;
+    private LineEdit _registerPhoneInput = null!;
     private LineEdit _registerDisplayNameInput = null!;
     private LineEdit _registerPasswordInput = null!;
     private LineEdit _registerConfirmPasswordInput = null!;
@@ -87,12 +104,20 @@ public partial class AuthOverlayPanel : Control
     private int _selectedCharacterIndex = -1;
 
     // Character Creation tab controls
-    private LineEdit _charNameInput = null!;
+    private LineEdit _charFirstNameInput = null!;
+    private LineEdit _charLastNameInput = null!;
     private OptionButton _racePicker = null!;
     private OptionButton _classPicker = null!;
     private Label _raceTraitsLabel = null!;
     private Label _classTraitsLabel = null!;
+    private Label _derivedStatsLeftLabel = null!;
+    private Label _derivedStatsRightLabel = null!;
     private Label _remainingCpLabel = null!;
+    private HBoxContainer _realmButtonsRow = null!;
+    private readonly Dictionary<int, Button> _realmButtons = new();
+    private Label _realmPurposeLabel = null!;
+    private Label _realmDescriptionLabel = null!;
+    private Label _realmSettingsLabel = null!;
     private CheckButton _lawfulToggle = null!;
     private OptionButton _genderPicker = null!;
     private OptionButton _hairStylePicker = null!;
@@ -104,11 +129,18 @@ public partial class AuthOverlayPanel : Control
 
     private int _selectedRaceId = CharacterCreationLogic.RaceIdHuman;
     private int _selectedClassId = 1;
+    private int _selectedRealmId = CharacterCreationLogic.RealmIdSilvermere;
     private PrimaryStatAllocation _allocatedStats;
     private string _sessionToken = string.Empty;
 
     /// <summary>Emitted when the player successfully enters the realm with a character.</summary>
     public event Action<string>? OnCharacterEnteredRealm;
+
+    /// <summary>
+    /// Emitted when the player successfully enters the realm, providing both the character name
+    /// and target room ID (Newhaven <c>1/1382</c> for newly created characters, or saved room for existing characters).
+    /// </summary>
+    public event Action<string, string>? OnCharacterEnteredRealmWithRoom;
 
     /// <summary>Emitted when the user dismisses the authentication overlay.</summary>
     public event Action? OnDismissed;
@@ -146,21 +178,45 @@ public partial class AuthOverlayPanel : Control
         _authClient = authClient ?? throw new ArgumentNullException(nameof(authClient));
         _authClient.RegisterResponseReceived += HandleRegisterResponse;
         _authClient.LoginResponseReceived += HandleLoginResponse;
+        _authClient.LeftRealmReceived += HandleLeftRealmResponse;
         _authClient.CatalogReceived += HandleCatalogReceived;
         _authClient.AuthErrorReceived += HandleAuthError;
         _authClient.CharacterEnteredRealm += HandleCharacterEnteredRealm;
     }
 
     /// <summary>
-    /// Displays the overlay on the requested <paramref name="initialTab"/> and requests the live race/class catalog.
+    /// Displays the overlay on the requested <paramref name="initialTab"/> and requests the live race/class/realm catalog.
+    /// When <paramref name="requireAuthentication"/> is <c>true</c>, dismissing the gate is blocked until
+    /// the user signs in and enters the world with a character.
     /// </summary>
-    public void Open(AuthOverlayTab initialTab = AuthOverlayTab.Login)
+    public void Open(AuthOverlayTab initialTab = AuthOverlayTab.Login, bool requireAuthentication = false)
     {
+        _requireAuthentication = requireAuthentication;
         Visible = true;
+        UpdateTabAccessState();
         SwitchTab(initialTab);
         if (_authClient is not null)
         {
             _ = _authClient.RequestCatalogAsync();
+        }
+    }
+
+    /// <summary>
+    /// Returns the authenticated player from the live realm back to the Character Select screen,
+    /// notifying the server to release the active character lock and refresh the roster.
+    /// </summary>
+    public void ReturnToCharacterSelect()
+    {
+        _awaitingRealmEntry = false;
+        _requireAuthentication = true;
+        _isAuthenticated = true;
+        Visible = true;
+        UpdateTabAccessState();
+        SwitchTab(AuthOverlayTab.CharacterSelect);
+        SetStatus("Returned to character selection. Choose a hero or create a new character.", isError: false);
+        if (_authClient is not null)
+        {
+            _ = _authClient.LeaveRealmAsync();
         }
     }
 
@@ -234,12 +290,13 @@ public partial class AuthOverlayPanel : Control
     {
         _logic.UpdateCatalog(catalog);
         PopulateRaceAndClassPickers();
+        RebuildRealmButtonsUi();
         RefreshStatAllocatorUi();
     }
 
     public override void _Ready()
     {
-        SetAnchorsPreset(LayoutPreset.FullRect);
+        SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         MouseFilter = MouseFilterEnum.Stop;
 
         var scrim = new ColorRect
@@ -251,65 +308,64 @@ public partial class AuthOverlayPanel : Control
                 ScrimAlpha),
             MouseFilter = MouseFilterEnum.Stop,
         };
-        scrim.SetAnchorsPreset(LayoutPreset.FullRect);
+        scrim.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(scrim);
 
         var center = new CenterContainer
         {
             MouseFilter = MouseFilterEnum.Ignore,
         };
-        center.SetAnchorsPreset(LayoutPreset.FullRect);
+        center.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddChild(center);
 
-        var modalPanel = new PanelContainer
-        {
-            CustomMinimumSize = new Vector2(ModalMinWidthPx, ModalMinHeightPx),
-        };
-        center.AddChild(modalPanel);
-
-        var contentHost = _theme.ApplyFloatingPane(
-            modalPanel,
-            accent: ObsidianSpecularAccent.Cyan,
-            headerHeightPx: ObsidianGlassTokens.PaneHeaderHeightPx + CompactSeparationPx);
-
+        // Borderless, card-free centered layout aligned uniformly in the game client window
         var rootVBox = new VBoxContainer
         {
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            SizeFlagsVertical = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(ContentWidthPx, 0),
+            SizeFlagsHorizontal = SizeFlags.ShrinkCenter,
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
         };
         rootVBox.AddThemeConstantOverride("separation", SectionSeparationPx);
-        contentHost.AddChild(rootVBox);
+        center.AddChild(rootVBox);
 
-        // Header bar with dismiss button
-        var headerRow = _theme.CreatePaneHeader(
-            "ACCOUNT & CHARACTER GATE",
-            out _headerBadge,
-            "Obsidian Glass Auth",
-            ObsidianSpecularAccent.Cyan);
+        // Clean centered title row
+        var titleRow = new HBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center,
+        };
+        titleRow.AddThemeConstantOverride("separation", RowSeparationPx);
 
-        var closeBtn = new Button
+        var titleLabel = new Label
+        {
+            Text = "MUD: REIMAGINED",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        titleLabel.AddThemeFontSizeOverride("font_size", FontSizeTitlePx);
+        titleLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
+        titleRow.AddChild(titleLabel);
+
+        _closeButton = new Button
         {
             Text = "X",
             CustomMinimumSize = new Vector2(StatButtonSizePx, StatButtonSizePx),
         };
-        closeBtn.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
-        _theme.StyleButton(closeBtn, primary: false);
-        closeBtn.Pressed += Close;
-        headerRow.AddChild(closeBtn);
-        rootVBox.AddChild(headerRow);
+        _closeButton.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
+        _theme.StyleButton(_closeButton, primary: false);
+        _closeButton.Pressed += Close;
+        titleRow.AddChild(_closeButton);
+        rootVBox.AddChild(titleRow);
 
-        // Navigation tab bar
-        var tabBar = new HBoxContainer
+        _headerBadge = new Label
         {
+            Text = "Account & Character Gate",
+            HorizontalAlignment = HorizontalAlignment.Center,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        tabBar.AddThemeConstantOverride("separation", CompactSeparationPx);
-        AddTabButton(tabBar, AuthOverlayTab.Login, "Login");
-        AddTabButton(tabBar, AuthOverlayTab.Register, "Register");
-        AddTabButton(tabBar, AuthOverlayTab.QrSignIn, "Mobile QR Sign-In");
-        AddTabButton(tabBar, AuthOverlayTab.CharacterSelect, "Character Select");
-        AddTabButton(tabBar, AuthOverlayTab.CharacterCreation, "Character Creation");
-        rootVBox.AddChild(tabBar);
+        _headerBadge.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
+        _headerBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
+        rootVBox.AddChild(_headerBadge);
         rootVBox.AddChild(_theme.CreateDivider());
 
         // Tab content stack
@@ -331,7 +387,8 @@ public partial class AuthOverlayPanel : Control
         // Status / error feedback banner
         _statusBanner = new Label
         {
-            Text = "Sign in, register, or scan a mobile QR code to enter Newhaven.",
+            Text = "Sign in or register an account to enter Newhaven.",
+            HorizontalAlignment = HorizontalAlignment.Center,
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
@@ -350,7 +407,9 @@ public partial class AuthOverlayPanel : Control
         AddChild(_qrPollTimer);
 
         PopulateRaceAndClassPickers();
+        RebuildRealmButtonsUi();
         RebuildCharacterRosterUi();
+        UpdateTabAccessState();
         SwitchTab(_activeTab);
     }
 
@@ -397,14 +456,92 @@ public partial class AuthOverlayPanel : Control
 
         _loginEmailInput = CreateLabeledLineEdit(vbox, "Email Address", "adventurer@realm.com", secret: false);
         _loginPasswordInput = CreateLabeledLineEdit(vbox, "Password", "Enter password", secret: true);
-        _loginTotpInput = CreateLabeledLineEdit(vbox, "2FA Code (Optional)", "6-digit authenticator code", secret: false);
+        _loginTotpInput = CreateLabeledLineEdit(vbox, "Authenticator 2FA", "Optional 6-digit TOTP code", secret: false);
         _loginTotpInput.MaxLength = CharacterCreationLogic.TotpCodeLength;
 
-        _loginSubmitButton = new Button { Text = "Login to Account" };
+        _loginEmailInput.TextSubmitted += submitted => _ = SubmitLoginAsync();
+        _loginPasswordInput.TextSubmitted += submitted => _ = SubmitLoginAsync();
+        _loginTotpInput.TextSubmitted += submitted => _ = SubmitLoginAsync();
+
+        var loginActionRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        loginActionRow.AddThemeConstantOverride("separation", RowSeparationPx);
+
+        _loginSubmitButton = new Button
+        {
+            Text = "Login",
+            CustomMinimumSize = new Vector2(0, ButtonMinHeightPx),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
         _loginSubmitButton.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
         _theme.StyleButton(_loginSubmitButton, primary: true);
         _loginSubmitButton.Pressed += () => _ = SubmitLoginAsync();
-        vbox.AddChild(_loginSubmitButton);
+        loginActionRow.AddChild(_loginSubmitButton);
+
+        _loginGoToRegisterButton = new Button
+        {
+            Text = "Register",
+            CustomMinimumSize = new Vector2(0, ButtonMinHeightPx),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _loginGoToRegisterButton.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+        _theme.StyleButton(_loginGoToRegisterButton, primary: false);
+        _loginGoToRegisterButton.Pressed += () => SwitchTab(AuthOverlayTab.Register);
+        loginActionRow.AddChild(_loginGoToRegisterButton);
+
+        vbox.AddChild(loginActionRow);
+
+        // Phone 2FA Verification Step (shown after password check requires phone code)
+        _phone2FaSection = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Visible = false,
+        };
+        _phone2FaSection.AddThemeConstantOverride("separation", RowSeparationPx);
+        vbox.AddChild(_phone2FaSection);
+
+        _phone2FaSection.AddChild(_theme.CreateDivider());
+        _phone2FaSection.AddChild(CreateSectionTitle("Phone 2FA Verification Required"));
+
+        _phone2FaPromptLabel = new Label
+        {
+            Text = "Enter the 6-digit verification code sent to your registered phone number.",
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _phone2FaPromptLabel.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
+        _phone2FaPromptLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
+        _phone2FaSection.AddChild(_phone2FaPromptLabel);
+
+        _loginPhoneCodeInput = CreateLabeledLineEdit(_phone2FaSection, "6-Digit Phone Code", "Enter 6-digit SMS code", secret: false);
+        _loginPhoneCodeInput.MaxLength = CharacterCreationLogic.PhoneCodeLength;
+        _loginPhoneCodeInput.TextSubmitted += submitted => _ = SubmitLoginAsync();
+
+        var phone2FaButtons = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        phone2FaButtons.AddThemeConstantOverride("separation", RowSeparationPx);
+
+        _loginVerifyPhoneButton = new Button
+        {
+            Text = "Verify Code & Sign In",
+            CustomMinimumSize = new Vector2(0, ButtonMinHeightPx),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _loginVerifyPhoneButton.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+        _theme.StyleButton(_loginVerifyPhoneButton, primary: true);
+        _loginVerifyPhoneButton.Pressed += () => _ = SubmitLoginAsync();
+        phone2FaButtons.AddChild(_loginVerifyPhoneButton);
+
+        _loginResendPhoneButton = new Button
+        {
+            Text = "Resend Code",
+            CustomMinimumSize = new Vector2(0, ButtonMinHeightPx),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _loginResendPhoneButton.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+        _theme.StyleButton(_loginResendPhoneButton, primary: false);
+        _loginResendPhoneButton.Pressed += () => _ = ResendPhoneCodeAsync();
+        phone2FaButtons.AddChild(_loginResendPhoneButton);
+
+        _phone2FaSection.AddChild(phone2FaButtons);
 
         return vbox;
     }
@@ -417,16 +554,37 @@ public partial class AuthOverlayPanel : Control
         vbox.AddChild(CreateSectionTitle("Create a New MUD: Reimagined Account"));
 
         _registerEmailInput = CreateLabeledLineEdit(vbox, "Email Address", "adventurer@realm.com", secret: false);
+        _registerPhoneInput = CreateLabeledLineEdit(vbox, "Phone Number (2FA)", "+1 (555) 123-4567", secret: false);
         _registerDisplayNameInput = CreateLabeledLineEdit(vbox, "Display Name", "Optional display name", secret: false);
         _registerDisplayNameInput.MaxLength = CharacterCreationLogic.MaxDisplayNameLength;
         _registerPasswordInput = CreateLabeledLineEdit(vbox, "Password", $"At least {CharacterCreationLogic.MinPasswordLength} characters", secret: true);
         _registerConfirmPasswordInput = CreateLabeledLineEdit(vbox, "Confirm Password", "Re-enter password", secret: true);
+        _registerConfirmPasswordInput.TextSubmitted += submitted => _ = SubmitRegistrationAsync();
 
-        _registerSubmitButton = new Button { Text = "Register Account" };
+        var regButtonsRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        regButtonsRow.AddThemeConstantOverride("separation", RowSeparationPx);
+
+        _registerSubmitButton = new Button
+        {
+            Text = "Register Account",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
         _registerSubmitButton.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
         _theme.StyleButton(_registerSubmitButton, primary: true);
         _registerSubmitButton.Pressed += () => _ = SubmitRegistrationAsync();
-        vbox.AddChild(_registerSubmitButton);
+        regButtonsRow.AddChild(_registerSubmitButton);
+
+        var backToLoginBtn = new Button
+        {
+            Text = "Back to Login",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        backToLoginBtn.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+        _theme.StyleButton(backToLoginBtn, primary: false);
+        backToLoginBtn.Pressed += () => SwitchTab(AuthOverlayTab.Login);
+        regButtonsRow.AddChild(backToLoginBtn);
+
+        vbox.AddChild(regButtonsRow);
 
         return vbox;
     }
@@ -438,25 +596,15 @@ public partial class AuthOverlayPanel : Control
 
         vbox.AddChild(CreateSectionTitle("Mobile Companion QR Sign-In"));
 
-        var card = new PanelContainer
-        {
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
-        };
-        card.AddThemeStyleboxOverride("panel", _theme.CreateInsetCardStyle(focused: false, padH: 14, padV: 12));
-        vbox.AddChild(card);
-
-        var cardVBox = new VBoxContainer();
-        cardVBox.AddThemeConstantOverride("separation", RowSeparationPx);
-        card.AddChild(cardVBox);
-
         var instructions = new Label
         {
             Text = "Scan or approve this short-lived challenge token in your signed-in mobile companion app:",
+            HorizontalAlignment = HorizontalAlignment.Center,
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
         };
         instructions.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
         instructions.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
-        cardVBox.AddChild(instructions);
+        vbox.AddChild(instructions);
 
         _qrCodeLabel = new Label
         {
@@ -466,7 +614,7 @@ public partial class AuthOverlayPanel : Control
         };
         _qrCodeLabel.AddThemeFontSizeOverride("font_size", FontSizeQrTokenPx);
         _qrCodeLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
-        cardVBox.AddChild(_qrCodeLabel);
+        vbox.AddChild(_qrCodeLabel);
 
         _qrUriLabel = new Label
         {
@@ -476,7 +624,7 @@ public partial class AuthOverlayPanel : Control
         };
         _qrUriLabel.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
         _qrUriLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
-        cardVBox.AddChild(_qrUriLabel);
+        vbox.AddChild(_qrUriLabel);
 
         _qrStatusLabel = new Label
         {
@@ -485,7 +633,7 @@ public partial class AuthOverlayPanel : Control
         };
         _qrStatusLabel.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
         _qrStatusLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
-        cardVBox.AddChild(_qrStatusLabel);
+        vbox.AddChild(_qrStatusLabel);
 
         _qrRefreshButton = new Button { Text = "Generate New QR Challenge" };
         _qrRefreshButton.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
@@ -517,6 +665,7 @@ public partial class AuthOverlayPanel : Control
 
         var scroll = new ScrollContainer
         {
+            CustomMinimumSize = new Vector2(0, CharacterListMinHeightPx),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
@@ -560,6 +709,7 @@ public partial class AuthOverlayPanel : Control
     {
         var scroll = new ScrollContainer
         {
+            CustomMinimumSize = new Vector2(0, CharacterCreationScrollHeightPx),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
@@ -571,9 +721,36 @@ public partial class AuthOverlayPanel : Control
         vbox.AddThemeConstantOverride("separation", RowSeparationPx);
         scroll.AddChild(vbox);
 
-        // Name & Alignment
-        _charNameInput = CreateLabeledLineEdit(vbox, "Character Name", "e.g. Aldric", secret: false);
-        _charNameInput.MaxLength = CharacterCreationLogic.MaxCharacterNameLength;
+        // First & Last Name inputs
+        var nameRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        nameRow.AddThemeConstantOverride("separation", RowSeparationPx);
+        vbox.AddChild(nameRow);
+
+        var firstCol = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        firstCol.AddChild(CreateFieldCaption("First Name (Required)"));
+        _charFirstNameInput = new LineEdit
+        {
+            PlaceholderText = "e.g. Aldric",
+            MaxLength = CharacterCreationLogic.MaxSingleNamePartLength,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _charFirstNameInput.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+        _theme.StyleLineEdit(_charFirstNameInput);
+        firstCol.AddChild(_charFirstNameInput);
+        nameRow.AddChild(firstCol);
+
+        var lastCol = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        lastCol.AddChild(CreateFieldCaption("Last Name (Optional)"));
+        _charLastNameInput = new LineEdit
+        {
+            PlaceholderText = "e.g. Ironforge",
+            MaxLength = CharacterCreationLogic.MaxSingleNamePartLength,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _charLastNameInput.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+        _theme.StyleLineEdit(_charLastNameInput);
+        lastCol.AddChild(_charLastNameInput);
+        nameRow.AddChild(lastCol);
 
         var identityGrid = new HBoxContainer();
         identityGrid.AddThemeConstantOverride("separation", RowSeparationPx);
@@ -581,7 +758,7 @@ public partial class AuthOverlayPanel : Control
 
         // Race picker
         var raceCol = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        raceCol.AddChild(CreateFieldCaption("Playable Race (11 Races)"));
+        raceCol.AddChild(CreateFieldCaption("Playable Race"));
         _racePicker = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _theme.StyleOptionButton(_racePicker);
         _racePicker.ItemSelected += OnRaceSelected;
@@ -600,6 +777,32 @@ public partial class AuthOverlayPanel : Control
         _classTraitsLabel = CreateFieldCaption(string.Empty);
         classCol.AddChild(_classTraitsLabel);
         identityGrid.AddChild(classCol);
+
+        // Derived Starting Stats & Combat/Spell Level Preview (clean flat layout, no card wrapper)
+        vbox.AddChild(_theme.CreateDivider());
+        vbox.AddChild(CreateFieldCaption("STARTING STATS & CLASS/RACE PREVIEW (LEVEL 1)"));
+
+        var previewCols = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        previewCols.AddThemeConstantOverride("separation", SectionSeparationPx);
+        vbox.AddChild(previewCols);
+
+        _derivedStatsLeftLabel = new Label
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        _derivedStatsLeftLabel.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
+        _derivedStatsLeftLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
+        previewCols.AddChild(_derivedStatsLeftLabel);
+
+        _derivedStatsRightLabel = new Label
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        _derivedStatsRightLabel.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
+        _derivedStatsRightLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
+        previewCols.AddChild(_derivedStatsRightLabel);
 
         // Alignment toggle
         var alignRow = new HBoxContainer();
@@ -620,7 +823,7 @@ public partial class AuthOverlayPanel : Control
         // Interactive Stat Allocator header
         var statHeader = new HBoxContainer();
         statHeader.AddThemeConstantOverride("separation", RowSeparationPx);
-        statHeader.AddChild(CreateSectionTitle("Primary Stat Allocation"));
+        statHeader.AddChild(CreateSectionTitle("Starting 100 CP Stat Allocation"));
 
         _remainingCpLabel = new Label
         {
@@ -665,6 +868,46 @@ public partial class AuthOverlayPanel : Control
         }
 
         vbox.AddChild(_theme.CreateDivider());
+
+        // Realm Selection (F-049.4)
+        vbox.AddChild(CreateSectionTitle("Select Realm (Permanent Assignment)"));
+
+        _realmButtonsRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _realmButtonsRow.AddThemeConstantOverride("separation", RowSeparationPx);
+        vbox.AddChild(_realmButtonsRow);
+
+        var realmInfoVBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        realmInfoVBox.AddThemeConstantOverride("separation", CompactSeparationPx);
+        vbox.AddChild(realmInfoVBox);
+
+        _realmPurposeLabel = new Label
+        {
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _realmPurposeLabel.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+        _realmPurposeLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
+        realmInfoVBox.AddChild(_realmPurposeLabel);
+
+        _realmDescriptionLabel = new Label
+        {
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _realmDescriptionLabel.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
+        _realmDescriptionLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+        realmInfoVBox.AddChild(_realmDescriptionLabel);
+
+        _realmSettingsLabel = new Label
+        {
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _realmSettingsLabel.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
+        _realmSettingsLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
+        realmInfoVBox.AddChild(_realmSettingsLabel);
+
+        vbox.AddChild(_theme.CreateDivider());
         vbox.AddChild(CreateSectionTitle("2.5D Appearance Customization"));
 
         var appearanceGrid = new GridContainer { Columns = 3 };
@@ -679,11 +922,30 @@ public partial class AuthOverlayPanel : Control
         _skinTonePicker = AddAppearanceDropdown(appearanceGrid, "Skin Tone", CharacterAppearanceOptions.SkinTones);
         _buildPicker = AddAppearanceDropdown(appearanceGrid, "Build", CharacterAppearanceOptions.Builds);
 
-        _createEnterButton = new Button { Text = "Create & Enter Realm" };
+        var createActionsRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        createActionsRow.AddThemeConstantOverride("separation", RowSeparationPx);
+
+        var backToSelectBtn = new Button
+        {
+            Text = "Back to Character Select",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        backToSelectBtn.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+        _theme.StyleButton(backToSelectBtn, primary: false);
+        backToSelectBtn.Pressed += () => SwitchTab(AuthOverlayTab.CharacterSelect);
+        createActionsRow.AddChild(backToSelectBtn);
+
+        _createEnterButton = new Button
+        {
+            Text = "Create",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
         _createEnterButton.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
         _theme.StyleButton(_createEnterButton, primary: true);
         _createEnterButton.Pressed += () => _ = SubmitCharacterCreationAsync();
-        vbox.AddChild(_createEnterButton);
+        createActionsRow.AddChild(_createEnterButton);
+
+        vbox.AddChild(createActionsRow);
 
         return scroll;
     }
@@ -775,6 +1037,7 @@ public partial class AuthOverlayPanel : Control
         string email = _loginEmailInput.Text;
         string password = _loginPasswordInput.Text;
         string totp = _loginTotpInput.Text;
+        string phoneCode = _loginPhoneCodeInput.Text;
 
         var emailCheck = CharacterCreationLogic.ValidateEmail(email);
         if (!emailCheck.IsValid)
@@ -797,16 +1060,23 @@ public partial class AuthOverlayPanel : Control
             return;
         }
 
+        var phoneCodeCheck = CharacterCreationLogic.ValidatePhoneCode(phoneCode, required: _phone2FaRequired);
+        if (!phoneCodeCheck.IsValid)
+        {
+            SetStatus(phoneCodeCheck.ErrorMessage!, isError: true);
+            return;
+        }
+
         if (_authClient is null)
         {
             SetStatus("Authentication client is not connected.", isError: true);
             return;
         }
 
-        SetStatus("Signing in...", isError: false);
+        SetStatus(_phone2FaRequired ? "Verifying 2FA code..." : "Signing in...", isError: false);
         try
         {
-            await _authClient.LoginAsync(email, password, totp);
+            await _authClient.LoginAsync(email, password, totp, phoneCode);
         }
         catch (Exception ex)
         {
@@ -814,10 +1084,31 @@ public partial class AuthOverlayPanel : Control
         }
     }
 
+    private async Task ResendPhoneCodeAsync()
+    {
+        if (_authClient is null)
+        {
+            SetStatus("Authentication client is not connected.", isError: true);
+            return;
+        }
+
+        _loginPhoneCodeInput.Text = string.Empty;
+        SetStatus("Requesting a new phone verification code...", isError: false);
+        try
+        {
+            await _authClient.LoginAsync(_loginEmailInput.Text, _loginPasswordInput.Text, _loginTotpInput.Text, phoneCode: string.Empty);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Failed to resend code: {ex.Message}", isError: true);
+        }
+    }
+
     private async Task SubmitRegistrationAsync()
     {
         var check = CharacterCreationLogic.ValidateRegistration(
             _registerEmailInput.Text,
+            _registerPhoneInput.Text,
             _registerDisplayNameInput.Text,
             _registerPasswordInput.Text,
             _registerConfirmPasswordInput.Text);
@@ -834,13 +1125,14 @@ public partial class AuthOverlayPanel : Control
             return;
         }
 
-        SetStatus("Registering account...", isError: false);
+        SetStatus("Registering account and sending phone 2FA code...", isError: false);
         try
         {
             await _authClient.RegisterAsync(
                 _registerEmailInput.Text,
                 _registerPasswordInput.Text,
-                _registerDisplayNameInput.Text);
+                _registerDisplayNameInput.Text,
+                _registerPhoneInput.Text);
         }
         catch (Exception ex)
         {
@@ -928,6 +1220,8 @@ public partial class AuthOverlayPanel : Control
         var chars = await _authClient.FetchAccountCharactersAsync(sessionToken);
         Callable.From(() =>
         {
+            _isAuthenticated = true;
+            UpdateTabAccessState();
             SetCharacters(chars);
             SwitchTab(AuthOverlayTab.CharacterSelect);
         }).CallDeferred();
@@ -948,8 +1242,12 @@ public partial class AuthOverlayPanel : Control
         }
 
         var chosen = _characters[_selectedCharacterIndex];
+        _pendingEntryRoomId = chosen.MapId > 0 && chosen.RoomId > 0
+            ? $"{chosen.MapId}/{chosen.RoomId}"
+            : NewhavenSpawnRoomId;
         _awaitingRealmEntry = true;
-        SetStatus($"Entering realm as {chosen.FullName}...", isError: false);
+        string realmLabel = string.IsNullOrWhiteSpace(chosen.RealmName) ? "Silvermere" : chosen.RealmName;
+        SetStatus($"Entering {realmLabel} as {chosen.FullName}...", isError: false);
         try
         {
             await _authClient.SelectExistingCharacterAsync(chosen);
@@ -963,7 +1261,15 @@ public partial class AuthOverlayPanel : Control
 
     private async Task SubmitCharacterCreationAsync()
     {
-        var check = _logic.ValidateCreation(_charNameInput.Text, _selectedRaceId, _selectedClassId, _allocatedStats);
+        string firstName = _charFirstNameInput.Text.Trim();
+        string lastName = _charLastNameInput.Text.Trim();
+        var check = _logic.ValidateCreation(
+            firstName,
+            lastName,
+            _selectedRaceId,
+            _selectedClassId,
+            _selectedRealmId,
+            _allocatedStats);
         if (!check.IsValid)
         {
             SetStatus(check.ErrorMessage!, isError: true);
@@ -984,18 +1290,24 @@ public partial class AuthOverlayPanel : Control
             SkinTone: GetSelectedOptionText(_skinTonePicker, CharacterAppearanceOptions.DefaultSkinTone),
             Build: GetSelectedOptionText(_buildPicker, CharacterAppearanceOptions.DefaultBuild));
 
+        string combinedName = string.IsNullOrEmpty(lastName) ? firstName : $"{firstName} {lastName}";
         var request = new SelectCharacterRequest
         {
-            Name = _charNameInput.Text.Trim(),
+            Name = combinedName,
+            FirstName = firstName,
+            LastName = lastName,
             RaceId = _selectedRaceId,
             ClassId = _selectedClassId,
+            RealmId = _selectedRealmId,
             Lawful = _lawfulToggle.ButtonPressed,
             CustomStats = _allocatedStats.ToProto(),
             Appearance = appearance.ToProto(),
         };
 
+        _pendingEntryRoomId = NewhavenSpawnRoomId;
         _awaitingRealmEntry = true;
-        SetStatus($"Creating {request.Name} and entering Newhaven...", isError: false);
+        string realmName = _logic.GetRealm(_selectedRealmId)?.Name ?? "Silvermere";
+        SetStatus($"Creating {combinedName} on {realmName} and dropping into Newhaven...", isError: false);
         try
         {
             await _authClient.SelectCharacterAsync(request);
@@ -1019,6 +1331,17 @@ public partial class AuthOverlayPanel : Control
     private void HandleLoginResponse(AuthLoginResponse response)
     {
         Callable.From(() => OnAuthResponseMainThread(response, isRegister: false)).CallDeferred();
+    }
+
+    private void HandleLeftRealmResponse(AuthLoginResponse response)
+    {
+        Callable.From(() =>
+        {
+            if (response.Characters.Count > 0 || _characters.Count == 0)
+            {
+                SetCharacters(response.Characters);
+            }
+        }).CallDeferred();
     }
 
     private void HandleCatalogReceived(CharacterCreationCatalogResponse catalog)
@@ -1048,6 +1371,7 @@ public partial class AuthOverlayPanel : Control
             StopQrPolling();
             Visible = false;
             OnCharacterEnteredRealm?.Invoke(evt.Name);
+            OnCharacterEnteredRealmWithRoom?.Invoke(evt.Name, _pendingEntryRoomId);
         }).CallDeferred();
     }
 
@@ -1055,6 +1379,33 @@ public partial class AuthOverlayPanel : Control
     {
         if (!response.Success)
         {
+            if (response.Phone2FaRequired)
+            {
+                _phone2FaRequired = true;
+                if (isRegister)
+                {
+                    _loginEmailInput.Text = _registerEmailInput.Text.Trim();
+                    _loginPasswordInput.Text = _registerPasswordInput.Text;
+                    SwitchTab(AuthOverlayTab.Login);
+                }
+
+                string masked = string.IsNullOrWhiteSpace(response.MaskedPhone) ? "your phone" : response.MaskedPhone;
+                string devHint = string.IsNullOrWhiteSpace(response.DevCodeHint)
+                    ? string.Empty
+                    : $"   [Local Dev SMS Code: {response.DevCodeHint}]";
+                _phone2FaPromptLabel.Text = $"Enter the 6-digit verification code sent to {masked}.{devHint}";
+                _phone2FaSection.Visible = true;
+                _loginPhoneCodeInput.Text = string.Empty;
+                _loginPhoneCodeInput.GrabFocus();
+                SetStatus(
+                    isRegister
+                        ? $"Account registered! Enter the 6-digit 2FA code sent to {masked}."
+                        : response.ErrorMessage,
+                    isError: false,
+                    isSuccess: isRegister);
+                return;
+            }
+
             if (response.TotpRequired)
             {
                 _totpRequired = true;
@@ -1066,21 +1417,43 @@ public partial class AuthOverlayPanel : Control
         }
 
         _totpRequired = false;
+        _phone2FaRequired = false;
+        _phone2FaSection.Visible = false;
+        _loginPhoneCodeInput.Text = string.Empty;
+        _isAuthenticated = true;
         _sessionToken = response.SessionToken;
         if (_headerBadge is not null)
         {
             _headerBadge.Text = $"Account #{response.AccountId}";
         }
 
+        UpdateTabAccessState();
         SetCharacters(response.Characters);
         SetStatus(
             isRegister
-                ? "Account registered! Create your first character to enter the realm."
-                : "Signed in! Choose a character or create a new hero.",
+                ? "Account registered! Click 'Create New Character' to forge your first hero."
+                : "Signed in! Select an existing character or click 'Create New Character'.",
             isError: false,
             isSuccess: true);
 
-        SwitchTab(_characters.Count > 0 ? AuthOverlayTab.CharacterSelect : AuthOverlayTab.CharacterCreation);
+        SwitchTab(AuthOverlayTab.CharacterSelect);
+    }
+
+    private void UpdateTabAccessState()
+    {
+        if (_closeButton is not null)
+        {
+            _closeButton.Visible = !_requireAuthentication;
+        }
+
+        bool showAuthTabs = !_isAuthenticated || !_requireAuthentication;
+        bool showCharTabs = _isAuthenticated || !_requireAuthentication;
+
+        if (_tabButtons.TryGetValue(AuthOverlayTab.Login, out var loginBtn)) loginBtn.Visible = showAuthTabs;
+        if (_tabButtons.TryGetValue(AuthOverlayTab.Register, out var regBtn)) regBtn.Visible = showAuthTabs;
+        if (_tabButtons.TryGetValue(AuthOverlayTab.QrSignIn, out var qrBtn)) qrBtn.Visible = showAuthTabs;
+        if (_tabButtons.TryGetValue(AuthOverlayTab.CharacterSelect, out var selBtn)) selBtn.Visible = showCharTabs;
+        if (_tabButtons.TryGetValue(AuthOverlayTab.CharacterCreation, out var creBtn)) creBtn.Visible = showCharTabs;
     }
 
     // =========================================================================
@@ -1139,6 +1512,7 @@ public partial class AuthOverlayPanel : Control
         if (index < 0 || index >= _logic.Classes.Count) return;
         _selectedClassId = _logic.Classes[(int)index].Id;
         RefreshRaceAndClassSummaries();
+        RefreshDerivedStatsPreview();
     }
 
     private void RefreshRaceAndClassSummaries()
@@ -1155,9 +1529,92 @@ public partial class AuthOverlayPanel : Control
         var cls = _logic.GetClass(_selectedClassId);
         if (cls is not null && _classTraitsLabel is not null)
         {
-            string magic = cls.MageryLevel > 0 ? $"{cls.MagerySchool} L{cls.MageryLevel}" : "No Magic";
-            _classTraitsLabel.Text = $"Combat {cls.CombatLevel} | {magic} | HP {cls.MinHits}-{cls.MinHits + cls.HitDelta}";
+            string magic = cls.MageryLevel > 0 ? $"{cls.MagerySchool} Spell Lvl {cls.MageryLevel}" : "No Magic";
+            _classTraitsLabel.Text = $"Combat Lvl {cls.CombatLevel} | {magic} | Hit Die {cls.MinHits}-{cls.MinHits + cls.HitDelta}";
         }
+
+        RefreshDerivedStatsPreview();
+    }
+
+    private void RefreshDerivedStatsPreview()
+    {
+        var race = _logic.GetRace(_selectedRaceId);
+        var cls = _logic.GetClass(_selectedClassId);
+        if (race is null || cls is null || _derivedStatsLeftLabel is null || _derivedStatsRightLabel is null)
+        {
+            return;
+        }
+
+        var d = CharacterCreationLogic.CalculateDerivedStats(race, cls, _allocatedStats);
+        string spellInfo = d.SpellLevel > 0 ? $"{d.MagerySchool} (Level {d.SpellLevel})" : "None (Level 0)";
+        string manaInfo = d.ResourceLabel == "None" ? "None" : $"{d.StartingMana} {d.ResourceLabel}";
+
+        _derivedStatsLeftLabel.Text =
+            $"Starting HP: {d.StartingHp}   (HP/Lvl Mod: {d.HpPerLevelBonus:+#;-#;0})\n" +
+            $"Starting Mana/Kai: {manaInfo}\n" +
+            $"Combat Level: {d.CombatLevel}   |   Spell Level: {spellInfo}\n" +
+            $"Combined EXP Table: +{d.CombinedExpPercent}%";
+
+        _derivedStatsRightLabel.Text =
+            $"Spellcasting: {d.Spellcasting}   |   Magic Resist: {d.MagicResist}\n" +
+            $"Perception: {d.Perception}   |   Stealth: {d.Stealth}\n" +
+            $"Natural AC: +{d.NaturalAc}   |   Night Vision: {d.NightVision}\n" +
+            $"Max Encumbrance: {d.MaxEncumbrance} lbs";
+    }
+
+    private void RebuildRealmButtonsUi()
+    {
+        if (_realmButtonsRow is null) return;
+
+        foreach (Node child in _realmButtonsRow.GetChildren())
+        {
+            child.QueueFree();
+        }
+        _realmButtons.Clear();
+
+        if (_logic.GetRealm(_selectedRealmId) is null && _logic.Realms.Count > 0)
+        {
+            _selectedRealmId = _logic.Realms[0].Id;
+        }
+
+        foreach (var realm in _logic.Realms)
+        {
+            int realmId = realm.Id;
+            var btn = new Button
+            {
+                Text = realm.Name,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            };
+            btn.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+            _theme.StyleButton(btn, primary: realmId == _selectedRealmId);
+            btn.Pressed += () =>
+            {
+                _selectedRealmId = realmId;
+                RefreshRealmSelectionUi();
+            };
+            _realmButtonsRow.AddChild(btn);
+            _realmButtons[realmId] = btn;
+        }
+
+        RefreshRealmSelectionUi();
+    }
+
+    private void RefreshRealmSelectionUi()
+    {
+        foreach (var (id, btn) in _realmButtons)
+        {
+            _theme.StyleButton(btn, primary: id == _selectedRealmId);
+        }
+
+        var realm = _logic.GetRealm(_selectedRealmId);
+        if (realm is null || _realmPurposeLabel is null) return;
+
+        _realmPurposeLabel.Text = $"{realm.Name}: {realm.Purpose}";
+        _realmDescriptionLabel.Text = realm.Description;
+        var lines = realm.GetActiveSettingsSummary();
+        _realmSettingsLabel.Text =
+            "Active Settings:\n  • " + string.Join("\n  • ", lines) +
+            "\n  • Permanent: Your character cannot change realms after creation.";
     }
 
     private void AdjustStat(PrimaryStatKind stat, bool increment)
@@ -1206,6 +1663,8 @@ public partial class AuthOverlayPanel : Control
                 plusBtn.Disabled = remaining <= 0 || val >= max;
             }
         }
+
+        RefreshDerivedStatsPreview();
     }
 
     private void RebuildCharacterRosterUi()
@@ -1240,10 +1699,11 @@ public partial class AuthOverlayPanel : Control
             var ch = _characters[i];
             string raceName = _logic.GetRace(ch.RaceId)?.Name ?? $"Race #{ch.RaceId}";
             string className = _logic.GetClass(ch.ClassId)?.Name ?? $"Class #{ch.ClassId}";
+            string realmName = string.IsNullOrWhiteSpace(ch.RealmName) ? "Silvermere" : ch.RealmName;
 
             var rowBtn = new Button
             {
-                Text = $"{ch.FullName}   —   Level {ch.Level} {raceName} {className}",
+                Text = $"{ch.FullName}   —   Level {ch.Level} {raceName} {className}   [{realmName}]",
                 Alignment = HorizontalAlignment.Left,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
@@ -1277,6 +1737,7 @@ public partial class AuthOverlayPanel : Control
         {
             PlaceholderText = placeholder,
             Secret = secret,
+            CustomMinimumSize = new Vector2(0, InputMinHeightPx),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         input.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
@@ -1341,6 +1802,7 @@ public partial class AuthOverlayPanel : Control
         if (_authClient is null) return;
         _authClient.RegisterResponseReceived -= HandleRegisterResponse;
         _authClient.LoginResponseReceived -= HandleLoginResponse;
+        _authClient.LeftRealmReceived -= HandleLeftRealmResponse;
         _authClient.CatalogReceived -= HandleCatalogReceived;
         _authClient.AuthErrorReceived -= HandleAuthError;
         _authClient.CharacterEnteredRealm -= HandleCharacterEnteredRealm;

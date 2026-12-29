@@ -167,7 +167,7 @@ class NormalizedDatabaseIntegrationTest {
         } finally {
             dataSourceProvider.getConnection().use { conn ->
                 listOfNotNull(accountAId, accountBId).forEach { id ->
-                    conn.prepareStatement("DELETE FROM state.accounts WHERE id = ?").use { stmt ->
+                    conn.prepareStatement("DELETE FROM global.accounts WHERE id = ?").use { stmt ->
                         stmt.setInt(1, id)
                         stmt.executeUpdate()
                     }

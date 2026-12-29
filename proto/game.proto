@@ -35,7 +35,7 @@ message CharacterAppearanceProto {
   string build = 6;
 }
 
-// Create or reroll the active session's character with chosen name, race, class, stats, and appearance.
+// Create or reroll the active session's character with chosen name, race, class, stats, appearance, and realm.
 message SelectCharacterRequest {
   string name = 1;
   int32 race_id = 2;
@@ -44,6 +44,9 @@ message SelectCharacterRequest {
   PrimaryStatsProto custom_stats = 5;
   CharacterAppearanceProto appearance = 6;
   int32 existing_player_id = 7;
+  string first_name = 8;
+  string last_name = 9;
+  int32 realm_id = 10;
 }
 
 // Account registration over WebSocket.
@@ -51,13 +54,15 @@ message AuthRegisterRequest {
   string email = 1;
   string password = 2;
   string display_name = 3;
+  string phone_number = 4;
 }
 
-// Account login over WebSocket (with optional 6-digit TOTP 2FA code).
+// Account login over WebSocket (with optional 6-digit TOTP or phone 2FA code).
 message AuthLoginRequest {
   string email = 1;
   string password = 2;
   string totp_code = 3;
+  string phone_code = 4;
 }
 
 // Summary of a character belonging to an authenticated account.
@@ -69,6 +74,8 @@ message AccountCharacterSummaryProto {
   int32 level = 5;
   int32 map_id = 6;
   int32 room_id = 7;
+  int32 realm_id = 8;
+  string realm_name = 9;
 }
 
 // Response to WebSocket auth.register and auth.login requests.
@@ -80,6 +87,9 @@ message AuthLoginResponse {
   bool totp_required = 5;
   bool totp_enabled = 6;
   repeated AccountCharacterSummaryProto characters = 7;
+  bool phone_2fa_required = 8;
+  string masked_phone = 9;
+  string dev_code_hint = 10;
 }
 
 // Playable race metadata returned for the character creation screen.
@@ -110,10 +120,26 @@ message ClassCatalogEntryProto {
   bool is_martial_artist = 10;
 }
 
-// Full character creation catalog (all playable races and classes).
+// Playable realm metadata & active ruleset returned for the character creation screen (F-049).
+message RealmCatalogEntryProto {
+  int32 id = 1;
+  string slug = 2;
+  string name = 3;
+  string purpose = 4;
+  string description = 5;
+  string pvp_mode = 6;              // "NONE", "LEVEL_BRACKET", "UNCAPPED"
+  int32 pvp_level_gap = 7;          // e.g. 5 for Khazarad, 0 otherwise
+  bool chat_censored = 8;
+  bool corpse_robbing_enabled = 9;
+  bool can_buy_lives = 10;
+  int32 max_lives = 11;             // 9 for Rhuduar, 0 = uncapped/buyable
+}
+
+// Full character creation catalog (all playable races, classes, and realms).
 message CharacterCreationCatalogResponse {
   repeated RaceCatalogEntryProto races = 1;
   repeated ClassCatalogEntryProto classes = 2;
+  repeated RealmCatalogEntryProto realms = 3;
 }
 
 // Direct chat send from the conversation window or terminal.
@@ -229,6 +255,8 @@ message CharacterStateEvent {
   repeated string combat_abilities = 47; // Learned combat abilities: "attack", "bash", "smash", "backstab", "punch", "kick", "jumpkick"
   int64 movement_cooldown_ms = 48;       // Total duration (ms) of the current movement cooldown
   int64 movement_ready_at_epoch_ms = 49; // Server epoch ms when next room move is ready (0 if ready)
+  int32 realm_id = 50;
+  string realm_name = 51;
 }
 
 // Emitted on every melee swing or offensive spell impact so the client can animate

@@ -3,6 +3,7 @@ package com.mudreimagined.features.chat
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.TerminalEmitter
+import com.mudreimagined.features.realm.RealmRulesetService
 import com.mudreimagined.features.social.gang.GangService
 import com.mudreimagined.features.social.party.PartyService
 import com.mudreimagined.features.world.navigation.WorldRepository
@@ -55,6 +56,7 @@ class ChatService(
     private val terminal: TerminalEmitter,
     private val partyService: PartyService? = null,
     private val gangService: GangService? = null,
+    private val realmRulesetService: RealmRulesetService? = null,
 ) {
     // sessionId -> set of lowercased ignored player names
     private val ignoredPlayersBySession = ConcurrentHashMap<String, MutableSet<String>>()
@@ -72,9 +74,10 @@ class ChatService(
         targetName: String,
         rawMessage: String,
     ) {
-        val msg = rawMessage.trim()
-        if (msg.isEmpty()) return
+        val rawTrimmed = rawMessage.trim()
+        if (rawTrimmed.isEmpty()) return
         val sender = characterService.getOrCreateCharacter(sessionId)
+        val msg = realmRulesetService?.filterChatMessage(sender.realmId, rawTrimmed) ?: rawTrimmed
         val channel = rawChannel.trim().lowercase()
         val now = System.currentTimeMillis()
 

@@ -17,12 +17,15 @@ interface AccountRepository {
         passwordHash: String,
         displayName: String = "",
         isSysop: Boolean = false,
+        phoneNumber: String? = null,
+        phone2faEnabled: Boolean = false,
     ): Account
 
     fun findById(accountId: Int): Account?
     fun findByEmail(email: String): Account?
     fun updateLastLogin(accountId: Int, ipAddress: String?)
     fun updateTwoFactorSecret(accountId: Int, secret: String?, enabled: Boolean)
+    fun markPhoneVerified(accountId: Int)
     fun countCharacters(accountId: Int): Int
     fun listCharacters(accountId: Int): List<AccountCharacterSummary>
     fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession
@@ -34,8 +37,8 @@ interface AccountRepository {
 }
 
 /**
- * PostgreSQL-backed implementation of [AccountRepository] operating against `state.accounts`,
- * `state.account_sessions`, and `state.players`.
+ * PostgreSQL-backed implementation of [AccountRepository] operating against `global.accounts`,
+ * `global.account_sessions`, and `state.players`.
  */
 class PostgresAccountRepository(
     private val dataSourceProvider: DataSourceProvider,
@@ -47,7 +50,7 @@ class PostgresAccountRepository(
         val totpEnabled: Boolean = false,
     )
 
-    // In-memory metadata overlay for fields not yet present on legacy state.accounts tables.
+    // In-memory metadata overlay for fields not yet present on legacy global.accounts tables.
     private val securityMetadataByAccountId = ConcurrentHashMap<Int, AccountSecurityMetadata>()
 
     override fun createAccount(
@@ -55,17 +58,22 @@ class PostgresAccountRepository(
         passwordHash: String,
         displayName: String,
         isSysop: Boolean,
+        phoneNumber: String?,
+        phone2faEnabled: Boolean,
     ): Account {
         val sql = """
-            INSERT INTO state.accounts (email, password_hash, is_sysop)
-            VALUES (?, ?, ?)
-            RETURNING id, email, password_hash, status, is_sysop, last_known_ip, created_at, updated_at, last_login_at
+            INSERT INTO global.accounts (email, password_hash, is_sysop, phone_number, phone_2fa_enabled)
+            VALUES (?, ?, ?, ?, ?)
+            RETURNING id, email, password_hash, phone_number, phone_verified, phone_2fa_enabled,
+                      status, is_sysop, last_known_ip, created_at, updated_at, last_login_at
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
                 stmt.setString(1, email.trim().lowercase())
                 stmt.setString(2, passwordHash)
                 stmt.setBoolean(3, isSysop)
+                if (phoneNumber != null) stmt.setString(4, phoneNumber) else stmt.setNull(4, Types.VARCHAR)
+                stmt.setBoolean(5, phone2faEnabled)
                 stmt.executeQuery().use { rs ->
                     rs.next()
                     val base = mapAccount(rs)
@@ -78,8 +86,9 @@ class PostgresAccountRepository(
 
     override fun findById(accountId: Int): Account? {
         val sql = """
-            SELECT id, email, password_hash, status, is_sysop, last_known_ip, created_at, updated_at, last_login_at
-            FROM state.accounts
+            SELECT id, email, password_hash, phone_number, phone_verified, phone_2fa_enabled,
+                   status, is_sysop, last_known_ip, created_at, updated_at, last_login_at
+            FROM global.accounts
             WHERE id = ?
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
@@ -94,8 +103,9 @@ class PostgresAccountRepository(
 
     override fun findByEmail(email: String): Account? {
         val sql = """
-            SELECT id, email, password_hash, status, is_sysop, last_known_ip, created_at, updated_at, last_login_at
-            FROM state.accounts
+            SELECT id, email, password_hash, phone_number, phone_verified, phone_2fa_enabled,
+                   status, is_sysop, last_known_ip, created_at, updated_at, last_login_at
+            FROM global.accounts
             WHERE lower(email) = lower(?)
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
@@ -110,7 +120,7 @@ class PostgresAccountRepository(
 
     override fun updateLastLogin(accountId: Int, ipAddress: String?) {
         val sql = """
-            UPDATE state.accounts
+            UPDATE global.accounts
             SET last_login_at = now(), last_known_ip = COALESCE(?, last_known_ip), updated_at = now()
             WHERE id = ?
         """.trimIndent()
@@ -132,6 +142,20 @@ class PostgresAccountRepository(
         }
     }
 
+    override fun markPhoneVerified(accountId: Int) {
+        val sql = """
+            UPDATE global.accounts
+            SET phone_verified = true, updated_at = now()
+            WHERE id = ?
+        """.trimIndent()
+        dataSourceProvider.getConnection().use { conn ->
+            conn.prepareStatement(sql).use { stmt ->
+                stmt.setInt(1, accountId)
+                stmt.executeUpdate()
+            }
+        }
+    }
+
     override fun countCharacters(accountId: Int): Int {
         val sql = "SELECT count(*) FROM state.players WHERE account_id = ?"
         dataSourceProvider.getConnection().use { conn ->
@@ -147,10 +171,23 @@ class PostgresAccountRepository(
 
     override fun listCharacters(accountId: Int): List<AccountCharacterSummary> {
         val sql = """
-            SELECT id, account_id, first_name, last_name, race_id, class_id, level, map_id, room_id
-            FROM state.players
-            WHERE account_id = ?
-            ORDER BY id
+            SELECT
+                p.id,
+                p.account_id,
+                p.first_name,
+                p.last_name,
+                p.race_id,
+                p.class_id,
+                p.level,
+                p.map_id,
+                p.room_id,
+                COALESCE(pr.realm_id, ${AccountCharacterSummary.DEFAULT_REALM_ID}) AS realm_id,
+                COALESCE(r.name, '${AccountCharacterSummary.DEFAULT_REALM_NAME}') AS realm_name
+            FROM state.players p
+            LEFT JOIN global.player_realms pr ON pr.player_id = p.id
+            LEFT JOIN global.realms r ON r.id = pr.realm_id
+            WHERE p.account_id = ?
+            ORDER BY p.id
         """.trimIndent()
         val result = mutableListOf<AccountCharacterSummary>()
         dataSourceProvider.getConnection().use { conn ->
@@ -169,6 +206,8 @@ class PostgresAccountRepository(
                                 level = rs.getInt("level"),
                                 mapId = rs.getInt("map_id"),
                                 roomId = rs.getInt("room_id"),
+                                realmId = rs.getInt("realm_id"),
+                                realmName = rs.getString("realm_name") ?: AccountCharacterSummary.DEFAULT_REALM_NAME,
                             ),
                         )
                     }
@@ -180,7 +219,7 @@ class PostgresAccountRepository(
 
     override fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession {
         val sql = """
-            INSERT INTO state.account_sessions (account_id, session_token, ip_address)
+            INSERT INTO global.account_sessions (account_id, session_token, ip_address)
             VALUES (?, ?, ?)
             RETURNING id, account_id, player_id, session_token, ip_address, connected_at, last_activity_at, disconnected_at
         """.trimIndent()
@@ -199,7 +238,7 @@ class PostgresAccountRepository(
 
     override fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession> {
         val sql = """
-            UPDATE state.account_sessions
+            UPDATE global.account_sessions
             SET player_id = ?, last_activity_at = now()
             WHERE session_token = ? AND account_id = ? AND disconnected_at IS NULL
             RETURNING id, account_id, player_id, session_token, ip_address, connected_at, last_activity_at, disconnected_at
@@ -234,7 +273,7 @@ class PostgresAccountRepository(
 
     override fun leaveRealm(sessionToken: String) {
         val sql = """
-            UPDATE state.account_sessions
+            UPDATE global.account_sessions
             SET player_id = NULL, last_activity_at = now()
             WHERE session_token = ? AND disconnected_at IS NULL
         """.trimIndent()
@@ -248,7 +287,7 @@ class PostgresAccountRepository(
 
     override fun disconnectSession(sessionToken: String) {
         val sql = """
-            UPDATE state.account_sessions
+            UPDATE global.account_sessions
             SET player_id = NULL, disconnected_at = now(), last_activity_at = now()
             WHERE session_token = ? AND disconnected_at IS NULL
         """.trimIndent()
@@ -263,7 +302,7 @@ class PostgresAccountRepository(
     override fun findActiveRealmSession(accountId: Int): AccountSession? {
         val sql = """
             SELECT id, account_id, player_id, session_token, ip_address, connected_at, last_activity_at, disconnected_at
-            FROM state.account_sessions
+            FROM global.account_sessions
             WHERE account_id = ? AND disconnected_at IS NULL AND player_id IS NOT NULL
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
@@ -279,7 +318,7 @@ class PostgresAccountRepository(
     override fun findSessionByToken(sessionToken: String): AccountSession? {
         val sql = """
             SELECT id, account_id, player_id, session_token, ip_address, connected_at, last_activity_at, disconnected_at
-            FROM state.account_sessions
+            FROM global.account_sessions
             WHERE session_token = ?
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
@@ -300,6 +339,9 @@ class PostgresAccountRepository(
             email = rs.getString("email"),
             passwordHash = rs.getString("password_hash"),
             displayName = metadata?.displayName.orEmpty(),
+            phoneNumber = rs.getString("phone_number"),
+            phoneVerified = rs.getBoolean("phone_verified"),
+            phone2faEnabled = rs.getBoolean("phone_2fa_enabled"),
             status = rs.getString("status"),
             isSysop = rs.getBoolean("is_sysop"),
             totpSecret = metadata?.totpSecret,
@@ -365,6 +407,8 @@ class InMemoryAccountRepository : AccountRepository {
         passwordHash: String,
         displayName: String,
         isSysop: Boolean,
+        phoneNumber: String?,
+        phone2faEnabled: Boolean,
     ): Account {
         val normalized = email.trim().lowercase()
         synchronized(accountsById) {
@@ -377,6 +421,9 @@ class InMemoryAccountRepository : AccountRepository {
                 email = normalized,
                 passwordHash = passwordHash,
                 displayName = displayName,
+                phoneNumber = phoneNumber,
+                phoneVerified = false,
+                phone2faEnabled = phone2faEnabled,
                 isSysop = isSysop,
                 createdAt = now,
                 updatedAt = now,
@@ -407,6 +454,15 @@ class InMemoryAccountRepository : AccountRepository {
             existing.copy(
                 totpSecret = secret,
                 totpEnabled = enabled,
+                updatedAt = Instant.now(),
+            )
+        }
+    }
+
+    override fun markPhoneVerified(accountId: Int) {
+        accountsById.computeIfPresent(accountId) { _, existing ->
+            existing.copy(
+                phoneVerified = true,
                 updatedAt = Instant.now(),
             )
         }

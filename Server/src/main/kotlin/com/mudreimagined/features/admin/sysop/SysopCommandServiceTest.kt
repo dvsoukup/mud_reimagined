@@ -127,13 +127,20 @@ class SysopCommandServiceTest {
     private class FakeAccountRepository(
         private val accountsById: Map<Int, Account>,
     ) : AccountRepository {
-        override fun createAccount(email: String, passwordHash: String, displayName: String, isSysop: Boolean): Account =
-            error("Not used")
+        override fun createAccount(
+            email: String,
+            passwordHash: String,
+            displayName: String,
+            isSysop: Boolean,
+            phoneNumber: String?,
+            phone2faEnabled: Boolean,
+        ): Account = error("Not used")
 
         override fun findById(accountId: Int): Account? = accountsById[accountId]
         override fun findByEmail(email: String): Account? = null
         override fun updateLastLogin(accountId: Int, ipAddress: String?) = Unit
         override fun updateTwoFactorSecret(accountId: Int, secret: String?, enabled: Boolean) = Unit
+        override fun markPhoneVerified(accountId: Int) = Unit
         override fun countCharacters(accountId: Int): Int = 0
         override fun listCharacters(accountId: Int): List<AccountCharacterSummary> = emptyList()
         override fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession =

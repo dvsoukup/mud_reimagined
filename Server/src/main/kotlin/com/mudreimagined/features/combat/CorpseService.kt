@@ -6,6 +6,7 @@ import com.mudreimagined.features.character.PlayerCharacter
 import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.items.ItemInstance
+import com.mudreimagined.features.realm.RealmRulesetService
 import com.mudreimagined.features.world.navigation.RoomData
 import com.mudreimagined.features.world.navigation.WorldRepository
 import com.mudreimagined.shared.config.RealmGameplayConfig
@@ -29,6 +30,7 @@ class CorpseService(
     private val realmConfig: RealmGameplayConfig,
     private val terminal: TerminalEmitter? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val realmRulesetService: RealmRulesetService? = null,
 ) {
     private val defaultCorpsePasswordHashes = ConcurrentHashMap<String, String>()
 
@@ -205,10 +207,14 @@ class CorpseService(
      * @param corpse Target [PlayerCorpse].
      * @return `true` if looting is permitted, `false` if blocked by PvE loot protection.
      */
-    fun canLootCorpse(looterSessionId: String, corpse: PlayerCorpse): Boolean {
+    fun canLootCorpse(looterSessionId: String, corpse: PlayerCorpse, realmId: Int? = null): Boolean {
         if (!corpse.isActive) return false
         if (looterSessionId == corpse.ownerSessionId) return true
         if (looterSessionId in corpse.authorizedSessionIds) return true
+        // When multi-realm ruleset service is wired (F-049.5), enforce the realm's corpse robbing toggle
+        if (realmRulesetService != null && realmId != null) {
+            return realmRulesetService.isCorpseRobbingAllowed(realmId)
+        }
         // On PvE realms with loot protection enabled, block non-owners
         if (!realmConfig.pvpEnabled && realmConfig.corpseLootProtection) {
             return false
@@ -250,7 +256,7 @@ class CorpseService(
         if (!corpse.isActive || corpse.roomId != looter.roomId) {
             return CorpseLootResult.NotFound("That corpse is not in this room.")
         }
-        if (!canLootCorpse(looter.sessionId, corpse)) {
+        if (!canLootCorpse(looter.sessionId, corpse, looter.realmId)) {
             return CorpseLootResult.Denied("Corpse loot protection prevents you from looting ${corpse.ownerName}'s corpse.")
         }
 
@@ -289,7 +295,7 @@ class CorpseService(
         if (!corpse.isActive || corpse.roomId != looter.roomId) {
             return CorpseLootResult.NotFound("That corpse is not in this room.")
         }
-        if (!canLootCorpse(looter.sessionId, corpse)) {
+        if (!canLootCorpse(looter.sessionId, corpse, looter.realmId)) {
             return CorpseLootResult.Denied("Corpse loot protection prevents you from looting ${corpse.ownerName}'s corpse.")
         }
 

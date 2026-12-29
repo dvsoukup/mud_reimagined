@@ -5,6 +5,7 @@ import com.mudreimagined.features.items.ItemCatalogRepository
 import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.items.WearSlot
 import com.mudreimagined.features.magic.SpellCatalogRepository
+import com.mudreimagined.features.realm.RealmCatalogRepository
 import com.mudreimagined.protocol.CharacterStateEvent
 import com.mudreimagined.protocol.activeBuffProto
 import com.mudreimagined.protocol.characterStateEvent
@@ -30,7 +31,15 @@ interface CharacterService {
         customStats: PrimaryStats? = null,
         appearance: CharacterAppearance = CharacterAppearance(),
         accountId: Int? = null,
+        firstName: String? = null,
+        lastName: String? = null,
+        realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
     ): PlayerCharacter
+    fun loadExistingCharacter(
+        sessionId: String,
+        accountId: Int,
+        playerId: Int,
+    ): Result<PlayerCharacter>
     fun validateStatAllocation(race: RaceDefinition, stats: PrimaryStats): Result<Int>
     fun equipItem(player: PlayerCharacter, query: String): Result<ItemInstance>
     fun unequipItem(player: PlayerCharacter, query: String): Result<ItemInstance>
@@ -48,6 +57,7 @@ class DefaultCharacterService(
     private val messageBus: MessageBus,
     private val profanityFilter: ProfanityFilter? = null,
     private val playerRepository: PlayerRepository? = null,
+    private val realmCatalog: RealmCatalogRepository? = null,
 ) : CharacterService {
 
     private val sessions = ConcurrentHashMap<String, PlayerCharacter>()
@@ -131,10 +141,30 @@ class DefaultCharacterService(
         customStats: PrimaryStats?,
         appearance: CharacterAppearance,
         accountId: Int?,
+        firstName: String?,
+        lastName: String?,
+        realmId: Int,
     ): PlayerCharacter {
-        val prevRoom = sessions[sessionId]?.roomId ?: SPAWN_ROOM_ID
-        val cleanName = name.trim().takeIf { it.isNotEmpty() } ?: DEFAULT_CHARACTER_NAME
+        val cleanFirst = firstName?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanLast = lastName?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanName = when {
+            cleanFirst != null && cleanLast != null -> "$cleanFirst $cleanLast"
+            cleanFirst != null -> cleanFirst
+            else -> name.trim().takeIf { it.isNotEmpty() } ?: DEFAULT_CHARACTER_NAME
+        }
+
+        if (cleanFirst != null) {
+            profanityFilter?.validateName(cleanFirst, FIRST_NAME_LABEL)?.getOrThrow()
+        }
+        if (cleanLast != null) {
+            profanityFilter?.validateName(cleanLast, LAST_NAME_LABEL)?.getOrThrow()
+        }
         profanityFilter?.validateName(cleanName, CHARACTER_NAME_LABEL)?.getOrThrow()
+
+        val resolvedRealm = realmCatalog?.getRealm(realmId)
+            ?: realmCatalog?.getRealm(RealmCatalogRepository.REALM_ID_SILVERMERE)
+            ?: RealmCatalogRepository.INITIAL_REALMS.firstOrNull { it.id == realmId }
+            ?: RealmCatalogRepository.INITIAL_REALMS.first()
 
         val created = buildCharacter(
             sessionId = sessionId,
@@ -145,11 +175,19 @@ class DefaultCharacterService(
             customStats = customStats,
             appearance = appearance,
             accountId = accountId,
+            realmId = resolvedRealm.id,
+            realmName = resolvedRealm.name,
         )
-        created.roomId = prevRoom
+        // Newly created account characters always spawn directly in Newhaven (1/1382);
+        // in-session rerolls preserve the active room when no accountId is supplied.
+        created.roomId = if (accountId == null) {
+            sessions[sessionId]?.roomId ?: SPAWN_ROOM_ID
+        } else {
+            SPAWN_ROOM_ID
+        }
 
         if (accountId != null && playerRepository != null) {
-            persistNewCharacter(created, accountId)
+            persistNewCharacter(created, accountId, cleanFirst, cleanLast, resolvedRealm.id)
         }
 
         sessions[sessionId] = created
@@ -157,14 +195,113 @@ class DefaultCharacterService(
     }
 
     /**
-     * Attempts to persist a newly created character via [PlayerRepository], gracefully falling back
-     * to in-memory play if the database is unavailable.
+     * Loads an existing persisted character owned by [accountId] into the active session,
+     * restoring its saved stats, level, room, and permanently assigned realm.
      */
-    private fun persistNewCharacter(player: PlayerCharacter, accountId: Int) {
+    override fun loadExistingCharacter(
+        sessionId: String,
+        accountId: Int,
+        playerId: Int,
+    ): Result<PlayerCharacter> {
+        val repo = playerRepository
+            ?: return Result.failure(IllegalStateException("Character persistence is not configured."))
+        val persisted = repo.findById(playerId)
+            ?: return Result.failure(IllegalArgumentException("Character #$playerId was not found."))
+        if (persisted.accountId != accountId) {
+            return Result.failure(IllegalArgumentException("Character #$playerId does not belong to this account."))
+        }
+
+        val race = catalog.getRace(persisted.raceId) ?: catalog.getRace(DEFAULT_RACE_ID)!!
+        val charClass = catalog.getClass(persisted.classId) ?: catalog.getClass(DEFAULT_CLASS_ID)!!
+        val stats = PrimaryStats(
+            strength = persisted.stats[PrimaryStats.KEY_STRENGTH] ?: race.minStats.strength,
+            intellect = persisted.stats[PrimaryStats.KEY_INTELLECT] ?: race.minStats.intellect,
+            willpower = persisted.stats[PrimaryStats.KEY_WILLPOWER] ?: race.minStats.willpower,
+            agility = persisted.stats[PrimaryStats.KEY_AGILITY] ?: race.minStats.agility,
+            health = persisted.stats[PrimaryStats.KEY_HEALTH] ?: race.minStats.health,
+            charm = persisted.stats[PrimaryStats.KEY_CHARM] ?: race.minStats.charm,
+        )
+        val fullName = if (persisted.lastName.isBlank()) {
+            persisted.firstName
+        } else {
+            "${persisted.firstName} ${persisted.lastName}"
+        }.ifBlank { DEFAULT_CHARACTER_NAME }
+
+        val assignedRealm = realmCatalog?.findPlayerRealm(playerId)
+            ?: realmCatalog?.getRealm(RealmCatalogRepository.REALM_ID_SILVERMERE)
+            ?: RealmCatalogRepository.INITIAL_REALMS.first()
+
+        val maxHp = persisted.hpRollSum.coerceAtLeast(CharacterFormulas.calculateStartingHp(stats.health, race, charClass))
+        val curHp = persisted.currentHp.coerceIn(1, maxHp)
+        val maxMana = persisted.maxMana.coerceAtLeast(CharacterFormulas.calculateMaxMana(persisted.level, charClass))
+        val curMana = persisted.currentMana.coerceIn(0, maxMana)
+        val roomId = "${persisted.mapId}/${persisted.roomId}"
+
+        val loaded = PlayerCharacter(
+            sessionId = sessionId,
+            name = fullName,
+            race = race,
+            charClass = charClass,
+            baseStats = stats,
+            level = persisted.level.coerceAtLeast(STARTING_LEVEL),
+            experience = persisted.experience.coerceAtLeast(0L),
+            lives = persisted.lives.coerceAtLeast(1),
+            characterPoints = persisted.characterPoints.coerceAtLeast(0),
+            currentHp = curHp,
+            maxHp = maxHp,
+            currentMana = curMana,
+            maxMana = maxMana,
+            evilPoints = persisted.alignment.toInt(),
+            isLawful = persisted.minEvilPoints < 0,
+            totalCopper = persisted.currencies[COPPER_CURRENCY_KEY] ?: STARTING_COPPER,
+            roomId = roomId,
+            deathRoomId = SPAWN_ROOM_ID,
+            appearance = CharacterAppearance.fromCharacteristicsMap(persisted.characteristics),
+            accountId = persisted.accountId,
+            persistedPlayerId = persisted.id,
+            realmId = assignedRealm.id,
+            realmName = assignedRealm.name,
+        )
+        loaded.kills = persisted.kills
+        loaded.knownSpellIds.addAll(persisted.knownSpellIds)
+        if (loaded.knownSpellIds.isEmpty()) {
+            for (spell in spellCatalog.getStarterSpellsForSchool(charClass.magerySchool)) {
+                loaded.knownSpellIds.add(spell.id)
+            }
+        }
+        // Grant starter gear when entering with a persisted character
+        for (itemId in charClass.starterItemIds) {
+            val inst = itemCatalog.createInstance(itemId) ?: continue
+            val slot = inst.template.wearSlot
+            val targetSlotKey = slot?.let { ws ->
+                WearSlot.candidateSlotKeys(ws).firstOrNull { !loaded.equipped.containsKey(it) }
+            }
+            if (targetSlotKey != null) {
+                loaded.equipped[targetSlotKey] = inst
+            } else {
+                loaded.inventory.add(inst)
+            }
+        }
+
+        sessions[sessionId] = loaded
+        return Result.success(loaded)
+    }
+
+    /**
+     * Attempts to persist a newly created character via [PlayerRepository] and bind it permanently
+     * to [realmId] via [RealmCatalogRepository], gracefully falling back to in-memory play if unavailable.
+     */
+    private fun persistNewCharacter(
+        player: PlayerCharacter,
+        accountId: Int,
+        explicitFirstName: String? = null,
+        explicitLastName: String? = null,
+        realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
+    ) {
         val repo = playerRepository ?: return
         val nameParts = player.name.trim().split(Regex("\\s+"), limit = 2)
-        val firstName = nameParts.first()
-        val lastName = if (nameParts.size > 1) nameParts[1] else ""
+        val firstName = explicitFirstName ?: nameParts.first()
+        val lastName = explicitLastName ?: (if (nameParts.size > 1) nameParts[1] else "")
         val (mapId, roomNum) = parseRoomId(player.roomId)
 
         val persisted = PersistedPlayer(
@@ -205,7 +342,10 @@ class DefaultCharacterService(
         runCatching { repo.createPlayer(persisted) }
             .getOrNull()
             ?.getOrNull()
-            ?.let { saved -> player.persistedPlayerId = saved.id }
+            ?.let { saved ->
+                player.persistedPlayerId = saved.id
+                realmCatalog?.assignPlayerToRealm(saved.id, accountId, realmId)
+            }
     }
 
     private fun parseRoomId(roomId: String): Pair<Int, Int> {
@@ -224,6 +364,8 @@ class DefaultCharacterService(
         customStats: PrimaryStats? = null,
         appearance: CharacterAppearance = CharacterAppearance(),
         accountId: Int? = null,
+        realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
+        realmName: String = PlayerCharacter.DEFAULT_REALM_NAME,
     ): PlayerCharacter {
         val race = catalog.getRace(raceId) ?: catalog.getRace(DEFAULT_RACE_ID)!!
         val charClass = catalog.getClass(classId) ?: catalog.getClass(DEFAULT_CLASS_ID)!!
@@ -259,6 +401,8 @@ class DefaultCharacterService(
             deathRoomId = SPAWN_ROOM_ID,
             appearance = appearance,
             accountId = accountId,
+            realmId = realmId,
+            realmName = realmName,
         )
 
         // Grant starter gear and auto-equip wearable pieces
@@ -681,6 +825,8 @@ class DefaultCharacterService(
             }
             movementCooldownMs = liveMoveCooldownMs
             movementReadyAtEpochMs = player.movementReadyAtMs
+            realmId = player.realmId
+            realmName = player.realmName
         }
     }
 
@@ -702,6 +848,8 @@ class DefaultCharacterService(
         const val SPAWN_ROOM_NUMBER = 1382
         private const val DEFAULT_CHARACTER_NAME = "Adventurer"
         private const val CHARACTER_NAME_LABEL = "Character name"
+        private const val FIRST_NAME_LABEL = "First name"
+        private const val LAST_NAME_LABEL = "Last name"
         private const val DEFAULT_RACE_ID = 1
         private const val DEFAULT_CLASS_ID = 6
         private const val STARTING_LEVEL = 1

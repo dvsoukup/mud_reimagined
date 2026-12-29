@@ -37,16 +37,17 @@ public interface IAuthClient : IDisposable
 {
     event Action<AuthLoginResponse>? RegisterResponseReceived;
     event Action<AuthLoginResponse>? LoginResponseReceived;
+    event Action<AuthLoginResponse>? LeftRealmReceived;
     event Action<CharacterCreationCatalogResponse>? CatalogReceived;
     event Action<AuthLoginResponse>? AuthErrorReceived;
     event Action<CharacterStateEvent>? CharacterEnteredRealm;
     event Action<QrChallengeInfo>? QrStatusUpdated;
 
     /// <summary>Sends an <c>auth.register</c> Protobuf envelope over the WebSocket bus.</summary>
-    Task RegisterAsync(string email, string password, string displayName = "", CancellationToken ct = default);
+    Task RegisterAsync(string email, string password, string displayName = "", string phoneNumber = "", CancellationToken ct = default);
 
     /// <summary>Sends an <c>auth.login</c> Protobuf envelope over the WebSocket bus.</summary>
-    Task LoginAsync(string email, string password, string totpCode = "", CancellationToken ct = default);
+    Task LoginAsync(string email, string password, string totpCode = "", string phoneCode = "", CancellationToken ct = default);
 
     /// <summary>Requests the playable race and class catalog via <c>auth.catalog</c>.</summary>
     Task RequestCatalogAsync(CancellationToken ct = default);
@@ -56,6 +57,9 @@ public interface IAuthClient : IDisposable
 
     /// <summary>Enters the realm with an existing character from the account roster.</summary>
     Task SelectExistingCharacterAsync(AccountCharacterSummaryProto character, CancellationToken ct = default);
+
+    /// <summary>Leaves the active realm character and returns to the account's character selection screen.</summary>
+    Task LeaveRealmAsync(CancellationToken ct = default);
 
     /// <summary>Creates a new short-lived mobile QR sign-in challenge via <c>POST /api/auth/qr/create</c>.</summary>
     Task<QrChallengeInfo> CreateQrChallengeAsync(CancellationToken ct = default);
@@ -79,6 +83,8 @@ public sealed class AuthClient : IAuthClient
     public const string EventAuthLogin = "auth.login";
     public const string EventAuthLoginResponse = "auth.login_response";
     public const string EventAuthSelectCharacter = "auth.select_character";
+    public const string EventAuthLeaveRealm = "auth.leave_realm";
+    public const string EventAuthLeaveRealmResponse = "auth.leave_realm_response";
     public const string EventAuthCatalog = "auth.catalog";
     public const string EventAuthCatalogResponse = "auth.catalog_response";
     public const string EventAuthError = "auth.error";
@@ -95,12 +101,14 @@ public sealed class AuthClient : IAuthClient
 
     private readonly IDisposable _registerSub;
     private readonly IDisposable _loginSub;
+    private readonly IDisposable _leaveRealmSub;
     private readonly IDisposable _catalogSub;
     private readonly IDisposable _errorSub;
     private readonly IDisposable _characterStateSub;
 
     public event Action<AuthLoginResponse>? RegisterResponseReceived;
     public event Action<AuthLoginResponse>? LoginResponseReceived;
+    public event Action<AuthLoginResponse>? LeftRealmReceived;
     public event Action<CharacterCreationCatalogResponse>? CatalogReceived;
     public event Action<AuthLoginResponse>? AuthErrorReceived;
     public event Action<CharacterStateEvent>? CharacterEnteredRealm;
@@ -118,6 +126,7 @@ public sealed class AuthClient : IAuthClient
 
         _registerSub = _eventBus.Subscribe(EventAuthRegisterResponse, OnRegisterResponse);
         _loginSub = _eventBus.Subscribe(EventAuthLoginResponse, OnLoginResponse);
+        _leaveRealmSub = _eventBus.Subscribe(EventAuthLeaveRealmResponse, OnLeaveRealmResponse);
         _catalogSub = _eventBus.Subscribe(EventAuthCatalogResponse, OnCatalogResponse);
         _errorSub = _eventBus.Subscribe(EventAuthError, OnAuthError);
         _characterStateSub = _eventBus.Subscribe(EventCharacterState, OnCharacterState);
@@ -140,25 +149,27 @@ public sealed class AuthClient : IAuthClient
     }
 
     /// <inheritdoc />
-    public Task RegisterAsync(string email, string password, string displayName = "", CancellationToken ct = default)
+    public Task RegisterAsync(string email, string password, string displayName = "", string phoneNumber = "", CancellationToken ct = default)
     {
         var req = new AuthRegisterRequest
         {
             Email = (email ?? string.Empty).Trim(),
             Password = password ?? string.Empty,
             DisplayName = (displayName ?? string.Empty).Trim(),
+            PhoneNumber = (phoneNumber ?? string.Empty).Trim(),
         };
         return _eventBus.PublishAsync(EventAuthRegister, req, cancellationToken: ct);
     }
 
     /// <inheritdoc />
-    public Task LoginAsync(string email, string password, string totpCode = "", CancellationToken ct = default)
+    public Task LoginAsync(string email, string password, string totpCode = "", string phoneCode = "", CancellationToken ct = default)
     {
         var req = new AuthLoginRequest
         {
             Email = (email ?? string.Empty).Trim(),
             Password = password ?? string.Empty,
             TotpCode = (totpCode ?? string.Empty).Trim(),
+            PhoneCode = (phoneCode ?? string.Empty).Trim(),
         };
         return _eventBus.PublishAsync(EventAuthLogin, req, cancellationToken: ct);
     }
@@ -190,6 +201,12 @@ public sealed class AuthClient : IAuthClient
             ExistingPlayerId = character.PlayerId,
         };
         return _eventBus.PublishAsync(EventAuthSelectCharacter, req, cancellationToken: ct);
+    }
+
+    /// <inheritdoc />
+    public Task LeaveRealmAsync(CancellationToken ct = default)
+    {
+        return _eventBus.PublishAsync(EventAuthLeaveRealm, new CommandRequest(), cancellationToken: ct);
     }
 
     /// <inheritdoc />
@@ -286,6 +303,8 @@ public sealed class AuthClient : IAuthClient
                 Level = item.TryGetProperty("level", out var lvl) ? lvl.GetInt32() : 1,
                 MapId = item.TryGetProperty("mapId", out var mid) ? mid.GetInt32() : 1,
                 RoomId = item.TryGetProperty("roomId", out var rm) ? rm.GetInt32() : 1382,
+                RealmId = item.TryGetProperty("realmId", out var rlmId) ? rlmId.GetInt32() : CharacterCreationLogic.RealmIdSilvermere,
+                RealmName = item.TryGetProperty("realmName", out var rlmName) ? rlmName.GetString() ?? "Silvermere" : "Silvermere",
             });
         }
 
@@ -302,6 +321,12 @@ public sealed class AuthClient : IAuthClient
     {
         var resp = AuthLoginResponse.Parser.ParseFrom(envelope.Payload);
         LoginResponseReceived?.Invoke(resp);
+    }
+
+    private void OnLeaveRealmResponse(EventEnvelope envelope)
+    {
+        var resp = AuthLoginResponse.Parser.ParseFrom(envelope.Payload);
+        LeftRealmReceived?.Invoke(resp);
     }
 
     private void OnCatalogResponse(EventEnvelope envelope)
@@ -374,6 +399,7 @@ public sealed class AuthClient : IAuthClient
     {
         _registerSub.Dispose();
         _loginSub.Dispose();
+        _leaveRealmSub.Dispose();
         _catalogSub.Dispose();
         _errorSub.Dispose();
         _characterStateSub.Dispose();

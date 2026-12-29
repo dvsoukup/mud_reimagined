@@ -10,6 +10,9 @@ data class Account(
     val email: String,
     val passwordHash: String,
     val displayName: String = "",
+    val phoneNumber: String? = null,
+    val phoneVerified: Boolean = false,
+    val phone2faEnabled: Boolean = false,
     val status: String = ACTIVE_STATUS,
     val isSysop: Boolean = false,
     val totpSecret: String? = null,
@@ -60,7 +63,14 @@ data class AccountCharacterSummary(
     val level: Int,
     val mapId: Int,
     val roomId: Int,
+    val realmId: Int = DEFAULT_REALM_ID,
+    val realmName: String = DEFAULT_REALM_NAME,
 ) {
     val fullName: String
         get() = if (lastName.isBlank()) firstName else "$firstName $lastName"
+
+    companion object {
+        const val DEFAULT_REALM_ID = 1
+        const val DEFAULT_REALM_NAME = "Silvermere"
+    }
 }

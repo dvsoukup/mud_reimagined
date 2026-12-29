@@ -68,7 +68,7 @@ class PostgresRealmRepository(
 
     /**
      * Performs a transactional fresh realm hydration (F-036.1):
-     * - Preserves `state.accounts`
+     * - Preserves `global.accounts`
      * - Closes active realm sessions cleanly
      * - Rebuilds `state.rooms`, `state.room_currencies`, `state.shops`, `state.mobs`,
      *   `state.mob_currencies`, and `state.items` (room-placed items) from `content.*`
@@ -80,18 +80,18 @@ class PostgresRealmRepository(
         dataSourceProvider.getConnection().use { conn ->
             conn.autoCommit = false
             try {
-                val preservedAccounts = queryCount(conn, "SELECT count(*) FROM state.accounts")
+                val preservedAccounts = queryCount(conn, "SELECT count(*) FROM global.accounts")
 
                 // Close any active realm sessions cleanly before rebuilding world state
                 conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        UPDATE state.account_sessions
+                        UPDATE global.account_sessions
                         SET player_id = NULL, disconnected_at = COALESCE(disconnected_at, now())
                         WHERE disconnected_at IS NULL OR player_id IS NOT NULL
                         """.trimIndent(),
                     )
-                    // Clear ephemeral world & combat state while keeping state.accounts intact
+                    // Clear ephemeral world & combat state while keeping global.accounts intact
                     stmt.executeUpdate("DELETE FROM state.corpse_currencies")
                     stmt.executeUpdate("DELETE FROM state.corpses")
                     stmt.executeUpdate("DELETE FROM state.deaths")
@@ -368,7 +368,7 @@ class PostgresRealmRepository(
     override fun getRealmStatus(): RealmStatusReport {
         dataSourceProvider.getConnection().use { conn ->
             return RealmStatusReport(
-                accountsCount = queryCount(conn, "SELECT count(*) FROM state.accounts"),
+                accountsCount = queryCount(conn, "SELECT count(*) FROM global.accounts"),
                 playersCount = queryCount(conn, "SELECT count(*) FROM state.players"),
                 stateRoomsCount = queryCount(conn, "SELECT count(*) FROM state.rooms"),
                 stateMobsCount = queryCount(conn, "SELECT count(*) FROM state.mobs"),

@@ -3,6 +3,7 @@ package com.mudreimagined.features.character
 import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.magic.ActiveSpellEffect
 import com.mudreimagined.features.magic.MagerySchool
+import com.mudreimagined.features.realm.RealmCatalogRepository
 import java.util.concurrent.ConcurrentHashMap
 
 data class PrimaryStats(
@@ -167,6 +168,8 @@ class PlayerCharacter(
     var appearance: CharacterAppearance = CharacterAppearance(),
     var accountId: Int? = null,
     var persistedPlayerId: Int? = null,
+    var realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
+    var realmName: String = DEFAULT_REALM_NAME,
 ) {
     val inventory: MutableList<ItemInstance> = mutableListOf()
     val equipped: MutableMap<String, ItemInstance> = ConcurrentHashMap() // slotId -> ItemInstance
@@ -235,6 +238,7 @@ class PlayerCharacter(
 
     companion object {
         const val DEFAULT_DEATH_HP = -15
+        const val DEFAULT_REALM_NAME = "Silvermere"
         private const val TITLE_LEVEL_INTERVAL = 5
 
         /**

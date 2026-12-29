@@ -16,6 +16,31 @@ BEGIN;
 ALTER TABLE state.gang_members
     ADD COLUMN IF NOT EXISTS rank text NOT NULL DEFAULT 'MEMBER';
 
+-- Convert legacy integer rank column to text rank names if needed
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'state'
+          AND table_name = 'gang_members'
+          AND column_name = 'rank'
+          AND data_type <> 'text'
+    ) THEN
+        ALTER TABLE state.gang_members
+            ALTER COLUMN rank DROP DEFAULT,
+            ALTER COLUMN rank TYPE text USING (
+                CASE rank::text
+                    WHEN '3' THEN 'LEADER'
+                    WHEN '2' THEN 'CAPTAIN'
+                    WHEN '1' THEN 'SERGEANT'
+                    ELSE 'MEMBER'
+                END
+            ),
+            ALTER COLUMN rank SET DEFAULT 'MEMBER';
+    END IF;
+END $$;
+
 ALTER TABLE state.gang_members
     DROP CONSTRAINT IF EXISTS ck_gang_members_rank;
 

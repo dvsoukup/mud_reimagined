@@ -20,23 +20,19 @@ interface AccountService {
         email: String,
         password: String,
         displayName: String? = null,
+        phoneNumber: String? = null,
     ): Result<Account>
 
     /**
-     * Authenticates an account with email, password, and optional TOTP 2FA code,
+     * Authenticates an account with email, password, and optional TOTP or phone 2FA code,
      * creating a new [AccountSession] on success.
-     *
-     * @param email Account email address.
-     * @param password Plaintext password candidate.
-     * @param totpCode 6-digit TOTP code required when 2FA is enabled on the account.
-     * @param ipAddress Optional client IP address for audit logging.
-     * @return [Result.success] with the newly created [AccountSession], or [Result.failure].
      */
     fun login(
         email: String,
         password: String,
         totpCode: String? = null,
         ipAddress: String? = null,
+        phoneCode: String? = null,
     ): Result<AccountSession>
 
     /**
@@ -102,12 +98,14 @@ class DefaultAccountService(
     private val passwordHasher: PasswordHasher,
     private val totpAuthenticator: TotpAuthenticator,
     private val profanityFilter: ProfanityFilter,
+    private val phoneTwoFactorService: PhoneTwoFactorService? = null,
 ) : AccountService {
 
     override fun registerAccount(
         email: String,
         password: String,
         displayName: String?,
+        phoneNumber: String?,
     ): Result<Account> {
         val normalizedEmail = email.trim().lowercase()
         if (!EMAIL_REGEX.matches(normalizedEmail)) {
@@ -134,6 +132,16 @@ class DefaultAccountService(
             return Result.failure(nameCheck.exceptionOrNull()!!)
         }
 
+        val normalizedPhone = if (!phoneNumber.isNullOrBlank()) {
+            val phoneCheck = PhoneNumberNormalizer.normalize(phoneNumber)
+            if (phoneCheck.isFailure) {
+                return Result.failure(phoneCheck.exceptionOrNull()!!)
+            }
+            phoneCheck.getOrThrow()
+        } else {
+            null
+        }
+
         if (accountRepository.findByEmail(normalizedEmail) != null) {
             return Result.failure(
                 IllegalStateException("An account with email '$normalizedEmail' already exists."),
@@ -145,6 +153,8 @@ class DefaultAccountService(
             email = normalizedEmail,
             passwordHash = hashedPassword,
             displayName = nameCheck.getOrThrow(),
+            phoneNumber = normalizedPhone,
+            phone2faEnabled = normalizedPhone != null,
         )
         return Result.success(created)
     }
@@ -154,7 +164,12 @@ class DefaultAccountService(
         password: String,
         totpCode: String?,
         ipAddress: String?,
+        phoneCode: String?,
     ): Result<AccountSession> {
+        val emailCheck = profanityFilter.validateEmailLocalPart(email)
+        if (emailCheck.isFailure) {
+            return Result.failure(emailCheck.exceptionOrNull()!!)
+        }
         val account = accountRepository.findByEmail(email)
             ?: return Result.failure(IllegalArgumentException("Invalid email or password."))
         if (account.status != Account.ACTIVE_STATUS) {
@@ -162,6 +177,24 @@ class DefaultAccountService(
         }
         if (!passwordHasher.verify(password, account.passwordHash)) {
             return Result.failure(IllegalArgumentException("Invalid email or password."))
+        }
+        if (account.phone2faEnabled && !account.phoneNumber.isNullOrBlank() && phoneTwoFactorService != null) {
+            if (phoneCode.isNullOrBlank()) {
+                val receipt = phoneTwoFactorService.issueCode(account.id, account.phoneNumber)
+                return Result.failure(
+                    PhoneTwoFactorRequiredException(
+                        maskedPhone = receipt.maskedPhone,
+                        devCodeHint = receipt.devCodeHint,
+                    ),
+                )
+            }
+            val verifyResult = phoneTwoFactorService.verifyCode(account.id, phoneCode)
+            if (verifyResult.isFailure) {
+                return Result.failure(verifyResult.exceptionOrNull()!!)
+            }
+            if (!account.phoneVerified) {
+                accountRepository.markPhoneVerified(account.id)
+            }
         }
         if (account.totpEnabled) {
             val secret = account.totpSecret

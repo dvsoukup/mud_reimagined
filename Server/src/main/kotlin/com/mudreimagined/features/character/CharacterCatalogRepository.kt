@@ -58,6 +58,8 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
         const val RACE_ID_NEKOJIN = 10
         const val RACE_ID_HALF_ORC = 11
 
+        const val DEFAULT_STARTING_CP = 100
+
         /**
          * Canonical 11 initial playable races for MUD: Reimagined (F-005).
          */
@@ -69,7 +71,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 100, intellect = 100, willpower = 100, agility = 100, health = 100, charm = 100),
                 hpPerLevel = 0,
                 expTablePercent = 0,
-                baseCp = 40,
+                baseCp = DEFAULT_STARTING_CP,
             ),
             RaceDefinition(
                 id = RACE_ID_ELF,
@@ -78,7 +80,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 85, intellect = 115, willpower = 105, agility = 115, health = 85, charm = 115),
                 hpPerLevel = -1,
                 expTablePercent = 15,
-                baseCp = 35,
+                baseCp = DEFAULT_STARTING_CP,
                 hasRaceStealth = true,
                 nightVision = 80,
             ),
@@ -89,7 +91,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 95, intellect = 110, willpower = 100, agility = 110, health = 95, charm = 110),
                 hpPerLevel = 0,
                 expTablePercent = 10,
-                baseCp = 38,
+                baseCp = DEFAULT_STARTING_CP,
                 nightVision = 50,
             ),
             RaceDefinition(
@@ -99,7 +101,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 125, intellect = 75, willpower = 80, agility = 90, health = 120, charm = 65),
                 hpPerLevel = 2,
                 expTablePercent = 15,
-                baseCp = 32,
+                baseCp = DEFAULT_STARTING_CP,
                 naturalAc = 1,
                 nightVision = 80,
             ),
@@ -110,7 +112,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 135, intellect = 65, willpower = 70, agility = 75, health = 130, charm = 60),
                 hpPerLevel = 4,
                 expTablePercent = 25,
-                baseCp = 28,
+                baseCp = DEFAULT_STARTING_CP,
                 naturalAc = 3,
             ),
             RaceDefinition(
@@ -120,7 +122,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 90, intellect = 120, willpower = 110, agility = 120, health = 85, charm = 90),
                 hpPerLevel = -1,
                 expTablePercent = 25,
-                baseCp = 30,
+                baseCp = DEFAULT_STARTING_CP,
                 hasRaceStealth = true,
                 nightVision = 140,
             ),
@@ -131,7 +133,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 80, intellect = 120, willpower = 115, agility = 100, health = 90, charm = 95),
                 hpPerLevel = -1,
                 expTablePercent = 10,
-                baseCp = 35,
+                baseCp = DEFAULT_STARTING_CP,
                 nightVision = 80,
             ),
             RaceDefinition(
@@ -141,7 +143,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 110, intellect = 85, willpower = 105, agility = 85, health = 120, charm = 85),
                 hpPerLevel = 2,
                 expTablePercent = 10,
-                baseCp = 35,
+                baseCp = DEFAULT_STARTING_CP,
                 naturalAc = 2,
                 nightVision = 100,
             ),
@@ -152,7 +154,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 85, intellect = 125, willpower = 120, agility = 95, health = 80, charm = 80),
                 hpPerLevel = -1,
                 expTablePercent = 25,
-                baseCp = 32,
+                baseCp = DEFAULT_STARTING_CP,
                 nightVision = 100,
             ),
             RaceDefinition(
@@ -162,7 +164,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 95, intellect = 100, willpower = 95, agility = 125, health = 90, charm = 105),
                 hpPerLevel = 0,
                 expTablePercent = 15,
-                baseCp = 34,
+                baseCp = DEFAULT_STARTING_CP,
                 hasRaceStealth = true,
                 nightVision = 100,
             ),
@@ -173,7 +175,7 @@ class InMemoryCharacterCatalogRepository : CharacterCatalogRepository {
                 maxStats = PrimaryStats(strength = 120, intellect = 80, willpower = 85, agility = 95, health = 115, charm = 75),
                 hpPerLevel = 2,
                 expTablePercent = 10,
-                baseCp = 35,
+                baseCp = DEFAULT_STARTING_CP,
                 nightVision = 80,
             ),
         )

@@ -4,6 +4,7 @@ import com.mudreimagined.features.character.CharacterAppearance
 import com.mudreimagined.features.character.CharacterCatalogRepository
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.character.PrimaryStats
+import com.mudreimagined.features.realm.RealmCatalogRepository
 import com.mudreimagined.protocol.AuthLoginRequest
 import com.mudreimagined.protocol.AuthRegisterRequest
 import com.mudreimagined.protocol.SelectCharacterRequest
@@ -14,6 +15,7 @@ import com.mudreimagined.protocol.classCatalogEntryProto
 import com.mudreimagined.protocol.eventEnvelope
 import com.mudreimagined.protocol.primaryStatsProto
 import com.mudreimagined.protocol.raceCatalogEntryProto
+import com.mudreimagined.protocol.realmCatalogEntryProto
 import com.mudreimagined.shared.bus.MessageBus
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -39,6 +41,7 @@ class AuthenticationTransport(
     private val characterService: CharacterService,
     private val characterCatalog: CharacterCatalogRepository,
     private val messageBus: MessageBus,
+    private val realmCatalog: RealmCatalogRepository? = null,
 ) {
     private val socketToAccountSession = ConcurrentHashMap<String, AccountSession>()
 
@@ -49,24 +52,60 @@ class AuthenticationTransport(
     fun registerHandlers() {
         messageBus.registerHandler(EVENT_AUTH_REGISTER) { ctx, env ->
             val req = AuthRegisterRequest.parseFrom(env.payload)
+            if (req.phoneNumber.isBlank()) {
+                val err = authLoginResponse {
+                    success = false
+                    errorMessage = "A valid phone number is required for 2FA registration."
+                }
+                ctx.reply(
+                    eventEnvelope {
+                        type = EVENT_AUTH_REGISTER_RESPONSE
+                        payload = err.toByteString()
+                        timestampEpochMs = System.currentTimeMillis()
+                        correlationId = env.correlationId
+                        scope = "session:${ctx.sessionId}"
+                    },
+                )
+                return@registerHandler
+            }
             val result = accountService.registerAccount(
                 email = req.email,
                 password = req.password,
                 displayName = req.displayName.takeIf { it.isNotBlank() },
+                phoneNumber = req.phoneNumber.takeIf { it.isNotBlank() },
             )
             val response = result.fold(
                 onSuccess = { account ->
                     val loginResult = accountService.login(req.email, req.password)
-                    val session = loginResult.getOrNull()
-                    if (session != null) {
-                        socketToAccountSession[ctx.sessionId] = session
-                    }
-                    authLoginResponse {
-                        success = true
-                        accountId = account.id
-                        sessionToken = session?.sessionToken.orEmpty()
-                        totpEnabled = account.totpEnabled
-                    }
+                    loginResult.fold(
+                        onSuccess = { session ->
+                            socketToAccountSession[ctx.sessionId] = session
+                            authLoginResponse {
+                                success = true
+                                accountId = account.id
+                                sessionToken = session.sessionToken
+                                totpEnabled = account.totpEnabled
+                            }
+                        },
+                        onFailure = { loginErr ->
+                            if (loginErr is PhoneTwoFactorRequiredException) {
+                                authLoginResponse {
+                                    success = false
+                                    accountId = account.id
+                                    phone2FaRequired = true
+                                    maskedPhone = loginErr.maskedPhone
+                                    devCodeHint = loginErr.devCodeHint.orEmpty()
+                                    errorMessage = loginErr.message ?: "Phone verification code required."
+                                }
+                            } else {
+                                authLoginResponse {
+                                    success = true
+                                    accountId = account.id
+                                    totpEnabled = account.totpEnabled
+                                }
+                            }
+                        },
+                    )
                 },
                 onFailure = { error ->
                     authLoginResponse {
@@ -92,6 +131,7 @@ class AuthenticationTransport(
                 email = req.email,
                 password = req.password,
                 totpCode = req.totpCode.takeIf { it.isNotBlank() },
+                phoneCode = req.phoneCode.takeIf { it.isNotBlank() },
             )
             val response = result.fold(
                 onSuccess = { session ->
@@ -111,6 +151,8 @@ class AuthenticationTransport(
                                     level = c.level
                                     mapId = c.mapId
                                     roomId = c.roomId
+                                    realmId = c.realmId
+                                    realmName = c.realmName
                                 }
                             },
                         )
@@ -122,6 +164,11 @@ class AuthenticationTransport(
                         success = false
                         errorMessage = message
                         totpRequired = message == DefaultAccountService.TOTP_REQUIRED_MESSAGE
+                        if (error is PhoneTwoFactorRequiredException) {
+                            phone2FaRequired = true
+                            maskedPhone = error.maskedPhone
+                            devCodeHint = error.devCodeHint.orEmpty()
+                        }
                     }
                 },
             )
@@ -166,29 +213,66 @@ class AuthenticationTransport(
                 CharacterAppearance()
             }
 
-            val createdResult = runCatching {
-                characterService.createOrReroll(
-                    sessionId = ctx.sessionId,
-                    name = req.name,
-                    raceId = req.raceId,
-                    classId = req.classId,
-                    lawful = req.lawful,
-                    customStats = customStats,
-                    appearance = appearance,
-                    accountId = boundSession?.accountId,
-                )
+            val selectedResult = if (req.existingPlayerId > 0) {
+                if (boundSession == null) {
+                    Result.failure(IllegalStateException("You must sign in before selecting an existing character."))
+                } else {
+                    characterService.loadExistingCharacter(
+                        sessionId = ctx.sessionId,
+                        accountId = boundSession.accountId,
+                        playerId = req.existingPlayerId,
+                    )
+                }
+            } else {
+                val targetRealmId = if (req.realmId > 0) {
+                    req.realmId
+                } else {
+                    RealmCatalogRepository.REALM_ID_SILVERMERE
+                }
+                runCatching {
+                    characterService.createOrReroll(
+                        sessionId = ctx.sessionId,
+                        name = req.name,
+                        raceId = req.raceId,
+                        classId = req.classId,
+                        lawful = req.lawful,
+                        customStats = customStats,
+                        appearance = appearance,
+                        accountId = boundSession?.accountId,
+                        firstName = req.firstName.takeIf { it.isNotBlank() },
+                        lastName = req.lastName.takeIf { it.isNotBlank() },
+                        realmId = targetRealmId,
+                    )
+                }
             }
 
-            createdResult.fold(
-                onSuccess = { created ->
-                    if (boundSession != null && created.persistedPlayerId != null) {
-                        accountService.enterRealm(
+            selectedResult.fold(
+                onSuccess = { selected ->
+                    if (boundSession != null && selected.persistedPlayerId != null) {
+                        val enterResult = accountService.enterRealm(
                             sessionToken = boundSession.sessionToken,
                             accountId = boundSession.accountId,
-                            playerId = created.persistedPlayerId!!,
+                            playerId = selected.persistedPlayerId!!,
                         )
+                        if (enterResult.isFailure) {
+                            val errResp = authLoginResponse {
+                                success = false
+                                errorMessage = enterResult.exceptionOrNull()?.message
+                                    ?: "Another character on this account is already logged into the realm."
+                            }
+                            ctx.reply(
+                                eventEnvelope {
+                                    type = EVENT_AUTH_ERROR
+                                    payload = errResp.toByteString()
+                                    timestampEpochMs = System.currentTimeMillis()
+                                    correlationId = env.correlationId
+                                    scope = "session:${ctx.sessionId}"
+                                },
+                            )
+                            return@registerHandler
+                        }
                     }
-                    characterService.publishState(created)
+                    characterService.publishState(selected)
                 },
                 onFailure = { error ->
                     val errorResponse = authLoginResponse {
@@ -204,6 +288,48 @@ class AuthenticationTransport(
                             scope = "session:${ctx.sessionId}"
                         },
                     )
+                },
+            )
+        }
+
+        messageBus.registerHandler(EVENT_AUTH_LEAVE_REALM) { ctx, env ->
+            characterService.removeSession(ctx.sessionId)
+            val boundSession = socketToAccountSession[ctx.sessionId]
+            val response = if (boundSession != null) {
+                accountService.leaveRealm(boundSession.sessionToken)
+                val chars = accountService.listCharacters(boundSession.accountId)
+                authLoginResponse {
+                    success = true
+                    sessionToken = boundSession.sessionToken
+                    accountId = boundSession.accountId
+                    characters.addAll(
+                        chars.map { c ->
+                            accountCharacterSummaryProto {
+                                playerId = c.playerId
+                                fullName = c.fullName
+                                raceId = c.raceId
+                                classId = c.classId
+                                level = c.level
+                                mapId = c.mapId
+                                roomId = c.roomId
+                                realmId = c.realmId
+                                realmName = c.realmName
+                            }
+                        },
+                    )
+                }
+            } else {
+                authLoginResponse {
+                    success = true
+                }
+            }
+            ctx.reply(
+                eventEnvelope {
+                    type = EVENT_AUTH_LEAVE_REALM_RESPONSE
+                    payload = response.toByteString()
+                    timestampEpochMs = System.currentTimeMillis()
+                    correlationId = env.correlationId
+                    scope = "session:${ctx.sessionId}"
                 },
             )
         }
@@ -256,6 +382,24 @@ class AuthenticationTransport(
                         }
                     },
                 )
+                val availableRealms = realmCatalog?.allRealms() ?: RealmCatalogRepository.INITIAL_REALMS
+                realms.addAll(
+                    availableRealms.map { realm ->
+                        realmCatalogEntryProto {
+                            id = realm.id
+                            slug = realm.slug
+                            name = realm.name
+                            purpose = realm.purpose
+                            description = realm.description
+                            pvpMode = realm.ruleset.pvpMode.name
+                            pvpLevelGap = realm.ruleset.pvpLevelGap
+                            chatCensored = realm.ruleset.chatCensored
+                            corpseRobbingEnabled = realm.ruleset.corpseRobbingEnabled
+                            canBuyLives = realm.ruleset.canBuyLives
+                            maxLives = realm.ruleset.maxLives
+                        }
+                    },
+                )
             }
             ctx.reply(
                 eventEnvelope {
@@ -288,8 +432,9 @@ class AuthenticationTransport(
                 val email = fields["email"].orEmpty()
                 val password = fields["password"].orEmpty()
                 val displayName = fields["displayName"]?.takeIf { it.isNotBlank() }
+                val phoneNumber = fields["phoneNumber"]?.takeIf { it.isNotBlank() }
 
-                accountService.registerAccount(email, password, displayName).fold(
+                accountService.registerAccount(email, password, displayName, phoneNumber).fold(
                     onSuccess = { account ->
                         val json = buildString {
                             append("{")
@@ -317,9 +462,10 @@ class AuthenticationTransport(
                 val email = fields["email"].orEmpty()
                 val password = fields["password"].orEmpty()
                 val totpCode = fields["totpCode"]?.takeIf { it.isNotBlank() }
+                val phoneCode = fields["phoneCode"]?.takeIf { it.isNotBlank() }
                 val ip = call.request.headers[HEADER_FORWARDED_FOR] ?: DEFAULT_CLIENT_IP
 
-                accountService.login(email, password, totpCode, ip).fold(
+                accountService.login(email, password, totpCode, ip, phoneCode).fold(
                     onSuccess = { session ->
                         val json = buildString {
                             append("{")
@@ -460,7 +606,9 @@ class AuthenticationTransport(
                         append("\"classId\":${c.classId},")
                         append("\"level\":${c.level},")
                         append("\"mapId\":${c.mapId},")
-                        append("\"roomId\":${c.roomId}")
+                        append("\"roomId\":${c.roomId},")
+                        append("\"realmId\":${c.realmId},")
+                        append("\"realmName\":\"${escapeJson(c.realmName)}\"")
                         append("}")
                     }
                     append("]}")
@@ -562,6 +710,8 @@ class AuthenticationTransport(
         const val EVENT_AUTH_LOGIN = "auth.login"
         const val EVENT_AUTH_LOGIN_RESPONSE = "auth.login_response"
         const val EVENT_AUTH_SELECT_CHARACTER = "auth.select_character"
+        const val EVENT_AUTH_LEAVE_REALM = "auth.leave_realm"
+        const val EVENT_AUTH_LEAVE_REALM_RESPONSE = "auth.leave_realm_response"
         const val EVENT_AUTH_CATALOG = "auth.catalog"
         const val EVENT_AUTH_CATALOG_RESPONSE = "auth.catalog_response"
         const val EVENT_AUTH_ERROR = "auth.error"

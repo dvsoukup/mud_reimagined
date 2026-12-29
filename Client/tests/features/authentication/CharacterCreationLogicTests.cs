@@ -76,8 +76,9 @@ public sealed class CharacterCreationLogicTests
         Assert.Equal(race.MinStats.Strength + 10, stats.Strength);
         Assert.Equal(race.BaseCp - 10, _logic.CalculateRemainingCp(race, stats));
 
-        // Spend remaining CP completely
-        Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Intellect, out stats, step: race.BaseCp - 10));
+        // Spend remaining CP completely across stats within racial max bounds (10 + 50 + 40 = 100 CP)
+        Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Intellect, out stats, step: 50));
+        Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Willpower, out stats, step: race.BaseCp - 60));
         Assert.Equal(0, _logic.CalculateRemainingCp(race, stats));
 
         // Cannot increment when CP budget is exhausted
@@ -136,11 +137,12 @@ public sealed class CharacterCreationLogicTests
         var aboveMax = validStats with { Strength = human.MaxStats.Strength + 1 };
         Assert.False(_logic.ValidateCreation("Aldric", human.Id, 1, aboveMax).IsValid);
 
-        // CP overflow while each individual stat stays within bounds
+        // CP overflow while each individual stat stays within bounds (40 + 40 + 30 = 110 > 100 CP)
         var overBudget = validStats with
         {
-            Strength = human.MinStats.Strength + 25,
-            Intellect = human.MinStats.Intellect + 25,
+            Strength = human.MinStats.Strength + 40,
+            Intellect = human.MinStats.Intellect + 40,
+            Willpower = human.MinStats.Willpower + 30,
         };
         Assert.False(_logic.ValidateCreation("Aldric", human.Id, 1, overBudget).IsValid);
 
@@ -236,5 +238,120 @@ public sealed class CharacterCreationLogicTests
         Assert.NotNull(authClient);
         Assert.NotNull(logic);
         Assert.Equal(11, logic.Races.Count);
+        Assert.Equal(3, logic.Realms.Count);
+    }
+
+    [Fact]
+    public void DefaultRacesStartWith100CreationPoints()
+    {
+        var logic = new CharacterCreationLogic();
+        foreach (var race in logic.Races)
+        {
+            Assert.Equal(CharacterCreationLogic.DefaultStartingCp, race.BaseCp);
+        }
+    }
+
+    [Theory]
+    [InlineData("Aldric", "Ironforge", true)]
+    [InlineData("Elara", "", true)]
+    [InlineData("Cassian", "Assassin", true)]
+    [InlineData("", "Ironforge", false)]
+    [InlineData("F4ck", "Hero", false)]
+    [InlineData("Aldric", "Sh1thead", false)]
+    [InlineData("A", "Ironforge", false)]
+    public void ValidateCharacterNamesEnforcesFirstLastFormatAndProfanity(string first, string last, bool expectedValid)
+    {
+        var result = CharacterCreationLogic.ValidateCharacterNames(first, last);
+        Assert.Equal(expectedValid, result.IsValid);
+    }
+
+    [Fact]
+    public void ValidateEmailRejectsOffensiveLocalPart()
+    {
+        Assert.False(CharacterCreationLogic.ValidateEmail("fuckthis@example.com").IsValid);
+        Assert.False(CharacterCreationLogic.ValidateEmail("b1tch99@example.com").IsValid);
+        Assert.True(CharacterCreationLogic.ValidateEmail("adventurer@example.com").IsValid);
+    }
+
+    [Fact]
+    public void DerivedStartingStatsComputeHpManaCombatAndSpellLevels()
+    {
+        var logic = new CharacterCreationLogic();
+        var human = logic.GetRace(CharacterCreationLogic.RaceIdHuman)!;
+        var mage = logic.GetClass(2)!; // Mage: Combat 2, MAGE Lvl 3
+        var stats = logic.ResetStats(human.Id);
+
+        var derived = CharacterCreationLogic.CalculateDerivedStats(human, mage, stats);
+        Assert.True(derived.StartingHp > 0);
+        Assert.Equal(12, derived.StartingMana); // 6 + 2 * (3 * 1)
+        Assert.Equal("MA", derived.ResourceLabel);
+        Assert.Equal(2, derived.CombatLevel);
+        Assert.Equal("MAGE", derived.MagerySchool);
+        Assert.Equal(3, derived.SpellLevel);
+        Assert.True(derived.Spellcasting > 0);
+        Assert.True(derived.MaxEncumbrance > 0);
+    }
+
+    [Fact]
+    public void DefaultRealmsExposePurposeAndActiveSettingsAndValidateRealmSelection()
+    {
+        var logic = new CharacterCreationLogic();
+        Assert.Equal(3, logic.Realms.Count);
+
+        var silvermere = logic.GetRealm(CharacterCreationLogic.RealmIdSilvermere)!;
+        var khazarad = logic.GetRealm(CharacterCreationLogic.RealmIdKhazarad)!;
+        var rhuduar = logic.GetRealm(CharacterCreationLogic.RealmIdRhuduar)!;
+
+        Assert.Contains("PvE", silvermere.Purpose, StringComparison.OrdinalIgnoreCase);
+        Assert.True(silvermere.ChatCensored);
+        Assert.False(silvermere.CorpseRobbingEnabled);
+        Assert.True(silvermere.CanBuyLives);
+
+        Assert.Equal("LEVEL_BRACKET", khazarad.PvpMode);
+        Assert.Equal(5, khazarad.PvpLevelGap);
+        Assert.False(khazarad.ChatCensored);
+
+        Assert.Equal("UNCAPPED", rhuduar.PvpMode);
+        Assert.True(rhuduar.CorpseRobbingEnabled);
+        Assert.False(rhuduar.CanBuyLives);
+        Assert.Equal(9, rhuduar.MaxLives);
+        Assert.Equal(4, rhuduar.GetActiveSettingsSummary().Count);
+
+        var stats = logic.ResetStats(CharacterCreationLogic.RaceIdHuman);
+        Assert.True(logic.ValidateCreation("Aldric", "Ironforge", CharacterCreationLogic.RaceIdHuman, 1, CharacterCreationLogic.RealmIdKhazarad, stats).IsValid);
+        Assert.False(logic.ValidateCreation("Aldric", "Ironforge", CharacterCreationLogic.RaceIdHuman, 1, 999, stats).IsValid);
+    }
+
+    [Theory]
+    [InlineData("+1 (555) 123-4567", true)]
+    [InlineData("555-123-4567", true)]
+    [InlineData("+44 7700 900077", true)]
+    [InlineData("", false)]
+    [InlineData("12345", false)]
+    [InlineData("555-ABC-1234", false)]
+    public void ValidatePhoneNumberEnforcesDigitsAndAllowedFormatting(string phone, bool expectedValid)
+    {
+        var result = CharacterCreationLogic.ValidatePhoneNumber(phone);
+        Assert.Equal(expectedValid, result.IsValid);
+    }
+
+    [Theory]
+    [InlineData("123456", true, true)]
+    [InlineData("", false, true)]
+    [InlineData("", true, false)]
+    [InlineData("12345", true, false)]
+    [InlineData("12ab56", true, false)]
+    public void ValidatePhoneCodeEnforcesSixDigits(string code, bool required, bool expectedValid)
+    {
+        var result = CharacterCreationLogic.ValidatePhoneCode(code, required);
+        Assert.Equal(expectedValid, result.IsValid);
+    }
+
+    [Fact]
+    public void ValidateRegistrationWithPhoneRequiresValidPhoneNumber()
+    {
+        Assert.True(CharacterCreationLogic.ValidateRegistration("hero@example.com", "+1 555-123-4567", "Aldric", "StrongPass1", "StrongPass1").IsValid);
+        Assert.False(CharacterCreationLogic.ValidateRegistration("hero@example.com", "", "Aldric", "StrongPass1", "StrongPass1").IsValid);
+        Assert.False(CharacterCreationLogic.ValidateRegistration("hero@example.com", "123", "Aldric", "StrongPass1", "StrongPass1").IsValid);
     }
 }

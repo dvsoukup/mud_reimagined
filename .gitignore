@@ -21,6 +21,7 @@ node_modules/
 dist/
 build/
 .gradle/
+.kotlin/
 .godot/
 Client/Generated/
 Client/builds/
@@ -35,3 +36,6 @@ __pycache__/
 *.ndf
 *.bak
 *.dump
+
+# External source
+reference/

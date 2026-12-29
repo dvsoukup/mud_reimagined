@@ -91,6 +91,7 @@ public partial class DioramaWorldController : Node3D
     private HBoxContainer _topMenuHost = null!;
 
     // 4 Dedicated MUD Panels + Top Developer Tools Bar (Debug-only) + P0 Overlays + Actor Hover Wheel
+    private Control _workspaceRoot = null!;
     private DeveloperToolsBar? _devToolsBar;
     private TopLeftMenuHub _menuHub = null!;
     private InventoryEquipmentPanel _inventoryPanel = null!;
@@ -169,6 +170,9 @@ public partial class DioramaWorldController : Node3D
         _gameClient.ChatMessageReceived += chat => _chatQueue.Enqueue(chat);
         _gameClient.CombatSwingReceived += swing => _swingQueue.Enqueue(swing);
         _webSocket.Disconnected += reason => _statusQueue.Enqueue($"[color=#f87171]Disconnected: {reason}[/color]");
+
+        // Show only the Login gate on launch; hide world/terminal/character panes until Enter Realm.
+        _authOverlay.Open(AuthOverlayTab.Login, requireAuthentication: true);
 
         _ = ConnectAndEnterWorldAsync();
     }
@@ -317,7 +321,9 @@ public partial class DioramaWorldController : Node3D
             AnchorRight = 1,
             AnchorBottom = 1,
             Theme = globalTheme,
+            Visible = false,
         };
+        _workspaceRoot = outerMargin;
         outerMargin.AddThemeConstantOverride("margin_left", ObsidianGlassTokens.PaneGutterPx);
         outerMargin.AddThemeConstantOverride("margin_right", ObsidianGlassTokens.PaneGutterPx);
         outerMargin.AddThemeConstantOverride("margin_top", ObsidianGlassTokens.PaneGutterPx);
@@ -549,14 +555,13 @@ public partial class DioramaWorldController : Node3D
 
         var overlayThemeRoot = new Control
         {
-            AnchorRight = 1,
-            AnchorBottom = 1,
             MouseFilter = Control.MouseFilterEnum.Ignore,
             Theme = globalTheme,
         };
+        overlayThemeRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         overlayLayer.AddChild(overlayThemeRoot);
 
-        _menuHub = new TopLeftMenuHub();
+        _menuHub = new TopLeftMenuHub { Visible = false };
         _menuHub.MountTopButtonBarInto(_topMenuHost);
         _menuHub.CommandRequested += OnTerminalCommandSubmitted;
         _menuHub.OnAlmanacSearchRequested += req =>
@@ -565,6 +570,7 @@ public partial class DioramaWorldController : Node3D
                 _ = _gameClient.SearchAlmanacAsync(req);
         };
         _menuHub.AutomationProfileChanged += profile => _automationProfile = profile;
+        _menuHub.LogoutRequested += OnLogoutToCharacterSelectRequested;
         overlayThemeRoot.AddChild(_menuHub);
 
 #if DEBUG
@@ -587,9 +593,15 @@ public partial class DioramaWorldController : Node3D
 
         _authOverlay = new AuthOverlayPanel(_uiTheme) { Visible = false };
         _authOverlay.BindAuthClient(_authClient);
-        _authOverlay.OnCharacterEnteredRealm += charName =>
+        _authOverlay.OnCharacterEnteredRealmWithRoom += (charName, targetRoomId) =>
         {
+            _workspaceRoot.Visible = true;
+            _menuHub.Visible = true;
             _terminalPanel.AppendBbcodeLine($"[color=#4ade80]Entered realm as {MudColorPalette.EscapeBbcode(charName)}.[/color]");
+            if (_webSocket.IsConnected)
+            {
+                _ = _navClient.EnterWorldAsync(string.IsNullOrWhiteSpace(targetRoomId) ? DefaultStartRoomId : targetRoomId);
+            }
         };
         overlayThemeRoot.AddChild(_authOverlay);
     }
@@ -699,8 +711,8 @@ public partial class DioramaWorldController : Node3D
             {
                 _statusQueue.Enqueue($"[color=#94a3b8]Connecting to {ServerWebSocketUrl} (attempt {attempt})...[/color]");
                 await _webSocket.ConnectAsync(new Uri(ServerWebSocketUrl));
-                _statusQueue.Enqueue("[color=#4ade80]Connected to MUD: Reimagined Server! Type 'help' for commands.[/color]");
-                await _navClient.EnterWorldAsync(DefaultStartRoomId);
+                _statusQueue.Enqueue("[color=#4ade80]Connected to MUD: Reimagined Server! Please sign in to enter Newhaven.[/color]");
+                await _authClient.RequestCatalogAsync();
                 return;
             }
             catch (Exception ex)
@@ -710,6 +722,18 @@ public partial class DioramaWorldController : Node3D
             }
         }
         _statusQueue.Enqueue($"[color=#f87171]Could not connect to server at {ServerWebSocketUrl}. Start the server and relaunch.[/color]");
+    }
+
+    private void OnLogoutToCharacterSelectRequested()
+    {
+        _autoNavigator.Stop();
+        _activeTargetInstanceId = "";
+        _activeTargetName = "";
+        _inventoryPanel.Visible = false;
+        _shopPanel.Visible = false;
+        _workspaceRoot.Visible = false;
+        _menuHub.Visible = false;
+        _authOverlay.ReturnToCharacterSelect();
     }
 
     private void OnTerminalCommandSubmitted(string rawCommand)

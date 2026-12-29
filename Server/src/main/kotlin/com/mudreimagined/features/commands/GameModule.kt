@@ -38,13 +38,13 @@ val gameEngineModule = module {
     single<MessageCatalogRepository> { PostgresMessageCatalogRepository(get()) }
 
     single { TerminalEmitter(get()) }
-    single<CharacterService> { DefaultCharacterService(get(), get(), get(), get(), get(), get()) }
+    single<CharacterService> { DefaultCharacterService(get(), get(), get(), get(), get(), get(), getOrNull()) }
     single { MonsterService(get(), get(), get(), get()) }
     single { MonsterAiService(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { SpellService(get(), get(), get(), get(), get(), get()) }
     single<CorpseRepository> { InMemoryCorpseRepository() }
     single { InterleavedRoundScheduler() }
-    single { CorpseService(get(), get(), get(), get()) }
+    single { CorpseService(get(), get(), get(), get(), realmRulesetService = getOrNull()) }
     single {
         CombatService(
             characterService = get(),
@@ -68,6 +68,7 @@ val gameEngineModule = module {
             terminal = get(),
             partyService = getOrNull(),
             gangService = getOrNull(),
+            realmRulesetService = getOrNull(),
         )
     }
     single { RoomFormatter(get(), get(), get(), get(), get(), get()) }

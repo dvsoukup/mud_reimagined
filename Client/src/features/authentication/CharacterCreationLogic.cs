@@ -143,6 +143,83 @@ public sealed record PlayableClassDefinition(
 }
 
 /// <summary>
+/// Playable realm metadata and active gameplay ruleset displayed during character creation (F-049).
+/// </summary>
+public sealed record PlayableRealmDefinition(
+    int Id,
+    string Slug,
+    string Name,
+    string Purpose,
+    string Description,
+    string PvpMode,
+    int PvpLevelGap,
+    bool ChatCensored,
+    bool CorpseRobbingEnabled,
+    bool CanBuyLives,
+    int MaxLives)
+{
+    /// <summary>
+    /// Maps a server <see cref="RealmCatalogEntryProto"/> into a client <see cref="PlayableRealmDefinition"/>.
+    /// </summary>
+    public static PlayableRealmDefinition FromProto(RealmCatalogEntryProto proto) => new(
+        Id: proto.Id,
+        Slug: proto.Slug,
+        Name: proto.Name,
+        Purpose: proto.Purpose,
+        Description: proto.Description,
+        PvpMode: proto.PvpMode,
+        PvpLevelGap: proto.PvpLevelGap,
+        ChatCensored: proto.ChatCensored,
+        CorpseRobbingEnabled: proto.CorpseRobbingEnabled,
+        CanBuyLives: proto.CanBuyLives,
+        MaxLives: proto.MaxLives);
+
+    /// <summary>
+    /// Formats all active realm settings into readable bullet lines for the creation UI.
+    /// </summary>
+    public IReadOnlyList<string> GetActiveSettingsSummary()
+    {
+        string pvpLine = PvpMode.ToUpperInvariant() switch
+        {
+            "LEVEL_BRACKET" => $"PvP: Enabled (within {PvpLevelGap} levels)",
+            "UNCAPPED" => "PvP: Uncapped (Full Anarchy)",
+            _ => "PvP: Disabled (Pure PvE)",
+        };
+        string chatLine = ChatCensored
+            ? "Chat Filter: Censored (Profanity masked)"
+            : "Chat Filter: Uncensored";
+        string corpseLine = CorpseRobbingEnabled
+            ? "Corpse Robbing: Enabled (Death piles can be looted)"
+            : "Corpse Robbing: Disabled (Death piles protected)";
+        string livesLine = CanBuyLives
+            ? "Lives: Extra lives can be purchased in town shops"
+            : $"Lives: Hardcore {MaxLives}-life cap (Cannot buy lives in shops)";
+
+        return new[] { pvpLine, chatLine, corpseLine, livesLine };
+    }
+}
+
+/// <summary>
+/// Live preview of derived starting stats computed from selected race, class, and allocated primary stats.
+/// </summary>
+public readonly record struct DerivedCreationStats(
+    int StartingHp,
+    int StartingMana,
+    string ResourceLabel,
+    int CombatLevel,
+    string MagerySchool,
+    int SpellLevel,
+    int Spellcasting,
+    int MagicResist,
+    int Perception,
+    int Stealth,
+    int MaxEncumbrance,
+    int NaturalAc,
+    int NightVision,
+    int HpPerLevelBonus,
+    int CombinedExpPercent);
+
+/// <summary>
 /// Selected 2.5D character cosmetic appearance traits persisted in <c>state.player_characteristics</c>.
 /// </summary>
 public sealed record CharacterAppearanceSelection(
@@ -262,10 +339,19 @@ public sealed class CharacterCreationLogic
     public const int MaxCharactersPerAccount = 20;
     public const int MinPasswordLength = 8;
     public const int TotpCodeLength = 6;
+    public const int PhoneCodeLength = 6;
+    public const int MinPhoneDigits = 10;
+    public const int MaxPhoneDigits = 15;
     public const int MinCharacterNameLength = 2;
     public const int MaxCharacterNameLength = 24;
+    public const int MaxSingleNamePartLength = 16;
     public const int MaxDisplayNameLength = 32;
     public const int DefaultStatStep = 1;
+    public const int DefaultStartingCp = 100;
+
+    public const int RealmIdSilvermere = 1;
+    public const int RealmIdKhazarad = 2;
+    public const int RealmIdRhuduar = 3;
 
     public const int RaceIdHuman = 1;
     public const int RaceIdElf = 2;
@@ -280,6 +366,33 @@ public sealed class CharacterCreationLogic
     public const int RaceIdHalfOrc = 11;
 
     private static readonly Regex EmailRegex = new(@"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.Compiled);
+    private static readonly Regex NamePartRegex = new(@"^[A-Za-z][A-Za-z'\-]*$", RegexOptions.Compiled);
+    private static readonly Regex TokenSeparatorRegex = new(@"[^A-Za-z0-9@$]+", RegexOptions.Compiled);
+
+    private static readonly Dictionary<char, char> LeetspeakMap = new()
+    {
+        ['0'] = 'o',
+        ['1'] = 'i',
+        ['3'] = 'e',
+        ['4'] = 'a',
+        ['5'] = 's',
+        ['7'] = 't',
+        ['@'] = 'a',
+        ['$'] = 's',
+        ['!'] = 'i',
+    };
+
+    private static readonly string[] BlockedProfanityRoots =
+    {
+        "fuck", "shit", "bitch", "asshole", "bastard", "cunt",
+        "dickhead", "motherfucker", "nigger", "faggot", "slut",
+        "whore", "nazi", "hitler", "retard", "porn",
+    };
+
+    private static readonly HashSet<string> BlockedExactTokens = new(StringComparer.Ordinal)
+    {
+        "ass", "dick", "cock", "piss", "tits", "crap",
+    };
 
     public static readonly IReadOnlyList<PrimaryStatKind> AllStats = new[]
     {
@@ -292,7 +405,8 @@ public sealed class CharacterCreationLogic
     };
 
     /// <summary>
-    /// Canonical 11 playable races matching the server's <c>InMemoryCharacterCatalogRepository</c>.
+    /// Canonical 11 playable races matching the server's <c>InMemoryCharacterCatalogRepository</c>
+    /// with 100 starting creation points (CP).
     /// </summary>
     public static readonly IReadOnlyList<PlayableRaceDefinition> DefaultRaces = new[]
     {
@@ -303,7 +417,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(100, 100, 100, 100, 100, 100),
             HpPerLevel: 0,
             ExpTablePercent: 0,
-            BaseCp: 40),
+            BaseCp: DefaultStartingCp),
         new PlayableRaceDefinition(
             Id: RaceIdElf,
             Name: "Elf",
@@ -311,7 +425,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(85, 115, 105, 115, 85, 115),
             HpPerLevel: -1,
             ExpTablePercent: 15,
-            BaseCp: 35,
+            BaseCp: DefaultStartingCp,
             HasRaceStealth: true,
             NightVision: 80),
         new PlayableRaceDefinition(
@@ -321,7 +435,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(95, 110, 100, 110, 95, 110),
             HpPerLevel: 0,
             ExpTablePercent: 10,
-            BaseCp: 38,
+            BaseCp: DefaultStartingCp,
             NightVision: 50),
         new PlayableRaceDefinition(
             Id: RaceIdOrc,
@@ -330,7 +444,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(125, 75, 80, 90, 120, 65),
             HpPerLevel: 2,
             ExpTablePercent: 15,
-            BaseCp: 32,
+            BaseCp: DefaultStartingCp,
             NaturalAc: 1,
             NightVision: 80),
         new PlayableRaceDefinition(
@@ -340,7 +454,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(135, 65, 70, 75, 130, 60),
             HpPerLevel: 4,
             ExpTablePercent: 25,
-            BaseCp: 28,
+            BaseCp: DefaultStartingCp,
             NaturalAc: 3),
         new PlayableRaceDefinition(
             Id: RaceIdNightElf,
@@ -349,7 +463,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(90, 120, 110, 120, 85, 90),
             HpPerLevel: -1,
             ExpTablePercent: 25,
-            BaseCp: 30,
+            BaseCp: DefaultStartingCp,
             HasRaceStealth: true,
             NightVision: 140),
         new PlayableRaceDefinition(
@@ -359,7 +473,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(80, 120, 115, 100, 90, 95),
             HpPerLevel: -1,
             ExpTablePercent: 10,
-            BaseCp: 35,
+            BaseCp: DefaultStartingCp,
             NightVision: 80),
         new PlayableRaceDefinition(
             Id: RaceIdDwarf,
@@ -368,7 +482,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(110, 85, 105, 85, 120, 85),
             HpPerLevel: 2,
             ExpTablePercent: 10,
-            BaseCp: 35,
+            BaseCp: DefaultStartingCp,
             NaturalAc: 2,
             NightVision: 100),
         new PlayableRaceDefinition(
@@ -378,7 +492,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(85, 125, 120, 95, 80, 80),
             HpPerLevel: -1,
             ExpTablePercent: 25,
-            BaseCp: 32,
+            BaseCp: DefaultStartingCp,
             NightVision: 100),
         new PlayableRaceDefinition(
             Id: RaceIdNekojin,
@@ -387,7 +501,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(95, 100, 95, 125, 90, 105),
             HpPerLevel: 0,
             ExpTablePercent: 15,
-            BaseCp: 34,
+            BaseCp: DefaultStartingCp,
             HasRaceStealth: true,
             NightVision: 100),
         new PlayableRaceDefinition(
@@ -397,7 +511,7 @@ public sealed class CharacterCreationLogic
             MaxStats: new PrimaryStatAllocation(120, 80, 85, 95, 115, 75),
             HpPerLevel: 2,
             ExpTablePercent: 10,
-            BaseCp: 35,
+            BaseCp: DefaultStartingCp,
             NightVision: 80),
     };
 
@@ -417,16 +531,61 @@ public sealed class CharacterCreationLogic
         new PlayableClassDefinition(9, "Druid", 4, 4, 20, "DRUID", 3, 3),
     };
 
+    /// <summary>
+    /// Canonical initial realms matching the server's <c>RealmCatalogRepository.INITIAL_REALMS</c> (F-049.3).
+    /// </summary>
+    public static readonly IReadOnlyList<PlayableRealmDefinition> DefaultRealms = new[]
+    {
+        new PlayableRealmDefinition(
+            Id: RealmIdSilvermere,
+            Slug: "silvermere",
+            Name: "Silvermere",
+            Purpose: "Peaceful PvE Realm — Cooperative adventuring, dungeon delving, and moderated community play.",
+            Description: "Ideal for explorers and party adventurers who prefer pure PvE without player killing or corpse robbing. Chat is moderated and extra lives can be purchased in town shops.",
+            PvpMode: "NONE",
+            PvpLevelGap: 0,
+            ChatCensored: true,
+            CorpseRobbingEnabled: false,
+            CanBuyLives: true,
+            MaxLives: 0),
+        new PlayableRealmDefinition(
+            Id: RealmIdKhazarad,
+            Slug: "khazarad",
+            Name: "Khazarad",
+            Purpose: "Balanced PvP Realm — Competitive player-vs-player combat within a fair 5-level bracket.",
+            Description: "Built for players who want thrilling PvP skirmishes against peers within 5 levels and uncensored tavern banter, while keeping death-pile gear safe from corpse robbing.",
+            PvpMode: "LEVEL_BRACKET",
+            PvpLevelGap: 5,
+            ChatCensored: false,
+            CorpseRobbingEnabled: false,
+            CanBuyLives: true,
+            MaxLives: 0),
+        new PlayableRealmDefinition(
+            Id: RealmIdRhuduar,
+            Slug: "rhuduar",
+            Name: "Rhuduar",
+            Purpose: "Hardcore PvP Realm — Uncapped PvP, full corpse robbing, and a strict 9-life mortal cap.",
+            Description: "High-stakes classic anarchy where anyone can attack anyone, fallen adventurers can have their death piles looted, chat is uncensored, and every character has at most 9 lives with no shop life purchases.",
+            PvpMode: "UNCAPPED",
+            PvpLevelGap: 0,
+            ChatCensored: false,
+            CorpseRobbingEnabled: true,
+            CanBuyLives: false,
+            MaxLives: 9),
+    };
+
     private List<PlayableRaceDefinition> _races;
     private List<PlayableClassDefinition> _classes;
+    private List<PlayableRealmDefinition> _realms;
 
     /// <summary>
-    /// Initializes character creation logic with the default 11 races and 9 starter classes.
+    /// Initializes character creation logic with the default playable races, classes, and realms.
     /// </summary>
     public CharacterCreationLogic()
     {
         _races = new List<PlayableRaceDefinition>(DefaultRaces);
         _classes = new List<PlayableClassDefinition>(DefaultClasses);
+        _realms = new List<PlayableRealmDefinition>(DefaultRealms);
     }
 
     /// <summary>All currently loaded playable races.</summary>
@@ -435,8 +594,11 @@ public sealed class CharacterCreationLogic
     /// <summary>All currently loaded playable classes.</summary>
     public IReadOnlyList<PlayableClassDefinition> Classes => _classes;
 
+    /// <summary>All currently loaded playable realms (F-049).</summary>
+    public IReadOnlyList<PlayableRealmDefinition> Realms => _realms;
+
     /// <summary>
-    /// Hydrates the race and class catalog from a live server <see cref="CharacterCreationCatalogResponse"/>.
+    /// Hydrates the race, class, and realm catalog from a live server <see cref="CharacterCreationCatalogResponse"/>.
     /// </summary>
     public void UpdateCatalog(CharacterCreationCatalogResponse catalog)
     {
@@ -449,6 +611,11 @@ public sealed class CharacterCreationLogic
         {
             _classes = catalog.Classes.Select(PlayableClassDefinition.FromProto).ToList();
         }
+
+        if (catalog.Realms.Count > 0)
+        {
+            _realms = catalog.Realms.Select(PlayableRealmDefinition.FromProto).ToList();
+        }
     }
 
     /// <summary>Looks up a playable race by its numeric identifier.</summary>
@@ -456,6 +623,84 @@ public sealed class CharacterCreationLogic
 
     /// <summary>Looks up a playable class by its numeric identifier.</summary>
     public PlayableClassDefinition? GetClass(int classId) => _classes.FirstOrDefault(c => c.Id == classId);
+
+    /// <summary>Looks up a playable realm by its numeric identifier.</summary>
+    public PlayableRealmDefinition? GetRealm(int realmId) => _realms.FirstOrDefault(r => r.Id == realmId);
+
+    /// <summary>
+    /// Computes derived starting stats (HP, Mana/Kai, Combat Level, Spell Level, Spellcasting,
+    /// Magic Resist, Perception, Stealth, Encumbrance, AC, Night Vision) from the chosen race,
+    /// class, and primary stat allocation using the same formulas as the server.
+    /// </summary>
+    public static DerivedCreationStats CalculateDerivedStats(
+        PlayableRaceDefinition race,
+        PlayableClassDefinition charClass,
+        PrimaryStatAllocation stats)
+    {
+        const int startingLevel = 1;
+        int startHp = Math.Max(
+            1,
+            (stats.Health / 2) + charClass.MinHits + Math.Max(0, charClass.HitDelta)
+                + race.HpPerLevel + ((stats.Health - 50) / 16));
+
+        string school = (charClass.MagerySchool ?? "NONE").ToUpperInvariant();
+        int startMana = school == "KAI"
+            ? Math.Max(0, startingLevel - 1)
+            : (charClass.MageryLevel > 0 ? 6 + 2 * (charClass.MageryLevel * startingLevel) : 0);
+
+        string resourceLabel = school == "KAI"
+            ? "KAI"
+            : (charClass.MageryLevel > 0 ? "MA" : "None");
+
+        int spellcasting = 0;
+        if (school != "NONE" && charClass.MageryLevel > 0)
+        {
+            int statBase = school switch
+            {
+                "MAGE" => (3 * stats.Intellect + stats.Willpower) / 6,
+                "PRIEST" => (3 * stats.Willpower + stats.Intellect) / 6,
+                "DRUID" => (stats.Intellect + stats.Willpower) / 3,
+                "BARD" => (3 * stats.Charm + stats.Willpower) / 6,
+                "KAI" => (stats.Willpower + stats.Agility) / 3,
+                _ => 0,
+            };
+            spellcasting = (2 * startingLevel) + statBase + (5 * charClass.MageryLevel);
+        }
+
+        int magicResist = ((3 * stats.Willpower) + stats.Intellect) / 4;
+        int perception = ((5 * stats.Intellect) + (2 * stats.Willpower) + stats.Charm) / 8;
+
+        int stealth = 0;
+        if (race.HasRaceStealth || charClass.HasClassStealth)
+        {
+            int stealthLvl = startingLevel * 2;
+            int rawStealth = (stats.Charm / 6) + (stats.Agility / 4) + stealthLvl + (stats.Intellect / 8) + 20;
+            if (race.HasRaceStealth && !charClass.HasClassStealth) rawStealth -= 15;
+            if (race.HasRaceStealth && charClass.HasClassStealth) rawStealth += 10;
+            stealth = Math.Max(0, rawStealth);
+        }
+
+        int maxEncumbrance = stats.Strength <= 100
+            ? 48 * stats.Strength
+            : (84 * stats.Strength) - 3600;
+
+        return new DerivedCreationStats(
+            StartingHp: startHp,
+            StartingMana: startMana,
+            ResourceLabel: resourceLabel,
+            CombatLevel: charClass.CombatLevel,
+            MagerySchool: school,
+            SpellLevel: charClass.MageryLevel,
+            Spellcasting: spellcasting,
+            MagicResist: magicResist,
+            Perception: perception,
+            Stealth: stealth,
+            MaxEncumbrance: maxEncumbrance,
+            NaturalAc: race.NaturalAc,
+            NightVision: race.NightVision,
+            HpPerLevelBonus: race.HpPerLevel,
+            CombinedExpPercent: race.ExpTablePercent + charClass.ExpTablePercent);
+    }
 
     /// <summary>
     /// Computes how many creation CP points have been allocated above <paramref name="race"/>'s minimums.
@@ -597,6 +842,149 @@ public sealed class CharacterCreationLogic
     }
 
     /// <summary>
+    /// Checks whether <paramref name="text"/> contains prohibited profanity or offensive language,
+    /// including leetspeak and separator obfuscation (mirroring server <c>ConfigurableProfanityFilter</c>).
+    /// </summary>
+    public static bool ContainsProfanity(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        string compact = NormalizeCompact(text);
+        foreach (string root in BlockedProfanityRoots)
+        {
+            if (compact.Contains(root, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        foreach (string rawToken in TokenSeparatorRegex.Split(text))
+        {
+            string normalizedToken = NormalizeCompact(rawToken);
+            if (normalizedToken.Length > 0 && BlockedExactTokens.Contains(normalizedToken))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string NormalizeCompact(string input)
+    {
+        var chars = new char[input.Length];
+        int count = 0;
+        foreach (char raw in input.ToLowerInvariant())
+        {
+            char mapped = LeetspeakMap.TryGetValue(raw, out char sub) ? sub : raw;
+            if (mapped >= 'a' && mapped <= 'z')
+            {
+                chars[count++] = mapped;
+            }
+        }
+
+        return new string(chars, 0, count);
+    }
+
+    /// <summary>
+    /// Validates separate character first name (required) and last name (optional) for length,
+    /// allowed characters, and profanity rules.
+    /// </summary>
+    public static ValidationResult ValidateCharacterNames(string? firstName, string? lastName)
+    {
+        string trimmedFirst = (firstName ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmedFirst))
+        {
+            return ValidationResult.Fail("First name is required.");
+        }
+
+        if (trimmedFirst.Length < MinCharacterNameLength)
+        {
+            return ValidationResult.Fail($"First name must be at least {MinCharacterNameLength} characters.");
+        }
+
+        if (trimmedFirst.Length > MaxSingleNamePartLength)
+        {
+            return ValidationResult.Fail($"First name cannot exceed {MaxSingleNamePartLength} characters.");
+        }
+
+        if (!NamePartRegex.IsMatch(trimmedFirst))
+        {
+            return ValidationResult.Fail("First name may only contain letters, hyphens, or apostrophes.");
+        }
+
+        if (ContainsProfanity(trimmedFirst))
+        {
+            return ValidationResult.Fail("First name contains prohibited or offensive language.");
+        }
+
+        string trimmedLast = (lastName ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(trimmedLast))
+        {
+            if (trimmedLast.Length < MinCharacterNameLength)
+            {
+                return ValidationResult.Fail($"Last name must be at least {MinCharacterNameLength} characters.");
+            }
+
+            if (trimmedLast.Length > MaxSingleNamePartLength)
+            {
+                return ValidationResult.Fail($"Last name cannot exceed {MaxSingleNamePartLength} characters.");
+            }
+
+            if (!NamePartRegex.IsMatch(trimmedLast))
+            {
+                return ValidationResult.Fail("Last name may only contain letters, hyphens, or apostrophes.");
+            }
+
+            if (ContainsProfanity(trimmedLast))
+            {
+                return ValidationResult.Fail("Last name contains prohibited or offensive language.");
+            }
+        }
+
+        string combined = string.IsNullOrEmpty(trimmedLast) ? trimmedFirst : $"{trimmedFirst} {trimmedLast}";
+        if (ContainsProfanity(combined))
+        {
+            return ValidationResult.Fail("Character name contains prohibited or offensive language.");
+        }
+
+        return ValidationResult.Ok();
+    }
+
+    /// <summary>
+    /// Validates a complete character creation submission including first/last name, race, class,
+    /// realm, stat bounds, and 100 CP budget rules.
+    /// </summary>
+    public ValidationResult ValidateCreation(
+        string? firstName,
+        string? lastName,
+        int raceId,
+        int classId,
+        int realmId,
+        PrimaryStatAllocation stats)
+    {
+        var nameCheck = ValidateCharacterNames(firstName, lastName);
+        if (!nameCheck.IsValid)
+        {
+            return nameCheck;
+        }
+
+        var realm = GetRealm(realmId);
+        if (realm is null)
+        {
+            return ValidationResult.Fail("Please select a valid realm.");
+        }
+
+        string combinedName = string.IsNullOrWhiteSpace(lastName)
+            ? firstName!.Trim()
+            : $"{firstName!.Trim()} {lastName.Trim()}";
+        return ValidateCreation(combinedName, raceId, classId, stats);
+    }
+
+    /// <summary>
     /// Validates a complete character creation submission against name, race, class, stat bounds,
     /// and creation CP budget rules.
     /// </summary>
@@ -620,6 +1008,11 @@ public sealed class CharacterCreationLogic
         if (trimmedName.Length > MaxCharacterNameLength)
         {
             return ValidationResult.Fail($"Character name cannot exceed {MaxCharacterNameLength} characters.");
+        }
+
+        if (ContainsProfanity(trimmedName))
+        {
+            return ValidationResult.Fail("Character name contains prohibited or offensive language.");
         }
 
         var race = GetRace(raceId);
@@ -655,7 +1048,8 @@ public sealed class CharacterCreationLogic
     }
 
     /// <summary>
-    /// Performs client-side pre-validation of an account email address.
+    /// Performs client-side pre-validation of an account email address, including profanity filtering
+    /// on the email local-part (before <c>@</c>).
     /// </summary>
     public static ValidationResult ValidateEmail(string? email)
     {
@@ -663,6 +1057,12 @@ public sealed class CharacterCreationLogic
         if (string.IsNullOrEmpty(trimmed) || !EmailRegex.IsMatch(trimmed))
         {
             return ValidationResult.Fail("A valid email address is required.");
+        }
+
+        int atIdx = trimmed.IndexOf('@');
+        if (atIdx > 0 && ContainsProfanity(trimmed[..atIdx]))
+        {
+            return ValidationResult.Fail("Account email contains prohibited or offensive language.");
         }
 
         return ValidationResult.Ok();
@@ -679,6 +1079,86 @@ public sealed class CharacterCreationLogic
         }
 
         return ValidationResult.Ok();
+    }
+
+    /// <summary>
+    /// Validates a phone number for 2FA registration (10 to 15 digits; supports +, spaces, dashes, parens).
+    /// </summary>
+    public static ValidationResult ValidatePhoneNumber(string? phoneNumber)
+    {
+        string trimmed = (phoneNumber ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return ValidationResult.Fail("A valid phone number is required for 2FA authentication.");
+        }
+
+        int digits = 0;
+        foreach (char ch in trimmed)
+        {
+            if (ch >= '0' && ch <= '9')
+            {
+                digits++;
+            }
+            else if (ch != '+' && ch != '-' && ch != ' ' && ch != '(' && ch != ')' && ch != '.')
+            {
+                return ValidationResult.Fail("Phone number contains invalid characters.");
+            }
+        }
+
+        if (digits < MinPhoneDigits || digits > MaxPhoneDigits)
+        {
+            return ValidationResult.Fail($"Phone number must contain between {MinPhoneDigits} and {MaxPhoneDigits} digits.");
+        }
+
+        return ValidationResult.Ok();
+    }
+
+    /// <summary>
+    /// Validates a 6-digit SMS/phone 2FA verification code.
+    /// </summary>
+    public static ValidationResult ValidatePhoneCode(string? phoneCode, bool required = false)
+    {
+        string trimmed = (phoneCode ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return required
+                ? ValidationResult.Fail("Enter the 6-digit phone verification code.")
+                : ValidationResult.Ok();
+        }
+
+        if (trimmed.Length != PhoneCodeLength)
+        {
+            return ValidationResult.Fail($"Phone verification code must be exactly {PhoneCodeLength} digits.");
+        }
+
+        foreach (char ch in trimmed)
+        {
+            if (ch < '0' || ch > '9')
+            {
+                return ValidationResult.Fail("Phone verification code must contain only digits (0-9).");
+            }
+        }
+
+        return ValidationResult.Ok();
+    }
+
+    /// <summary>
+    /// Performs client-side pre-validation of a registration form submission including required phone number.
+    /// </summary>
+    public static ValidationResult ValidateRegistration(
+        string? email,
+        string? phoneNumber,
+        string? displayName,
+        string? password,
+        string? confirmPassword)
+    {
+        var baseResult = ValidateRegistration(email, displayName, password, confirmPassword);
+        if (!baseResult.IsValid)
+        {
+            return baseResult;
+        }
+
+        return ValidatePhoneNumber(phoneNumber);
     }
 
     /// <summary>
@@ -700,6 +1180,11 @@ public sealed class CharacterCreationLogic
         if (trimmedDisplay.Length > MaxDisplayNameLength)
         {
             return ValidationResult.Fail($"Display name cannot exceed {MaxDisplayNameLength} characters.");
+        }
+
+        if (!string.IsNullOrEmpty(trimmedDisplay) && ContainsProfanity(trimmedDisplay))
+        {
+            return ValidationResult.Fail("Display name contains prohibited or offensive language.");
         }
 
         var passwordResult = ValidatePassword(password);
