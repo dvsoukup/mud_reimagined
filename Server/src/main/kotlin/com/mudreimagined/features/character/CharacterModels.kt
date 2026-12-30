@@ -4,6 +4,7 @@ import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.magic.ActiveSpellEffect
 import com.mudreimagined.features.magic.MagerySchool
 import com.mudreimagined.features.realm.RealmCatalogRepository
+import com.mudreimagined.features.realm.RealmSchemaResolver
 import java.util.concurrent.ConcurrentHashMap
 
 data class PrimaryStats(
@@ -170,6 +171,7 @@ class PlayerCharacter(
     var persistedPlayerId: Int? = null,
     var realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
     var realmName: String = DEFAULT_REALM_NAME,
+    var realmSchema: String = RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA,
 ) {
     val inventory: MutableList<ItemInstance> = mutableListOf()
     val equipped: MutableMap<String, ItemInstance> = ConcurrentHashMap() // slotId -> ItemInstance

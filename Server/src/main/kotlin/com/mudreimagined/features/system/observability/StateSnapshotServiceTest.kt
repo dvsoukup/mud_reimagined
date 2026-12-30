@@ -35,21 +35,21 @@ class StateSnapshotServiceTest {
         val savedCurrencies = mutableListOf<Triple<Int, String, Long>>()
         val savedSettings = mutableListOf<Triple<Int, String, String>>()
 
-        override fun findById(playerId: Int): PersistedPlayer? = null
-        override fun findByAccountId(accountId: Int): List<PersistedPlayer> = emptyList()
-        override fun createPlayer(player: PersistedPlayer): Result<PersistedPlayer> =
+        override fun findById(playerId: Int, realmId: Int?, realmSchema: String?): PersistedPlayer? = null
+        override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> = emptyList()
+        override fun createPlayer(player: PersistedPlayer, realmId: Int?, realmSchema: String?): Result<PersistedPlayer> =
             Result.failure(UnsupportedOperationException("Not used in snapshot test"))
 
-        override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String) {
+        override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String, realmSchema: String?) {
             if (shouldFail) throw IllegalStateException("Simulated database unavailable")
             savedSettings.add(Triple(playerId, key, value))
         }
 
-        override fun upsertCharacteristic(playerId: Int, key: String, value: String) = Unit
-        override fun upsertStat(playerId: Int, statKey: String, baseValue: Int) = Unit
-        override fun addKnownSpell(playerId: Int, spellId: Int) = Unit
+        override fun upsertCharacteristic(playerId: Int, key: String, value: String, realmSchema: String?) = Unit
+        override fun upsertStat(playerId: Int, statKey: String, baseValue: Int, realmSchema: String?) = Unit
+        override fun addKnownSpell(playerId: Int, spellId: Int, realmSchema: String?) = Unit
 
-        override fun setCurrency(playerId: Int, currencyType: String, amount: Long) {
+        override fun setCurrency(playerId: Int, currencyType: String, amount: Long, realmSchema: String?) {
             if (shouldFail) throw IllegalStateException("Simulated database unavailable")
             savedCurrencies.add(Triple(playerId, currencyType, amount))
         }

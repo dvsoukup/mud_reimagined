@@ -22,7 +22,22 @@ import io.ktor.server.routing.route
 class RealmTransport(
     private val realmService: RealmService,
     private val sysopAuthorizationService: SysopAuthorizationService? = null,
+    private val realmSchemaResolver: RealmSchemaResolver? = null,
 ) {
+    private fun resolveSchemaFromQuery(call: ApplicationCall): String? {
+        val explicitSchema = call.request.queryParameters["realmSchema"]?.takeIf { it.isNotBlank() }
+        if (explicitSchema != null) return explicitSchema
+        val realmId = call.request.queryParameters["realmId"]?.toIntOrNull()
+        if (realmId != null && realmSchemaResolver != null) {
+            return realmSchemaResolver.resolveSchemaForRealmId(realmId)
+        }
+        val realmSlug = call.request.queryParameters["realm"]?.takeIf { it.isNotBlank() }
+        if (realmSlug != null && realmSchemaResolver != null) {
+            return realmSchemaResolver.resolveSchemaForRealmSlug(realmSlug)
+        }
+        return null
+    }
+
     /**
      * Installs the `/api/admin/realm` endpoints on the Ktor [Routing] tree.
      */
@@ -30,7 +45,8 @@ class RealmTransport(
         routing.route("/api/admin/realm") {
             get("/status") {
                 if (!authorizeRequest(call, "/api/admin/realm/status")) return@get
-                val status = realmService.getRealmStatus()
+                val realmSchema = resolveSchemaFromQuery(call)
+                val status = realmService.getRealmStatus(realmSchema)
                 val json = buildString {
                     append("{")
                     append("\"accounts\":${status.accountsCount},")
@@ -75,10 +91,16 @@ class RealmTransport(
                 if (!authorizeRequest(call, "/api/admin/realm/generate")) return@post
                 val runImport = call.request.queryParameters["runImport"]?.toBooleanStrictOrNull() ?: false
                 val resetPlayers = call.request.queryParameters["resetPlayers"]?.toBooleanStrictOrNull() ?: true
+                val realmId = call.request.queryParameters["realmId"]?.toIntOrNull()
+                val realmSlug = call.request.queryParameters["realm"]?.takeIf { it.isNotBlank() }
+                val realmSchema = call.request.queryParameters["realmSchema"]?.takeIf { it.isNotBlank() }
                 val report = realmService.generateFreshRealm(
                     RealmGenerationOptions(
                         runImportPipeline = runImport,
                         resetPlayersToSpawn = resetPlayers,
+                        realmId = realmId,
+                        realmSlug = realmSlug,
+                        realmSchema = realmSchema,
                     ),
                 )
                 val statusCode = if (report.aborted) {
@@ -110,7 +132,8 @@ class RealmTransport(
 
             post("/live-update") {
                 if (!authorizeRequest(call, "/api/admin/realm/live-update")) return@post
-                val report = realmService.applyLiveContentUpdate()
+                val realmSchema = resolveSchemaFromQuery(call)
+                val report = realmService.applyLiveContentUpdate(realmSchema = realmSchema)
                 val json = buildString {
                     append("{")
                     append("\"roomsAdded\":${report.roomsAdded},")

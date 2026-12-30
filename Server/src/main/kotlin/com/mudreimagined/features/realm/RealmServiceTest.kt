@@ -99,6 +99,7 @@ class RealmServiceTest {
         override fun applyLiveContentUpdate(
             defaultGraveyardMapId: Int,
             defaultGraveyardRoomId: Int,
+            realmSchema: String?,
         ): LiveContentUpdateReport {
             lastGraveyardFallback = defaultGraveyardMapId to defaultGraveyardRoomId
             return LiveContentUpdateReport(
@@ -117,7 +118,7 @@ class RealmServiceTest {
             )
         }
 
-        override fun getRealmStatus(): RealmStatusReport =
+        override fun getRealmStatus(realmSchema: String?): RealmStatusReport =
             RealmStatusReport(4, 9, 55806, 22324, 68070, 308, 55806, 629, 1362, 1293, 1427, 854, 152)
     }
 

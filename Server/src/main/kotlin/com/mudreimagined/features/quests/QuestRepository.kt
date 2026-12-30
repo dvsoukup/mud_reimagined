@@ -1,5 +1,6 @@
 package com.mudreimagined.features.quests
 
+import com.mudreimagined.features.realm.RealmSchemaResolver
 import com.mudreimagined.features.reputation.ReputationTier
 import com.mudreimagined.shared.database.DataSourceProvider
 import java.sql.Connection
@@ -300,12 +301,20 @@ class InMemoryQuestRepository(
 
 /**
  * PostgreSQL-backed [QuestRepository] reading from `content.quests`, `content.quest_objectives`,
- * `content.quest_rewards`, `content.world_triggers`, and persisting player state in
- * `state.player_quests` and `state.player_quest_objectives`.
+ * `content.quest_rewards`, `content.world_triggers`, and dynamically resolving per-realm
+ * `<realm_schema>.player_quests` and `<realm_schema>.player_quest_objectives` via [RealmSchemaResolver].
  */
 class PostgresQuestRepository(
     private val dataSourceProvider: DataSourceProvider,
+    private val realmSchemaResolver: RealmSchemaResolver? = null,
 ) : QuestRepository {
+
+    private fun resolveForPlayer(playerId: Int, explicitSchema: String? = null): String = when {
+        !explicitSchema.isNullOrBlank() ->
+            realmSchemaResolver?.validateSchemaName(explicitSchema) ?: explicitSchema.trim()
+        else -> realmSchemaResolver?.resolveSchemaForPlayer(playerId)
+            ?: RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA
+    }
 
     override fun findQuestById(questId: Int): QuestDefinition? {
         dataSourceProvider.getConnection().use { conn ->
@@ -400,9 +409,10 @@ class PostgresQuestRepository(
     override fun savePlayerQuest(progress: PlayerQuestProgress) {
         val numericPlayerId = parseNumericPlayerId(progress.playerId)
             ?: throw IllegalArgumentException("PostgresQuestRepository requires an integer playerId, got '${progress.playerId}'")
+        val schema = resolveForPlayer(numericPlayerId, progress.realmSchema)
 
         val upsertQuestSql = """
-            INSERT INTO state.player_quests (player_id, quest_id, status, started_at, completed_at)
+            INSERT INTO $schema.player_quests (player_id, quest_id, status, started_at, completed_at)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (player_id, quest_id) DO UPDATE SET
                 status = EXCLUDED.status,
@@ -411,7 +421,7 @@ class PostgresQuestRepository(
         """.trimIndent()
 
         val upsertObjSql = """
-            INSERT INTO state.player_quest_objectives (player_id, quest_id, objective_id, current_count, completed)
+            INSERT INTO $schema.player_quest_objectives (player_id, quest_id, objective_id, current_count, completed)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (player_id, quest_id, objective_id) DO UPDATE SET
                 current_count = EXCLUDED.current_count,
@@ -564,10 +574,11 @@ class PostgresQuestRepository(
         playerId: Int,
         questIdFilter: Int?,
     ): List<PlayerQuestProgress> {
+        val schema = resolveForPlayer(playerId)
         val filterClause = if (questIdFilter != null) "AND quest_id = ?" else ""
         val sql = """
             SELECT player_id, quest_id, status, started_at, completed_at
-            FROM state.player_quests
+            FROM $schema.player_quests
             WHERE player_id = ? $filterClause
             ORDER BY quest_id
         """.trimIndent()
@@ -590,7 +601,8 @@ class PostgresQuestRepository(
                             status = QuestStatus.valueOf(rs.getString("status")),
                             startedAtEpochMs = startedTs?.time ?: 0L,
                             completedAtEpochMs = completedTs?.time,
-                            objectives = loadPlayerObjectives(conn, playerId, questId),
+                            objectives = loadPlayerObjectives(conn, schema, playerId, questId),
+                            realmSchema = schema,
                         ),
                     )
                 }
@@ -601,12 +613,13 @@ class PostgresQuestRepository(
 
     private fun loadPlayerObjectives(
         conn: Connection,
+        schema: String,
         playerId: Int,
         questId: Int,
     ): Map<Int, PlayerObjectiveProgress> {
         val sql = """
             SELECT objective_id, current_count, completed
-            FROM state.player_quest_objectives
+            FROM $schema.player_quest_objectives
             WHERE player_id = ? AND quest_id = ?
         """.trimIndent()
         val map = linkedMapOf<Int, PlayerObjectiveProgress>()

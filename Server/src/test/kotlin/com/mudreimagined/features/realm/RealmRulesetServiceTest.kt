@@ -152,19 +152,19 @@ class RealmRulesetServiceTest {
         val fakePlayerRepo = object : PlayerRepository {
             private val store = linkedMapOf<Int, PersistedPlayer>()
             private var seq = 100
-            override fun findById(playerId: Int): PersistedPlayer? = store[playerId]
-            override fun findByAccountId(accountId: Int): List<PersistedPlayer> =
+            override fun findById(playerId: Int, realmId: Int?, realmSchema: String?): PersistedPlayer? = store[playerId]
+            override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> =
                 store.values.filter { it.accountId == accountId }
-            override fun createPlayer(player: PersistedPlayer): Result<PersistedPlayer> {
+            override fun createPlayer(player: PersistedPlayer, realmId: Int?, realmSchema: String?): Result<PersistedPlayer> {
                 val saved = player.copy(id = ++seq)
                 store[saved.id] = saved
                 return Result.success(saved)
             }
-            override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String) {}
-            override fun upsertCharacteristic(playerId: Int, key: String, value: String) {}
-            override fun upsertStat(playerId: Int, statKey: String, baseValue: Int) {}
-            override fun addKnownSpell(playerId: Int, spellId: Int) {}
-            override fun setCurrency(playerId: Int, currencyType: String, amount: Long) {}
+            override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String, realmSchema: String?) {}
+            override fun upsertCharacteristic(playerId: Int, key: String, value: String, realmSchema: String?) {}
+            override fun upsertStat(playerId: Int, statKey: String, baseValue: Int, realmSchema: String?) {}
+            override fun addKnownSpell(playerId: Int, spellId: Int, realmSchema: String?) {}
+            override fun setCurrency(playerId: Int, currencyType: String, amount: Long, realmSchema: String?) {}
         }
 
         val charService = DefaultCharacterService(
@@ -217,5 +217,38 @@ class RealmRulesetServiceTest {
 
         val wrongAccount = charService.loadExistingCharacter("s3", accountId = 999, playerId = created.persistedPlayerId!!)
         assertTrue(wrongAccount.isFailure)
+    }
+
+    @Test
+    fun `realm schema resolver dynamically routes players and newly added realms without hardcoding`() {
+        val customRealm = RealmDefinition(
+            id = 4,
+            slug = "valoria",
+            name = "Valoria",
+            schemaName = "realm_valoria",
+            purpose = "Seasonal PvP Tournament Realm",
+            description = "Dynamic 4th realm added at runtime.",
+            isActive = true,
+            ruleset = RealmRuleset(pvpMode = PvpMode.LEVEL_BRACKET, pvpLevelGap = 3),
+        )
+        val dynamicRepo = InMemoryRealmCatalogRepository(RealmCatalogRepository.INITIAL_REALMS + customRealm)
+        val resolver = DefaultRealmSchemaResolver(dynamicRepo)
+
+        // Direct lookup by realm ID or slug
+        assertEquals("realm_valoria", resolver.resolveSchemaForRealmId(4))
+        assertEquals("realm_valoria", resolver.resolveSchemaForRealmSlug("valoria"))
+        assertEquals(
+            listOf("realm_silvermere", "realm_khazarad", "realm_rhuduar", "realm_valoria"),
+            resolver.allActiveRealmSchemas(),
+        )
+
+        // Player affixed to dynamic realm resolves to realm_valoria
+        dynamicRepo.assignPlayerToRealm(playerId = 777, accountId = 1, realmId = 4).getOrThrow()
+        assertEquals("realm_valoria", resolver.resolveSchemaForPlayer(777))
+
+        // Rejects unsafe SQL injection schema identifiers
+        assertFailsWith<IllegalArgumentException> {
+            resolver.validateSchemaName("realm_valoria; DROP TABLE global.accounts;")
+        }
     }
 }

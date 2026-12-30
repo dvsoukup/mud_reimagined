@@ -34,6 +34,7 @@ import com.mudreimagined.features.world.navigation.worldNavigationModule
 import com.mudreimagined.features.world.tick.WorldTickEngine
 import com.mudreimagined.shared.config.ServerConfig
 import com.mudreimagined.shared.database.DataSourceProvider
+import com.mudreimagined.shared.database.SchemaMigrationRunner
 import com.mudreimagined.shared.di.sharedModule
 import com.mudreimagined.shared.transport.WebSocketTransport
 import io.ktor.server.application.Application
@@ -89,6 +90,9 @@ fun Application.module() {
         maxFrameSize = Long.MAX_VALUE
         masking = false
     }
+
+    val schemaMigrationRunner by inject<SchemaMigrationRunner>()
+    schemaMigrationRunner.runPendingMigrations()
 
     val webSocketTransport by inject<WebSocketTransport>()
     val authenticationTransport by inject<AuthenticationTransport>()

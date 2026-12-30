@@ -7,6 +7,8 @@ import com.mudreimagined.shared.config.RealmGameplayConfig
 import com.mudreimagined.shared.config.ServerConfig
 import com.mudreimagined.shared.database.DataSourceProvider
 import com.mudreimagined.shared.database.HikariDataSourceProvider
+import com.mudreimagined.shared.database.PostgresSchemaMigrationRunner
+import com.mudreimagined.shared.database.SchemaMigrationRunner
 import com.mudreimagined.shared.security.PacketSecurityConfig
 import com.mudreimagined.shared.security.PacketSecurityGuard
 import com.mudreimagined.shared.transport.WebSocketTransport
@@ -20,6 +22,7 @@ val sharedModule = module {
     single<DatabaseConfig> { get<ServerConfig>().database }
     single<RealmGameplayConfig> { get<ServerConfig>().realm }
     single<DataSourceProvider> { HikariDataSourceProvider(get()) }
+    single<SchemaMigrationRunner> { PostgresSchemaMigrationRunner(get()) }
     single<MessageBus> { InMemoryMessageBus() }
     single {
         PacketSecurityConfig(

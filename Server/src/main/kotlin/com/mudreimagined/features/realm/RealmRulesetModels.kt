@@ -213,24 +213,37 @@ class PostgresRealmCatalogRepository(
     private val dataSourceProvider: DataSourceProvider,
 ) : RealmCatalogRepository {
 
-    private val cachedRealms: Map<Int, RealmDefinition> by lazy { loadRealmsOrFallback() }
-    private val fallbackPlayerRealms = ConcurrentHashMap<Int, Int>()
+    @Volatile
+    private var cachedRealms: Map<Int, RealmDefinition> = emptyMap()
+    private val cachedPlayerRealms = ConcurrentHashMap<Int, Int>()
+
+    private fun currentRealms(forceRefresh: Boolean = false): Map<Int, RealmDefinition> {
+        if (!forceRefresh && cachedRealms.isNotEmpty()) {
+            return cachedRealms
+        }
+        val fresh = loadRealmsOrFallback()
+        cachedRealms = fresh
+        return fresh
+    }
 
     override fun allRealms(): List<RealmDefinition> =
-        cachedRealms.values.filter { it.isActive }.sortedBy { it.id }
+        currentRealms(forceRefresh = true).values.filter { it.isActive }.sortedBy { it.id }
 
-    override fun getRealm(id: Int): RealmDefinition? = cachedRealms[id]
+    override fun getRealm(id: Int): RealmDefinition? =
+        currentRealms()[id] ?: currentRealms(forceRefresh = true)[id]
 
     override fun findRealm(slugOrName: String): RealmDefinition? {
         val q = slugOrName.trim().lowercase()
         if (q.isEmpty()) return null
-        return cachedRealms.values.firstOrNull {
-            it.slug.equals(q, ignoreCase = true) || it.name.equals(q, ignoreCase = true)
-        }
+        fun match(map: Map<Int, RealmDefinition>): RealmDefinition? =
+            map.values.firstOrNull {
+                it.slug.equals(q, ignoreCase = true) || it.name.equals(q, ignoreCase = true)
+            }
+        return match(currentRealms()) ?: match(currentRealms(forceRefresh = true))
     }
 
     override fun assignPlayerToRealm(playerId: Int, accountId: Int, realmId: Int): Result<RealmDefinition> {
-        val realm = cachedRealms[realmId]
+        val realm = getRealm(realmId)
             ?: return Result.failure(IllegalArgumentException("Unknown realm ID: $realmId."))
 
         return runCatching {
@@ -247,19 +260,24 @@ class PostgresRealmCatalogRepository(
                     stmt.executeUpdate()
                 }
             }
-            fallbackPlayerRealms[playerId] = realmId
+            cachedPlayerRealms[playerId] = realmId
             realm
         }.recoverCatching { ex ->
             // Propagate immutability violations; fall back to in-memory only on connection issues
             if (ex.message?.contains("permanently bound", ignoreCase = true) == true) {
                 throw IllegalStateException(ex.message, ex)
             }
-            fallbackPlayerRealms.putIfAbsent(playerId, realmId)
+            cachedPlayerRealms.putIfAbsent(playerId, realmId)
             realm
         }
     }
 
     override fun findPlayerRealm(playerId: Int): RealmDefinition? {
+        // Player realm assignments are immutable once created, so a cached hit avoids a DB round-trip.
+        cachedPlayerRealms[playerId]?.let { cachedId ->
+            return getRealm(cachedId)
+        }
+
         val dbRealmId = runCatching {
             val sql = "SELECT realm_id FROM global.player_realms WHERE player_id = ?"
             dataSourceProvider.getConnection().use { conn ->
@@ -270,10 +288,10 @@ class PostgresRealmCatalogRepository(
                     }
                 }
             }
-        }.getOrNull()
+        }.getOrNull() ?: return null
 
-        val resolvedId = dbRealmId ?: fallbackPlayerRealms[playerId] ?: return null
-        return cachedRealms[resolvedId]
+        cachedPlayerRealms[playerId] = dbRealmId
+        return getRealm(dbRealmId)
     }
 
     private fun loadRealmsOrFallback(): Map<Int, RealmDefinition> {

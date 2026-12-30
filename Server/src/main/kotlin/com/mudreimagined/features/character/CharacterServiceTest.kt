@@ -56,12 +56,12 @@ class CharacterServiceTest {
     private class FakePlayerRepository(private val failOnCreate: Boolean = false) : PlayerRepository {
         val createdPlayers = mutableListOf<PersistedPlayer>()
 
-        override fun findById(playerId: Int): PersistedPlayer? = createdPlayers.firstOrNull { it.id == playerId }
+        override fun findById(playerId: Int, realmId: Int?, realmSchema: String?): PersistedPlayer? = createdPlayers.firstOrNull { it.id == playerId }
 
-        override fun findByAccountId(accountId: Int): List<PersistedPlayer> =
+        override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> =
             createdPlayers.filter { it.accountId == accountId }
 
-        override fun createPlayer(player: PersistedPlayer): Result<PersistedPlayer> {
+        override fun createPlayer(player: PersistedPlayer, realmId: Int?, realmSchema: String?): Result<PersistedPlayer> {
             if (failOnCreate) {
                 throw IllegalStateException("Simulated database outage")
             }
@@ -70,11 +70,11 @@ class CharacterServiceTest {
             return Result.success(saved)
         }
 
-        override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String) = Unit
-        override fun upsertCharacteristic(playerId: Int, key: String, value: String) = Unit
-        override fun upsertStat(playerId: Int, statKey: String, baseValue: Int) = Unit
-        override fun addKnownSpell(playerId: Int, spellId: Int) = Unit
-        override fun setCurrency(playerId: Int, currencyType: String, amount: Long) = Unit
+        override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String, realmSchema: String?) = Unit
+        override fun upsertCharacteristic(playerId: Int, key: String, value: String, realmSchema: String?) = Unit
+        override fun upsertStat(playerId: Int, statKey: String, baseValue: Int, realmSchema: String?) = Unit
+        override fun addKnownSpell(playerId: Int, spellId: Int, realmSchema: String?) = Unit
+        override fun setCurrency(playerId: Int, currencyType: String, amount: Long, realmSchema: String?) = Unit
     }
 
     /**

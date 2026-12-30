@@ -25,10 +25,11 @@ interface RealmRepository {
     fun applyLiveContentUpdate(
         defaultGraveyardMapId: Int = RealmGenerationOptions.DEFAULT_SPAWN_MAP_ID,
         defaultGraveyardRoomId: Int = RealmGenerationOptions.DEFAULT_SPAWN_ROOM_ID,
+        realmSchema: String? = null,
     ): LiveContentUpdateReport
 
     /**
-     * Returns current row counts across key `content.*` and `state.*` tables.
+     * Returns current row counts across key `content.*`, `global.*`, and target realm schema tables.
      */
-    fun getRealmStatus(): RealmStatusReport
+    fun getRealmStatus(realmSchema: String? = null): RealmStatusReport
 }

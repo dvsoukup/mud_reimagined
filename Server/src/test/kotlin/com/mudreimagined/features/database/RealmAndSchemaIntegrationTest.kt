@@ -176,7 +176,7 @@ class RealmAndSchemaIntegrationTest {
                 assertTrue(highStrItemTypeId > 0, "Expected at least one wearable item with req_str > 20")
 
                 conn.prepareStatement(
-                    "INSERT INTO state.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (?, 0, 2, ?, ?, false) RETURNING id",
+                    "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (?, 0, 2, ?, ?, false) RETURNING id",
                 ).use { stmt ->
                     stmt.setInt(1, highStrItemTypeId)
                     stmt.setInt(2, player.id)
@@ -187,16 +187,16 @@ class RealmAndSchemaIntegrationTest {
                     }
                 }
                 conn.prepareStatement(
-                    "INSERT INTO state.player_worn_items (player_id, item_id, wear_slot) VALUES (?, ?, 'worn')",
+                    "INSERT INTO realm_silvermere.player_worn_items (player_id, item_id, wear_slot) VALUES (?, ?, 'worn')",
                 ).use { stmt ->
                     stmt.setInt(1, player.id)
                     stmt.setInt(2, createdItemStateId!!)
                     stmt.executeUpdate()
                 }
 
-                // Also insert a state.items row referencing a deleted item template (-99999)
+                // Also insert a realm_silvermere.items row referencing a deleted item template (-99999)
                 conn.prepareStatement(
-                    "INSERT INTO state.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (-99999, 1, 2, ?, ?, false) RETURNING id",
+                    "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (-99999, 1, 2, ?, ?, false) RETURNING id",
                 ).use { stmt ->
                     stmt.setInt(1, player.id)
                     stmt.setInt(2, player.id)
@@ -233,23 +233,23 @@ class RealmAndSchemaIntegrationTest {
                 "Item referencing deleted template should be removed",
             )
 
-            // Verify ungeared item still exists safely in state.items inventory
+            // Verify ungeared item still exists safely in realm_silvermere.items inventory
             dataSourceProvider.getConnection().use { conn ->
-                conn.prepareStatement("SELECT count(*) FROM state.items WHERE id = ?").use { stmt ->
+                conn.prepareStatement("SELECT count(*) FROM realm_silvermere.items WHERE id = ?").use { stmt ->
                     stmt.setInt(1, createdItemStateId!!)
                     stmt.executeQuery().use { rs ->
                         rs.next()
                         assertEquals(1, rs.getInt(1), "Ungeared item should remain in player inventory")
                     }
                 }
-                conn.prepareStatement("SELECT count(*) FROM state.player_worn_items WHERE item_id = ?").use { stmt ->
+                conn.prepareStatement("SELECT count(*) FROM realm_silvermere.player_worn_items WHERE item_id = ?").use { stmt ->
                     stmt.setInt(1, createdItemStateId!!)
                     stmt.executeQuery().use { rs ->
                         rs.next()
                         assertEquals(0, rs.getInt(1), "Ungeared item should no longer be worn")
                     }
                 }
-                conn.prepareStatement("SELECT count(*) FROM state.items WHERE id = ?").use { stmt ->
+                conn.prepareStatement("SELECT count(*) FROM realm_silvermere.items WHERE id = ?").use { stmt ->
                     stmt.setInt(1, deletedItemStateId!!)
                     stmt.executeQuery().use { rs ->
                         rs.next()
@@ -260,7 +260,7 @@ class RealmAndSchemaIntegrationTest {
         } finally {
             dataSourceProvider.getConnection().use { conn ->
                 createdItemStateId?.let { id ->
-                    conn.prepareStatement("DELETE FROM state.items WHERE id = ?").use { stmt ->
+                    conn.prepareStatement("DELETE FROM realm_silvermere.items WHERE id = ?").use { stmt ->
                         stmt.setInt(1, id)
                         stmt.executeUpdate()
                     }

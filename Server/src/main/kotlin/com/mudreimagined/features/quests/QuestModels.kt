@@ -178,6 +178,7 @@ data class PlayerQuestProgress(
     val startedAtEpochMs: Long,
     val completedAtEpochMs: Long? = null,
     val objectives: Map<Int, PlayerObjectiveProgress> = emptyMap(),
+    val realmSchema: String? = null,
 ) {
     /** Returns `true` if every objective in [quest] is completed. */
     fun areAllObjectivesCompleted(quest: QuestDefinition): Boolean =

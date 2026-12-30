@@ -170,6 +170,7 @@ class SysopCommandServiceTest {
         override fun applyLiveContentUpdate(
             defaultGraveyardMapId: Int,
             defaultGraveyardRoomId: Int,
+            realmSchema: String?,
         ): LiveContentUpdateReport {
             liveUpdateCalls += 1
             return LiveContentUpdateReport(
@@ -184,7 +185,7 @@ class SysopCommandServiceTest {
             )
         }
 
-        override fun getRealmStatus(): RealmStatusReport =
+        override fun getRealmStatus(realmSchema: String?): RealmStatusReport =
             RealmStatusReport(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
     }
 

@@ -1,5 +1,6 @@
 package com.mudreimagined.features.social.gang
 
+import com.mudreimagined.features.realm.RealmSchemaResolver
 import com.mudreimagined.shared.database.DataSourceProvider
 import java.sql.Connection
 import java.sql.Timestamp
@@ -139,14 +140,26 @@ class InMemoryGangRepository : GangRepository {
 }
 
 /**
- * PostgreSQL-backed [GangRepository] operating on `state.gangs` and `state.gang_members`
- * (requires migration `V005__gang_ranks_and_social.sql`).
+ * PostgreSQL-backed [GangRepository] dynamically resolving per-realm `<realm_schema>.gangs`
+ * and `<realm_schema>.gang_members` via [RealmSchemaResolver].
  *
  * @param dataSourceProvider Shared HikariCP data source provider.
+ * @param realmSchemaResolver Dynamic resolver mapping players/realms to their PostgreSQL schema.
  */
 class PostgresGangRepository(
     private val dataSourceProvider: DataSourceProvider,
+    private val realmSchemaResolver: RealmSchemaResolver? = null,
 ) : GangRepository {
+
+    private val gangSchemaCache = ConcurrentHashMap<Int, String>()
+
+    private fun resolveForPlayer(playerId: Int): String =
+        realmSchemaResolver?.resolveSchemaForPlayer(playerId)
+            ?: RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA
+
+    private fun allSchemas(): List<String> =
+        realmSchemaResolver?.allActiveRealmSchemas()
+            ?: listOf(RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA)
 
     override fun createGang(
         name: String,
@@ -155,12 +168,13 @@ class PostgresGangRepository(
         createdAtEpochMs: Long,
     ): Gang {
         val leaderId = parseNumericPlayerId(leaderPlayerKey)
+        val schema = resolveForPlayer(leaderId)
         val createdTimestamp = Timestamp.from(Instant.ofEpochMilli(createdAtEpochMs))
 
         dataSourceProvider.getConnection().use { conn ->
             conn.autoCommit = false
             try {
-                val gangId = conn.prepareStatement(SQL_INSERT_GANG).use { stmt ->
+                val gangId = conn.prepareStatement(sqlInsertGang(schema)).use { stmt ->
                     stmt.setString(1, name)
                     stmt.setLong(2, INITIAL_EXPERIENCE)
                     stmt.setInt(3, leaderId)
@@ -171,7 +185,7 @@ class PostgresGangRepository(
                     }
                 }
 
-                conn.prepareStatement(SQL_INSERT_MEMBER).use { stmt ->
+                conn.prepareStatement(sqlInsertMember(schema)).use { stmt ->
                     stmt.setInt(1, gangId)
                     stmt.setInt(2, leaderId)
                     stmt.setTimestamp(3, createdTimestamp)
@@ -181,6 +195,7 @@ class PostgresGangRepository(
                 }
 
                 conn.commit()
+                gangSchemaCache[gangId] = schema
                 return Gang(
                     id = gangId,
                     name = name,
@@ -208,34 +223,51 @@ class PostgresGangRepository(
 
     override fun findGangById(gangId: Int): Gang? =
         dataSourceProvider.getConnection().use { conn ->
-            loadGangById(conn, gangId)
+            gangSchemaCache[gangId]?.let { cached ->
+                return@use loadGangById(conn, cached, gangId)
+            }
+            for (schema in allSchemas()) {
+                val found = loadGangById(conn, schema, gangId)
+                if (found != null) {
+                    gangSchemaCache[gangId] = schema
+                    return@use found
+                }
+            }
+            null
         }
 
     override fun findGangByName(name: String): Gang? =
         dataSourceProvider.getConnection().use { conn ->
-            val gangId = conn.prepareStatement(SQL_FIND_GANG_ID_BY_NAME).use { stmt ->
-                stmt.setString(1, name.trim())
-                stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
-            } ?: return@use null
-            loadGangById(conn, gangId)
+            for (schema in allSchemas()) {
+                val gangId = conn.prepareStatement(sqlFindGangIdByName(schema)).use { stmt ->
+                    stmt.setString(1, name.trim())
+                    stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
+                }
+                if (gangId != null) {
+                    return@use loadGangById(conn, schema, gangId)
+                }
+            }
+            null
         }
 
     override fun findGangByMember(playerKey: String): Gang? {
         val playerId = playerKey.toIntOrNull() ?: return null
+        val schema = resolveForPlayer(playerId)
         return dataSourceProvider.getConnection().use { conn ->
-            val gangId = conn.prepareStatement(SQL_FIND_GANG_ID_BY_MEMBER).use { stmt ->
+            val gangId = conn.prepareStatement(sqlFindGangIdByMember(schema)).use { stmt ->
                 stmt.setInt(1, playerId)
                 stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
             } ?: return@use null
-            loadGangById(conn, gangId)
+            loadGangById(conn, schema, gangId)
         }
     }
 
     override fun addMember(gangId: Int, member: GangMember): Gang? {
         val playerId = parseNumericPlayerId(member.playerKey)
+        val schema = resolveForPlayer(playerId)
         val inviterId = member.invitedByPlayerKey?.toIntOrNull()
         dataSourceProvider.getConnection().use { conn ->
-            conn.prepareStatement(SQL_INSERT_MEMBER).use { stmt ->
+            conn.prepareStatement(sqlInsertMember(schema)).use { stmt ->
                 stmt.setInt(1, gangId)
                 stmt.setInt(2, playerId)
                 stmt.setTimestamp(3, Timestamp.from(Instant.ofEpochMilli(member.joinedAtEpochMs)))
@@ -243,62 +275,74 @@ class PostgresGangRepository(
                 stmt.setString(5, member.rank.name)
                 stmt.executeUpdate()
             }
-            return loadGangById(conn, gangId)
+            return loadGangById(conn, schema, gangId)
         }
     }
 
     override fun removeMember(gangId: Int, playerKey: String): Gang? {
         val playerId = parseNumericPlayerId(playerKey)
+        val schema = resolveForPlayer(playerId)
         dataSourceProvider.getConnection().use { conn ->
-            conn.prepareStatement(SQL_DELETE_MEMBER).use { stmt ->
+            conn.prepareStatement(sqlDeleteMember(schema)).use { stmt ->
                 stmt.setInt(1, gangId)
                 stmt.setInt(2, playerId)
                 stmt.executeUpdate()
             }
-            return loadGangById(conn, gangId)
+            return loadGangById(conn, schema, gangId)
         }
     }
 
     override fun updateMemberRank(gangId: Int, playerKey: String, newRank: GangRank): Gang? {
         val playerId = parseNumericPlayerId(playerKey)
+        val schema = resolveForPlayer(playerId)
         dataSourceProvider.getConnection().use { conn ->
-            conn.prepareStatement(SQL_UPDATE_MEMBER_RANK).use { stmt ->
+            conn.prepareStatement(sqlUpdateMemberRank(schema)).use { stmt ->
                 stmt.setString(1, newRank.name)
                 stmt.setInt(2, gangId)
                 stmt.setInt(3, playerId)
                 stmt.executeUpdate()
             }
-            return loadGangById(conn, gangId)
+            return loadGangById(conn, schema, gangId)
         }
     }
 
     override fun updateLeader(gangId: Int, newLeaderPlayerKey: String): Gang? {
         val newLeaderId = parseNumericPlayerId(newLeaderPlayerKey)
+        val schema = resolveForPlayer(newLeaderId)
         dataSourceProvider.getConnection().use { conn ->
-            conn.prepareStatement(SQL_UPDATE_GANG_LEADER).use { stmt ->
+            conn.prepareStatement(sqlUpdateGangLeader(schema)).use { stmt ->
                 stmt.setInt(1, newLeaderId)
                 stmt.setInt(2, gangId)
                 stmt.executeUpdate()
             }
-            return loadGangById(conn, gangId)
+            return loadGangById(conn, schema, gangId)
         }
     }
 
     override fun deleteGang(gangId: Int): Boolean =
         dataSourceProvider.getConnection().use { conn ->
-            conn.prepareStatement(SQL_DELETE_GANG).use { stmt ->
-                stmt.setInt(1, gangId)
-                stmt.executeUpdate() > 0
+            val cached = gangSchemaCache.remove(gangId)
+            if (cached != null) {
+                return@use conn.prepareStatement(sqlDeleteGang(cached)).use { stmt ->
+                    stmt.setInt(1, gangId)
+                    stmt.executeUpdate() > 0
+                }
+            }
+            allSchemas().any { schema ->
+                conn.prepareStatement(sqlDeleteGang(schema)).use { stmt ->
+                    stmt.setInt(1, gangId)
+                    stmt.executeUpdate() > 0
+                }
             }
         }
 
-    private fun loadGangById(conn: Connection, gangId: Int): Gang? {
+    private fun loadGangById(conn: Connection, schema: String, gangId: Int): Gang? {
         var name: String? = null
         var experience = INITIAL_EXPERIENCE
         var leaderPlayerKey = ""
         var createdAtMs = 0L
 
-        conn.prepareStatement(SQL_SELECT_GANG_BY_ID).use { stmt ->
+        conn.prepareStatement(sqlSelectGangById(schema)).use { stmt ->
             stmt.setInt(1, gangId)
             stmt.executeQuery().use { rs ->
                 if (!rs.next()) return null
@@ -310,7 +354,7 @@ class PostgresGangRepository(
         }
 
         val members = mutableListOf<GangMember>()
-        conn.prepareStatement(SQL_SELECT_GANG_MEMBERS).use { stmt ->
+        conn.prepareStatement(sqlSelectGangMembers(schema)).use { stmt ->
             stmt.setInt(1, gangId)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
@@ -349,54 +393,48 @@ class PostgresGangRepository(
     companion object {
         private const val INITIAL_EXPERIENCE = 0L
 
-        private const val SQL_INSERT_GANG = """
-            INSERT INTO state.gangs (name, experience, leader_player_id, created_at)
+        private fun sqlInsertGang(schema: String) = """
+            INSERT INTO $schema.gangs (name, experience, leader_player_id, created_at)
             VALUES (?, ?, ?, ?)
             RETURNING id
-        """
+        """.trimIndent()
 
-        private const val SQL_INSERT_MEMBER = """
-            INSERT INTO state.gang_members (gang_id, player_id, joined_at, invited_by_player_id, rank)
+        private fun sqlInsertMember(schema: String) = """
+            INSERT INTO $schema.gang_members (gang_id, player_id, joined_at, invited_by_player_id, rank)
             VALUES (?, ?, ?, ?, ?)
-        """
+        """.trimIndent()
 
-        private const val SQL_SELECT_GANG_BY_ID = """
+        private fun sqlSelectGangById(schema: String) = """
             SELECT id, name, experience, leader_player_id, created_at
-            FROM state.gangs
+            FROM $schema.gangs
             WHERE id = ?
-        """
+        """.trimIndent()
 
-        private const val SQL_SELECT_GANG_MEMBERS = """
+        private fun sqlSelectGangMembers(schema: String) = """
             SELECT gm.player_id, gm.joined_at, gm.invited_by_player_id, gm.rank,
                    COALESCE(p.first_name, 'Player#' || gm.player_id::text) AS player_name
-            FROM state.gang_members gm
-            LEFT JOIN state.players p ON p.id = gm.player_id
+            FROM $schema.gang_members gm
+            LEFT JOIN $schema.players p ON p.id = gm.player_id
             WHERE gm.gang_id = ?
             ORDER BY gm.joined_at ASC
-        """
+        """.trimIndent()
 
-        private const val SQL_FIND_GANG_ID_BY_NAME = """
-            SELECT id FROM state.gangs WHERE lower(name) = lower(?) LIMIT 1
-        """
+        private fun sqlFindGangIdByName(schema: String) =
+            "SELECT id FROM $schema.gangs WHERE lower(name) = lower(?) LIMIT 1"
 
-        private const val SQL_FIND_GANG_ID_BY_MEMBER = """
-            SELECT gang_id FROM state.gang_members WHERE player_id = ? LIMIT 1
-        """
+        private fun sqlFindGangIdByMember(schema: String) =
+            "SELECT gang_id FROM $schema.gang_members WHERE player_id = ? LIMIT 1"
 
-        private const val SQL_DELETE_MEMBER = """
-            DELETE FROM state.gang_members WHERE gang_id = ? AND player_id = ?
-        """
+        private fun sqlDeleteMember(schema: String) =
+            "DELETE FROM $schema.gang_members WHERE gang_id = ? AND player_id = ?"
 
-        private const val SQL_UPDATE_MEMBER_RANK = """
-            UPDATE state.gang_members SET rank = ? WHERE gang_id = ? AND player_id = ?
-        """
+        private fun sqlUpdateMemberRank(schema: String) =
+            "UPDATE $schema.gang_members SET rank = ? WHERE gang_id = ? AND player_id = ?"
 
-        private const val SQL_UPDATE_GANG_LEADER = """
-            UPDATE state.gangs SET leader_player_id = ? WHERE id = ?
-        """
+        private fun sqlUpdateGangLeader(schema: String) =
+            "UPDATE $schema.gangs SET leader_player_id = ? WHERE id = ?"
 
-        private const val SQL_DELETE_GANG = """
-            DELETE FROM state.gangs WHERE id = ?
-        """
+        private fun sqlDeleteGang(schema: String) =
+            "DELETE FROM $schema.gangs WHERE id = ?"
     }
 }

@@ -13,6 +13,9 @@ data class RealmGenerationOptions(
     val resetPlayersToSpawn: Boolean = true,
     val defaultSpawnMapId: Int = DEFAULT_SPAWN_MAP_ID,
     val defaultSpawnRoomId: Int = DEFAULT_SPAWN_ROOM_ID,
+    val realmId: Int? = null,
+    val realmSlug: String? = null,
+    val realmSchema: String? = null,
 ) {
     companion object {
         const val DEFAULT_SPAWN_MAP_ID = 1

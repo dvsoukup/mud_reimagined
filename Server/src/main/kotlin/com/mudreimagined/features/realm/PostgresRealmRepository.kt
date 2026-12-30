@@ -12,7 +12,32 @@ import java.sql.Connection
 class PostgresRealmRepository(
     private val dataSourceProvider: DataSourceProvider,
     private val importScriptPath: Path = Path.of("Database", "scripts", "import_to_content.sql"),
+    private val realmSchemaResolver: RealmSchemaResolver? = null,
 ) : RealmRepository {
+
+    private fun resolveTargetSchema(
+        realmId: Int? = null,
+        realmSlug: String? = null,
+        explicitSchema: String? = null,
+    ): String {
+        val resolver = realmSchemaResolver
+        return when {
+            !explicitSchema.isNullOrBlank() ->
+                resolver?.validateSchemaName(explicitSchema) ?: validateFallbackSchema(explicitSchema)
+            realmId != null && resolver != null -> resolver.resolveSchemaForRealmId(realmId)
+            !realmSlug.isNullOrBlank() && resolver != null -> resolver.resolveSchemaForRealmSlug(realmSlug)
+            resolver != null -> resolver.defaultRealmSchema()
+            else -> RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA
+        }
+    }
+
+    private fun validateFallbackSchema(schema: String): String {
+        val trimmed = schema.trim()
+        require(RealmSchemaResolver.VALID_SCHEMA_NAME_REGEX.matches(trimmed)) {
+            "Invalid PostgreSQL realm schema name: '$schema'."
+        }
+        return trimmed
+    }
 
     companion object {
         private const val ROOM_FLOOR_LOCATION_TYPE = 1
@@ -70,11 +95,16 @@ class PostgresRealmRepository(
      * Performs a transactional fresh realm hydration (F-036.1):
      * - Preserves `global.accounts`
      * - Closes active realm sessions cleanly
-     * - Rebuilds `state.rooms`, `state.room_currencies`, `state.shops`, `state.mobs`,
-     *   `state.mob_currencies`, and `state.items` (room-placed items) from `content.*`
-     * - Optionally resets existing `state.players` to starter spawn & full vitals
+     * - Rebuilds `$schema.rooms`, `$schema.room_currencies`, `$schema.shops`, `$schema.mobs`,
+     *   `$schema.mob_currencies`, and `$schema.items` (room-placed items) from `content.*`
+     * - Optionally resets existing `$schema.players` to starter spawn & full vitals
      */
     override fun generateFreshRealm(options: RealmGenerationOptions): RealmGenerationReport {
+        val schema = resolveTargetSchema(
+            realmId = options.realmId,
+            realmSlug = options.realmSlug,
+            explicitSchema = options.realmSchema,
+        )
         val importReport = if (options.runImportPipeline) runImportToContentPipeline() else null
 
         dataSourceProvider.getConnection().use { conn ->
@@ -82,27 +112,36 @@ class PostgresRealmRepository(
             try {
                 val preservedAccounts = queryCount(conn, "SELECT count(*) FROM global.accounts")
 
-                // Close any active realm sessions cleanly before rebuilding world state
-                conn.createStatement().use { stmt ->
-                    stmt.executeUpdate(
-                        """
-                        UPDATE global.account_sessions
-                        SET player_id = NULL, disconnected_at = COALESCE(disconnected_at, now())
-                        WHERE disconnected_at IS NULL OR player_id IS NOT NULL
-                        """.trimIndent(),
+                // Close active realm sessions ONLY for the target realm being refreshed (other realms stay untouched)
+                conn.prepareStatement(
+                    """
+                    UPDATE global.account_sessions s
+                    SET player_id = NULL, disconnected_at = COALESCE(s.disconnected_at, now())
+                    WHERE s.player_id IN (
+                        SELECT pr.player_id
+                        FROM global.player_realms pr
+                        JOIN global.realms r ON r.id = pr.realm_id
+                        WHERE r.schema_name = ?
                     )
-                    // Clear ephemeral world & combat state while keeping global.accounts intact
-                    stmt.executeUpdate("DELETE FROM state.corpse_currencies")
-                    stmt.executeUpdate("DELETE FROM state.corpses")
-                    stmt.executeUpdate("DELETE FROM state.deaths")
-                    stmt.executeUpdate("DELETE FROM state.gossips")
-                    stmt.executeUpdate("DELETE FROM state.mob_currencies")
-                    stmt.executeUpdate("DELETE FROM state.mobs")
-                    stmt.executeUpdate("DELETE FROM state.room_currencies")
-                    stmt.executeUpdate("DELETE FROM state.rooms")
-                    stmt.executeUpdate("DELETE FROM state.shops")
-                    stmt.executeUpdate("DELETE FROM state.player_worn_items")
-                    stmt.executeUpdate("DELETE FROM state.items")
+                    """.trimIndent(),
+                ).use { stmt ->
+                    stmt.setString(1, schema)
+                    stmt.executeUpdate()
+                }
+
+                // Clear ephemeral world & combat state for THIS realm only while keeping global.accounts and other realms intact
+                conn.createStatement().use { stmt ->
+                    stmt.executeUpdate("DELETE FROM $schema.corpse_currencies")
+                    stmt.executeUpdate("DELETE FROM $schema.corpses")
+                    stmt.executeUpdate("DELETE FROM $schema.deaths")
+                    stmt.executeUpdate("DELETE FROM $schema.gossips")
+                    stmt.executeUpdate("DELETE FROM $schema.mob_currencies")
+                    stmt.executeUpdate("DELETE FROM $schema.mobs")
+                    stmt.executeUpdate("DELETE FROM $schema.room_currencies")
+                    stmt.executeUpdate("DELETE FROM $schema.rooms")
+                    stmt.executeUpdate("DELETE FROM $schema.shops")
+                    stmt.executeUpdate("DELETE FROM $schema.player_worn_items")
+                    stmt.executeUpdate("DELETE FROM $schema.items")
                 }
 
                 // Refresh existing players to fresh realm spawn while preserving their account linkage
@@ -114,7 +153,7 @@ class PostgresRealmRepository(
                     )
                     conn.prepareStatement(
                         """
-                        UPDATE state.players
+                        UPDATE $schema.players
                         SET map_id = ?,
                             room_id = ?,
                             lives = ?,
@@ -130,11 +169,11 @@ class PostgresRealmRepository(
                     0
                 }
 
-                // 1. Hydrate state.rooms from content.rooms
+                // 1. Hydrate $schema.rooms from content.rooms
                 val hydratedRooms = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        INSERT INTO state.rooms (id, room_id, shop_id)
+                        INSERT INTO $schema.rooms (id, room_id, shop_id)
                         SELECT r.id, r.id, r.shop_number
                         FROM content.rooms r
                         ORDER BY r.id
@@ -142,24 +181,24 @@ class PostgresRealmRepository(
                     )
                 }
 
-                // 2. Hydrate state.room_currencies from content.room_hidden_currencies
+                // 2. Hydrate $schema.room_currencies from content.room_hidden_currencies
                 val hydratedRoomCurrencies = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        INSERT INTO state.room_currencies (room_state_id, currency_type, is_hidden, amount)
+                        INSERT INTO $schema.room_currencies (room_state_id, currency_type, is_hidden, amount)
                         SELECT sr.id, rhc.currency_type, true, rhc.amount::bigint
                         FROM content.room_hidden_currencies rhc
-                        JOIN state.rooms sr ON sr.room_id = rhc.room_id
+                        JOIN $schema.rooms sr ON sr.room_id = rhc.room_id
                         WHERE rhc.amount > 0
                         """.trimIndent(),
                     )
                 }
 
-                // 3. Hydrate state.shops from content.shops
+                // 3. Hydrate $schema.shops from content.shops
                 val hydratedShops = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        INSERT INTO state.shops (shop_type_id)
+                        INSERT INTO $schema.shops (shop_type_id)
                         SELECT s.id
                         FROM content.shops s
                         ORDER BY s.id
@@ -167,11 +206,11 @@ class PostgresRealmRepository(
                     )
                 }
 
-                // 4. Hydrate permanent NPCs into state.mobs from content.rooms + content.monsters
+                // 4. Hydrate permanent NPCs into $schema.mobs from content.rooms + content.monsters
                 val hydratedMobs = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        INSERT INTO state.mobs (
+                        INSERT INTO $schema.mobs (
                             monster_id, map_id, room_id, home_map_id, home_room_id, current_hp, killed_at, name_modifier
                         )
                         SELECT
@@ -184,30 +223,30 @@ class PostgresRealmRepository(
                     )
                 }
 
-                // 5. Hydrate state.mob_currencies from content.monster_currencies
+                // 5. Hydrate $schema.mob_currencies from content.monster_currencies
                 val hydratedMobCurrencies = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        INSERT INTO state.mob_currencies (mob_id, currency_type, amount)
+                        INSERT INTO $schema.mob_currencies (mob_id, currency_type, amount)
                         SELECT sm.id, mc.currency_type, mc.amount::bigint
-                        FROM state.mobs sm
+                        FROM $schema.mobs sm
                         JOIN content.monster_currencies mc ON mc.monster_id = sm.monster_id
                         WHERE mc.amount > 0
                         """.trimIndent(),
                     )
                 }
 
-                // 6. Hydrate placed ground items into state.items from content.room_placed_items
+                // 6. Hydrate placed ground items into $schema.items from content.room_placed_items
                 val hydratedGroundItems = conn.prepareStatement(
                     """
-                    INSERT INTO state.items (
+                    INSERT INTO $schema.items (
                         item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
                     )
                     SELECT
                         ci.id, GREATEST(ci.uses, 0), ?, sr.id, 0, false
                     FROM content.room_placed_items rpi
                     JOIN content.rooms cr ON cr.map_number = rpi.map_number AND cr.room_number = rpi.room_number
-                    JOIN state.rooms sr ON sr.room_id = cr.id
+                    JOIN $schema.rooms sr ON sr.room_id = cr.id
                     JOIN content.items ci ON ci.id = rpi.item_id
                     """.trimIndent(),
                 ).use { stmt ->
@@ -243,27 +282,29 @@ class PostgresRealmRepository(
     override fun applyLiveContentUpdate(
         defaultGraveyardMapId: Int,
         defaultGraveyardRoomId: Int,
+        realmSchema: String?,
     ): LiveContentUpdateReport {
+        val schema = resolveTargetSchema(explicitSchema = realmSchema)
         dataSourceProvider.getConnection().use { conn ->
             conn.autoCommit = false
             try {
-                // 1. Add state.rooms for newly added content.rooms
+                // 1. Add $schema.rooms for newly added content.rooms
                 val roomsAdded = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        INSERT INTO state.rooms (id, room_id, shop_id)
+                        INSERT INTO $schema.rooms (id, room_id, shop_id)
                         SELECT cr.id, cr.id, cr.shop_number
                         FROM content.rooms cr
-                        WHERE NOT EXISTS (SELECT 1 FROM state.rooms sr WHERE sr.room_id = cr.id)
+                        WHERE NOT EXISTS (SELECT 1 FROM $schema.rooms sr WHERE sr.room_id = cr.id)
                         """.trimIndent(),
                     )
                 }
 
-                // Sync shop_id on existing state.rooms if content.rooms.shop_number changed
+                // Sync shop_id on existing $schema.rooms if content.rooms.shop_number changed
                 conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        UPDATE state.rooms sr
+                        UPDATE $schema.rooms sr
                         SET shop_id = cr.shop_number
                         FROM content.rooms cr
                         WHERE sr.room_id = cr.id AND sr.shop_id <> cr.shop_number
@@ -271,11 +312,11 @@ class PostgresRealmRepository(
                     )
                 }
 
-                // Remove any state.rooms whose content room no longer exists
+                // Remove any $schema.rooms whose content room no longer exists
                 val roomsRemoved = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        DELETE FROM state.rooms sr
+                        DELETE FROM $schema.rooms sr
                         WHERE NOT EXISTS (SELECT 1 FROM content.rooms cr WHERE cr.id = sr.room_id)
                         """.trimIndent(),
                     )
@@ -285,17 +326,17 @@ class PostgresRealmRepository(
                 val shopsAdded = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        INSERT INTO state.shops (shop_type_id)
+                        INSERT INTO $schema.shops (shop_type_id)
                         SELECT cs.id
                         FROM content.shops cs
-                        WHERE NOT EXISTS (SELECT 1 FROM state.shops ss WHERE ss.shop_type_id = cs.id)
+                        WHERE NOT EXISTS (SELECT 1 FROM $schema.shops ss WHERE ss.shop_type_id = cs.id)
                         """.trimIndent(),
                     )
                 }
                 val shopsRemoved = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        DELETE FROM state.shops ss
+                        DELETE FROM $schema.shops ss
                         WHERE NOT EXISTS (SELECT 1 FROM content.shops cs WHERE cs.id = ss.shop_type_id)
                         """.trimIndent(),
                     )
@@ -305,7 +346,7 @@ class PostgresRealmRepository(
                 val mobsRemoved = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        DELETE FROM state.mobs sm
+                        DELETE FROM $schema.mobs sm
                         WHERE NOT EXISTS (SELECT 1 FROM content.monsters cm WHERE cm.id = sm.monster_id)
                            OR NOT EXISTS (
                                SELECT 1 FROM content.rooms cr
@@ -317,7 +358,7 @@ class PostgresRealmRepository(
                 val npcsSpawned = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
                         """
-                        INSERT INTO state.mobs (
+                        INSERT INTO $schema.mobs (
                             monster_id, map_id, room_id, home_map_id, home_room_id, current_hp, killed_at, name_modifier
                         )
                         SELECT
@@ -327,7 +368,7 @@ class PostgresRealmRepository(
                         JOIN content.monsters cm ON cm.id = cr.perm_npc_id
                         WHERE cr.perm_npc_id > 0
                           AND NOT EXISTS (
-                              SELECT 1 FROM state.mobs sm
+                              SELECT 1 FROM $schema.mobs sm
                               WHERE sm.monster_id = cm.id
                                 AND sm.home_map_id = cr.map_number
                                 AND sm.home_room_id = cr.room_number
@@ -337,10 +378,10 @@ class PostgresRealmRepository(
                 }
 
                 // 4. F-036.3 Player Room Reconciliation: divert players in invalid/removed rooms to nearest graveyard
-                val playersDiverted = reconcileDisplacedPlayers(conn, defaultGraveyardMapId, defaultGraveyardRoomId)
+                val playersDiverted = reconcileDisplacedPlayers(conn, schema, defaultGraveyardMapId, defaultGraveyardRoomId)
 
                 // 5. F-036.3 Item Reconciliation: remove deleted items, ungear incompatible worn items, clamp uses
-                val itemsReconciled = reconcileItemsAndEquipment(conn)
+                val itemsReconciled = reconcileItemsAndEquipment(conn, schema)
 
                 conn.commit()
                 return LiveContentUpdateReport(
@@ -363,17 +404,18 @@ class PostgresRealmRepository(
     }
 
     /**
-     * Returns current counts across `state.*` and normalized `content.*` tables.
+     * Returns current counts across `$schema.*` and normalized `content.*` tables.
      */
-    override fun getRealmStatus(): RealmStatusReport {
+    override fun getRealmStatus(realmSchema: String?): RealmStatusReport {
+        val schema = resolveTargetSchema(explicitSchema = realmSchema)
         dataSourceProvider.getConnection().use { conn ->
             return RealmStatusReport(
                 accountsCount = queryCount(conn, "SELECT count(*) FROM global.accounts"),
-                playersCount = queryCount(conn, "SELECT count(*) FROM state.players"),
-                stateRoomsCount = queryCount(conn, "SELECT count(*) FROM state.rooms"),
-                stateMobsCount = queryCount(conn, "SELECT count(*) FROM state.mobs"),
-                stateItemsCount = queryCount(conn, "SELECT count(*) FROM state.items"),
-                stateShopsCount = queryCount(conn, "SELECT count(*) FROM state.shops"),
+                playersCount = queryCount(conn, "SELECT count(*) FROM $schema.players"),
+                stateRoomsCount = queryCount(conn, "SELECT count(*) FROM $schema.rooms"),
+                stateMobsCount = queryCount(conn, "SELECT count(*) FROM $schema.mobs"),
+                stateItemsCount = queryCount(conn, "SELECT count(*) FROM $schema.items"),
+                stateShopsCount = queryCount(conn, "SELECT count(*) FROM $schema.shops"),
                 contentRoomsCount = queryCount(conn, "SELECT count(*) FROM content.rooms"),
                 contentSpellsCount = queryCount(conn, "SELECT count(*) FROM content.spells"),
                 contentAbilitiesCount = queryCount(conn, "SELECT count(*) FROM content.abilities"),
@@ -387,6 +429,7 @@ class PostgresRealmRepository(
 
     private fun reconcileDisplacedPlayers(
         conn: Connection,
+        schema: String,
         defaultGraveyardMapId: Int,
         defaultGraveyardRoomId: Int,
     ): List<PlayerDiversion> {
@@ -396,7 +439,7 @@ class PostgresRealmRepository(
         conn.prepareStatement(
             """
             SELECT p.id, p.first_name, p.map_id, p.room_id
-            FROM state.players p
+            FROM $schema.players p
             WHERE NOT EXISTS (
                 SELECT 1 FROM content.rooms cr
                 WHERE cr.map_number = p.map_id AND cr.room_number = p.room_id
@@ -430,7 +473,7 @@ class PostgresRealmRepository(
                 defaultGraveyardRoomId,
             )
             conn.prepareStatement(
-                "UPDATE state.players SET map_id = ?, room_id = ?, updated_at = now() WHERE id = ?",
+                "UPDATE $schema.players SET map_id = ?, room_id = ?, updated_at = now() WHERE id = ?",
             ).use { stmt ->
                 stmt.setInt(1, gyMap)
                 stmt.setInt(2, gyRoom)
@@ -489,16 +532,16 @@ class PostgresRealmRepository(
         return Triple(validMap, validRoom, "Sanctuary ($validMap/$validRoom)")
     }
 
-    private fun reconcileItemsAndEquipment(conn: Connection): List<ItemReconciliationEntry> {
+    private fun reconcileItemsAndEquipment(conn: Connection, schema: String): List<ItemReconciliationEntry> {
         val entries = mutableListOf<ItemReconciliationEntry>()
 
-        // 1. Remove state.items whose content.items template was deleted
+        // 1. Remove $schema.items whose content.items template was deleted
         val deletedItemIds = mutableListOf<Int>()
         conn.prepareStatement(
             """
             SELECT si.id, si.item_type_id, w.player_id
-            FROM state.items si
-            LEFT JOIN state.player_worn_items w ON w.item_id = si.id
+            FROM $schema.items si
+            LEFT JOIN $schema.player_worn_items w ON w.item_id = si.id
             WHERE NOT EXISTS (SELECT 1 FROM content.items ci WHERE ci.id = si.item_type_id)
             """.trimIndent(),
         ).use { stmt ->
@@ -525,7 +568,7 @@ class PostgresRealmRepository(
             conn.createStatement().use { stmt ->
                 stmt.executeUpdate(
                     """
-                    DELETE FROM state.items si
+                    DELETE FROM $schema.items si
                     WHERE NOT EXISTS (SELECT 1 FROM content.items ci WHERE ci.id = si.item_type_id)
                     """.trimIndent(),
                 )
@@ -554,11 +597,11 @@ class PostgresRealmRepository(
                          THEN 'Player strength below updated item requirement'
                     ELSE NULL
                 END AS violation_reason
-            FROM state.player_worn_items w
-            JOIN state.players p ON p.id = w.player_id
-            JOIN state.items si ON si.id = w.item_id
+            FROM $schema.player_worn_items w
+            JOIN $schema.players p ON p.id = w.player_id
+            JOIN $schema.items si ON si.id = w.item_id
             JOIN content.items ci ON ci.id = si.item_type_id
-            LEFT JOIN state.player_stats ps ON ps.player_id = p.id AND ps.stat_key = 'strength'
+            LEFT JOIN $schema.player_stats ps ON ps.player_id = p.id AND ps.stat_key = 'strength'
             """.trimIndent(),
         ).use { stmt ->
             stmt.executeQuery().use { rs ->
@@ -579,7 +622,7 @@ class PostgresRealmRepository(
             }
         }
         if (wornIdsToUngear.isNotEmpty()) {
-            conn.prepareStatement("DELETE FROM state.player_worn_items WHERE id = ?").use { stmt ->
+            conn.prepareStatement("DELETE FROM $schema.player_worn_items WHERE id = ?").use { stmt ->
                 for (wornId in wornIdsToUngear) {
                     stmt.setInt(1, wornId)
                     stmt.addBatch()
@@ -591,7 +634,7 @@ class PostgresRealmRepository(
         // 3. Clamp uses_left on items whose max uses decreased in content.items
         conn.prepareStatement(
             """
-            UPDATE state.items si
+            UPDATE $schema.items si
             SET uses_left = ci.uses
             FROM content.items ci
             WHERE si.item_type_id = ci.id

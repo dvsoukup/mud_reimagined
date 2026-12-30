@@ -67,14 +67,14 @@ class NormalizedDatabaseIntegrationTest {
         val player = playerRepo.findById(1)
         assertNotNull(player, "Migrated player #1 should exist")
         assertEquals("Node", player.firstName)
-        assertEquals(6, player.stats.size, "All 6 primary stats should be in state.player_stats")
+        assertEquals(6, player.stats.size, "All 6 primary stats should be in realm_silvermere.player_stats")
         assertEquals(160, player.stats["strength"])
         assertTrue(player.characteristics.containsKey("gender"))
         assertEquals("m", player.characteristics["gender"])
-        assertEquals(13, player.settings.size, "All 13 migrated settings should be in state.player_settings")
+        assertEquals(13, player.settings.size, "All 13 migrated settings should be in realm_silvermere.player_settings")
         assertEquals("true", player.settings["allow_gossips"]?.value)
-        assertTrue(player.knownSpellIds.isNotEmpty(), "Migrated spells should be in state.player_spells")
-        assertTrue(player.grantedAbilities.isNotEmpty(), "Migrated abilities should be in state.player_granted_abilities")
+        assertTrue(player.knownSpellIds.isNotEmpty(), "Migrated spells should be in realm_silvermere.player_spells")
+        assertTrue(player.grantedAbilities.isNotEmpty(), "Migrated abilities should be in realm_silvermere.player_granted_abilities")
         assertEquals(99L, player.currencies["runic"])
     }
 

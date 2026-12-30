@@ -157,7 +157,7 @@ class PostgresAccountRepository(
     }
 
     override fun countCharacters(accountId: Int): Int {
-        val sql = "SELECT count(*) FROM state.players WHERE account_id = ?"
+        val sql = "SELECT count(*) FROM global.player_realms WHERE account_id = ?"
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
                 stmt.setInt(1, accountId)
@@ -170,46 +170,58 @@ class PostgresAccountRepository(
     }
 
     override fun listCharacters(accountId: Int): List<AccountCharacterSummary> {
-        val sql = """
-            SELECT
-                p.id,
-                p.account_id,
-                p.first_name,
-                p.last_name,
-                p.race_id,
-                p.class_id,
-                p.level,
-                p.map_id,
-                p.room_id,
-                COALESCE(pr.realm_id, ${AccountCharacterSummary.DEFAULT_REALM_ID}) AS realm_id,
-                COALESCE(r.name, '${AccountCharacterSummary.DEFAULT_REALM_NAME}') AS realm_name
-            FROM state.players p
-            LEFT JOIN global.player_realms pr ON pr.player_id = p.id
-            LEFT JOIN global.realms r ON r.id = pr.realm_id
-            WHERE p.account_id = ?
-            ORDER BY p.id
-        """.trimIndent()
         val result = mutableListOf<AccountCharacterSummary>()
         dataSourceProvider.getConnection().use { conn ->
-            conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, accountId)
+            val realms = mutableListOf<Triple<Int, String, String>>()
+            conn.prepareStatement(
+                "SELECT id, name, schema_name FROM global.realms WHERE is_active = true ORDER BY id",
+            ).use { stmt ->
                 stmt.executeQuery().use { rs ->
                     while (rs.next()) {
-                        result.add(
-                            AccountCharacterSummary(
-                                playerId = rs.getInt("id"),
-                                accountId = rs.getInt("account_id"),
-                                firstName = rs.getString("first_name") ?: "",
-                                lastName = rs.getString("last_name") ?: "",
-                                raceId = rs.getInt("race_id"),
-                                classId = rs.getInt("class_id"),
-                                level = rs.getInt("level"),
-                                mapId = rs.getInt("map_id"),
-                                roomId = rs.getInt("room_id"),
-                                realmId = rs.getInt("realm_id"),
-                                realmName = rs.getString("realm_name") ?: AccountCharacterSummary.DEFAULT_REALM_NAME,
-                            ),
-                        )
+                        val schemaName = rs.getString("schema_name")
+                        if (SCHEMA_NAME_REGEX.matches(schemaName)) {
+                            realms.add(Triple(rs.getInt("id"), rs.getString("name"), schemaName))
+                        }
+                    }
+                }
+            }
+
+            for ((realmId, realmName, schemaName) in realms) {
+                val sql = """
+                    SELECT
+                        p.id,
+                        p.account_id,
+                        p.first_name,
+                        p.last_name,
+                        p.race_id,
+                        p.class_id,
+                        p.level,
+                        p.map_id,
+                        p.room_id
+                    FROM $schemaName.players p
+                    WHERE p.account_id = ?
+                    ORDER BY p.id
+                """.trimIndent()
+                conn.prepareStatement(sql).use { stmt ->
+                    stmt.setInt(1, accountId)
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            result.add(
+                                AccountCharacterSummary(
+                                    playerId = rs.getInt("id"),
+                                    accountId = rs.getInt("account_id"),
+                                    firstName = rs.getString("first_name") ?: "",
+                                    lastName = rs.getString("last_name") ?: "",
+                                    raceId = rs.getInt("race_id"),
+                                    classId = rs.getInt("class_id"),
+                                    level = rs.getInt("level"),
+                                    mapId = rs.getInt("map_id"),
+                                    roomId = rs.getInt("room_id"),
+                                    realmId = realmId,
+                                    realmName = realmName,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -370,6 +382,7 @@ class PostgresAccountRepository(
     companion object {
         private const val SQL_STATE_UNIQUE_VIOLATION = "23505"
         private const val SQL_STATE_FOREIGN_KEY_VIOLATION = "23503"
+        private val SCHEMA_NAME_REGEX = Regex("^[a-z][a-z0-9_]*$")
     }
 }
 

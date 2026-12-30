@@ -38,12 +38,13 @@ interface RealmService {
     fun applyLiveContentUpdate(
         defaultGraveyardMapId: Int = RealmGenerationOptions.DEFAULT_SPAWN_MAP_ID,
         defaultGraveyardRoomId: Int = RealmGenerationOptions.DEFAULT_SPAWN_ROOM_ID,
+        realmSchema: String? = null,
     ): LiveContentUpdateReport
 
     /**
-     * Returns current row counts across key `content.*` and `state.*` tables.
+     * Returns current row counts across key `content.*`, `global.*`, and target realm schema tables.
      */
-    fun getRealmStatus(): RealmStatusReport
+    fun getRealmStatus(realmSchema: String? = null): RealmStatusReport
 }
 
 /**
@@ -161,9 +162,10 @@ class DefaultRealmService(
     override fun applyLiveContentUpdate(
         defaultGraveyardMapId: Int,
         defaultGraveyardRoomId: Int,
+        realmSchema: String?,
     ): LiveContentUpdateReport {
-        logger.info("Applying non-destructive live content update...")
-        val report = realmRepository.applyLiveContentUpdate(defaultGraveyardMapId, defaultGraveyardRoomId)
+        logger.info("Applying non-destructive live content update (realmSchema={})...", realmSchema ?: "default")
+        val report = realmRepository.applyLiveContentUpdate(defaultGraveyardMapId, defaultGraveyardRoomId, realmSchema)
         messageCatalog.reload()
         logger.info(
             "Live content update complete: +{} / -{} rooms, +{} / -{} shops, -{} mobs, +{} NPCs, {} players diverted, {} items reconciled",
@@ -182,5 +184,6 @@ class DefaultRealmService(
     /**
      * Returns current `content.*` and `state.*` counts.
      */
-    override fun getRealmStatus(): RealmStatusReport = realmRepository.getRealmStatus()
+    override fun getRealmStatus(realmSchema: String?): RealmStatusReport =
+        realmRepository.getRealmStatus(realmSchema)
 }

@@ -34,7 +34,7 @@ val gameEngineModule = module {
     single { RoomGroundRepository(get()) }
     single<SpellCatalogRepository> { PostgresSpellCatalogRepository(get()) }
     single<CharacterCatalogRepository> { InMemoryCharacterCatalogRepository() }
-    single<PlayerRepository> { PostgresPlayerRepository(get()) }
+    single<PlayerRepository> { PostgresPlayerRepository(get(), getOrNull()) }
     single<MessageCatalogRepository> { PostgresMessageCatalogRepository(get()) }
 
     single { TerminalEmitter(get()) }

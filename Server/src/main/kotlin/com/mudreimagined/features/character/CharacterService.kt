@@ -177,6 +177,7 @@ class DefaultCharacterService(
             accountId = accountId,
             realmId = resolvedRealm.id,
             realmName = resolvedRealm.name,
+            realmSchema = resolvedRealm.schemaName,
         )
         // Newly created account characters always spawn directly in Newhaven (1/1382);
         // in-session rerolls preserve the active room when no accountId is supplied.
@@ -261,6 +262,7 @@ class DefaultCharacterService(
             persistedPlayerId = persisted.id,
             realmId = assignedRealm.id,
             realmName = assignedRealm.name,
+            realmSchema = assignedRealm.schemaName,
         )
         loaded.kills = persisted.kills
         loaded.knownSpellIds.addAll(persisted.knownSpellIds)
@@ -339,7 +341,7 @@ class DefaultCharacterService(
             ignoredPlayerIds = emptySet(),
         )
 
-        runCatching { repo.createPlayer(persisted) }
+        runCatching { repo.createPlayer(persisted, realmId) }
             .getOrNull()
             ?.getOrNull()
             ?.let { saved ->
@@ -366,6 +368,7 @@ class DefaultCharacterService(
         accountId: Int? = null,
         realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
         realmName: String = PlayerCharacter.DEFAULT_REALM_NAME,
+        realmSchema: String = com.mudreimagined.features.realm.RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA,
     ): PlayerCharacter {
         val race = catalog.getRace(raceId) ?: catalog.getRace(DEFAULT_RACE_ID)!!
         val charClass = catalog.getClass(classId) ?: catalog.getClass(DEFAULT_CLASS_ID)!!
@@ -403,6 +406,7 @@ class DefaultCharacterService(
             accountId = accountId,
             realmId = realmId,
             realmName = realmName,
+            realmSchema = realmSchema,
         )
 
         // Grant starter gear and auto-equip wearable pieces
