@@ -126,4 +126,56 @@ class MessageFormatterTest {
         assertEquals("The twisted guard shrieks and falls dead!", MessageFormatter.formatMonsterDeath(catalog, 2, "twisted guard"))
         assertFalse(MessageFormatter.formatMonsterDeath(catalog, 1, "goblin").contains("%d"))
     }
+
+    @Test
+    fun `monster movement formats full direction phrases and inverts arrival direction`() {
+        val catalog = InMemoryMessageCatalogRepository(
+            monsterMessages = listOf(
+                MonsterMessageEntry(
+                    id = 20,
+                    sourceLegacyId = 300,
+                    kind = MonsterMessageKind.MOVEMENT,
+                    enterRoomText = "The %s walks into the room from %s.",
+                    leaveRoomText = "The %s walks out of the room to %s.",
+                    chaseText = "",
+                    deathText = "",
+                ),
+                MonsterMessageEntry(
+                    id = 21,
+                    sourceLegacyId = 301,
+                    kind = MonsterMessageKind.MOVEMENT,
+                    enterRoomText = "The %s glides in from the %s.",
+                    leaveRoomText = "The %s glides out to the %s.",
+                    chaseText = "",
+                    deathText = "",
+                ),
+            ),
+            monsterBindings = listOf(
+                MonsterMessageBinding(10, moveMsgId = 20, deathMsgId = null, attackHitMsgId = null, attackMissMsgId = null, attackDodgeMsgId = null),
+                MonsterMessageBinding(11, moveMsgId = 21, deathMsgId = null, attackHitMsgId = null, attackMissMsgId = null, attackDodgeMsgId = null),
+            ),
+        )
+
+        assertEquals(
+            "The guardsman walks out of the room to the East.",
+            MessageFormatter.formatMonsterMove(catalog, 10, "guardsman", "E", entering = false),
+        )
+        assertEquals(
+            "The guardsman walks into the room from the West.",
+            MessageFormatter.formatMonsterMove(catalog, 10, "guardsman", "E", entering = true),
+        )
+        assertEquals(
+            "The guardsman walks out of the room to above.",
+            MessageFormatter.formatMonsterMove(catalog, 10, "guardsman", "U", entering = false),
+        )
+        assertEquals(
+            "The guardsman walks into the room from below.",
+            MessageFormatter.formatMonsterMove(catalog, 10, "guardsman", "U", entering = true),
+        )
+        // Templates that already include "the %s" must not double the article ("the the East")
+        assertEquals(
+            "The wraith glides out to the East.",
+            MessageFormatter.formatMonsterMove(catalog, 11, "wraith", "E", entering = false),
+        )
+    }
 }

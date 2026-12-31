@@ -9,7 +9,7 @@ namespace MudReimagined.Features.UI;
 /// identity, glossy 3-stop liquid-gradient HP/Mana/XP bars, compact stat pills, active Status
 /// Effects with sources, and a compact Party summary header ready for F-029.5.
 /// </summary>
-public partial class CharacterStatsPanel : PanelContainer
+public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
 {
     /// <summary>Raised whenever <see cref="CharacterStateEvent.Experience"/> increases (F-016.2).</summary>
     public event Action<long>? OnXpGained;
@@ -56,6 +56,7 @@ public partial class CharacterStatsPanel : PanelContainer
     private PartyPanel _partyPanel = null!;
     private long? _lastExperience;
     private string _localPlayerName = "";
+    public Control? DragHandleControl { get; private set; }
 
     /// <summary>Parameterless constructor required by Godot node instantiation.</summary>
     public CharacterStatsPanel() : this(ObsidianGlassStyleFactory.Default) { }
@@ -83,6 +84,7 @@ public partial class CharacterStatsPanel : PanelContainer
 
         // Frosted Pane Header
         var headerRow = _theme.CreatePaneHeader("CHARACTER & PARTY", out var badge, "Lvl 1", ObsidianSpecularAccent.Cyan);
+        DragHandleControl = headerRow;
         _levelBadge = badge!;
         rootVBox.AddChild(headerRow);
 
@@ -138,7 +140,7 @@ public partial class CharacterStatsPanel : PanelContainer
             EnableDamageTrail = true,
             EnableCriticalGlow = true,
         };
-        _hpBar.SetGradient(ObsidianGlassTokens.HpLiquidGradient);
+        _hpBar.SetGradient(_theme.ActivePalette.HpGradient);
         barsBox.AddChild(_hpBar);
 
         _manaBar = new GlassyVitalBar
@@ -146,7 +148,7 @@ public partial class CharacterStatsPanel : PanelContainer
             CustomMinimumSize = new Vector2(0, VitalBarHeightPx),
             EnableDamageTrail = false,
         };
-        _manaBar.SetGradient(ObsidianGlassTokens.ManaLiquidGradient);
+        _manaBar.SetGradient(_theme.ActivePalette.ManaGradient);
         barsBox.AddChild(_manaBar);
 
         _xpBar = new GlassyVitalBar
@@ -154,8 +156,10 @@ public partial class CharacterStatsPanel : PanelContainer
             CustomMinimumSize = new Vector2(0, XpBarHeightPx),
             EnableDamageTrail = false,
         };
-        _xpBar.SetGradient(ObsidianGlassTokens.XpLiquidGradient);
+        _xpBar.SetGradient(_theme.ActivePalette.XpGradient);
         barsBox.AddChild(_xpBar);
+
+        _theme.ThemeChanged += ApplyActiveTheme;
 
         // Thin 1/3-width Movement cooldown bar directly below the XP bar
         var moveOuterRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -561,5 +565,28 @@ public partial class CharacterStatsPanel : PanelContainer
 
             _statusEffectsList.AddChild(badge);
         }
+    }
+
+    public override void _ExitTree()
+    {
+        _theme.ThemeChanged -= ApplyActiveTheme;
+    }
+
+    private void ApplyActiveTheme(UiThemePreset _)
+    {
+        if (!IsInstanceValid(this)) return;
+        var p = _theme.ActivePalette;
+        if (_nameLabel is not null && IsInstanceValid(_nameLabel))
+            _nameLabel.AddThemeColorOverride("font_color", p.TextMain);
+        if (_subLabel is not null && IsInstanceValid(_subLabel))
+            _subLabel.AddThemeColorOverride("font_color", p.TextDim);
+        if (_movementLabel is not null && IsInstanceValid(_movementLabel))
+            _movementLabel.AddThemeColorOverride("font_color", p.TextDim);
+        if (_hpBar is not null && IsInstanceValid(_hpBar))
+            _hpBar.SetGradient(p.HpGradient);
+        if (_manaBar is not null && IsInstanceValid(_manaBar))
+            _manaBar.SetGradient(p.ManaGradient);
+        if (_xpBar is not null && IsInstanceValid(_xpBar))
+            _xpBar.SetGradient(p.XpGradient);
     }
 }

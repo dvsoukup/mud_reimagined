@@ -35,7 +35,7 @@ public partial class TopLeftMenuHub : Control
     private PanelContainer? _devToolsDrawer;
     private Control? _externalButtonBarHost;
     private Control? _attachedDevTools;
-    private HBoxContainer _tabBar = null!;
+    private HFlowContainer _tabBar = null!;
     private Control _tabContentHost = null!;
     private bool _isResizingRight;
     private bool _isResizingBottom;
@@ -62,6 +62,15 @@ public partial class TopLeftMenuHub : Control
     /// <summary>Raised when the user clicks the Logout button to return to character selection.</summary>
     public event Action? LogoutRequested;
 
+    /// <summary>Raised when the user picks a new UI styling theme in the Customize UI tab.</summary>
+    public event Action<UiThemePreset>? ThemeSelected;
+
+    /// <summary>Raised when the user clicks "Reset Default Layout" in the Customize UI tab.</summary>
+    public event Action? ResetLayoutRequested;
+
+    /// <summary>Raised when the user toggles the dashboard card layout lock.</summary>
+    public event Action<bool>? LayoutLockChanged;
+
     /// <summary>Built-in Currency tab (F-038.2).</summary>
     public CurrencyHubTab CurrencyTab { get; }
 
@@ -76,6 +85,9 @@ public partial class TopLeftMenuHub : Control
 
     /// <summary>Built-in Content Almanac tab (F-038.6 &amp; F-025).</summary>
     public AlmanacHubTab AlmanacTab { get; }
+
+    /// <summary>Built-in Customize UI tab (themes &amp; customizable card grid layout).</summary>
+    public CustomizeUiHubTab CustomizeUiTab { get; }
 
     /// <summary>Whether the hub drawer overlay is currently expanded.</summary>
     public bool IsExpanded => _isExpanded;
@@ -172,12 +184,13 @@ public partial class TopLeftMenuHub : Control
             new AutomationHubTab(ObsidianGlassStyleFactory.Default, new InMemoryAutomationProfileStore()),
             new CalculatorsHubTab(ObsidianGlassStyleFactory.Default),
             new RealmStatsHubTab(ObsidianGlassStyleFactory.Default, new XpRateTracker()),
-            new AlmanacHubTab(ObsidianGlassStyleFactory.Default))
+            new AlmanacHubTab(ObsidianGlassStyleFactory.Default),
+            new CustomizeUiHubTab(ObsidianGlassStyleFactory.Default))
     {
     }
 
     /// <summary>
-    /// Creates the Top-Left Menu Hub with injected Obsidian Glass theme and built-in tabs.
+    /// Creates the Top-Left Menu Hub with injected UI theme and built-in tabs.
     /// </summary>
     public TopLeftMenuHub(
         IObsidianGlassTheme theme,
@@ -185,7 +198,8 @@ public partial class TopLeftMenuHub : Control
         AutomationHubTab automationTab,
         CalculatorsHubTab calculatorsTab,
         RealmStatsHubTab realmStatsTab,
-        AlmanacHubTab almanacTab)
+        AlmanacHubTab almanacTab,
+        CustomizeUiHubTab? customizeUiTab = null)
     {
         _theme = theme;
         CurrencyTab = currencyTab;
@@ -193,6 +207,7 @@ public partial class TopLeftMenuHub : Control
         CalculatorsTab = calculatorsTab;
         RealmStatsTab = realmStatsTab;
         AlmanacTab = almanacTab;
+        CustomizeUiTab = customizeUiTab ?? new CustomizeUiHubTab(theme);
 
         Name = "TopLeftMenuHub";
         MouseFilter = MouseFilterEnum.Ignore;
@@ -203,6 +218,7 @@ public partial class TopLeftMenuHub : Control
         RegisterTab(CalculatorsTab);
         RegisterTab(RealmStatsTab);
         RegisterTab(AlmanacTab);
+        RegisterTab(CustomizeUiTab);
     }
 
     public override void _Ready()
@@ -256,7 +272,7 @@ public partial class TopLeftMenuHub : Control
             tab.View.Visible = active;
             if (_tabButtons.TryGetValue(tab.TabId, out var btn))
             {
-                _theme.StyleButton(btn, primary: active);
+                _theme.StyleTabButton(btn, active: active);
             }
         }
 
@@ -319,6 +335,9 @@ public partial class TopLeftMenuHub : Control
         AutomationTab.ProfileChanged += profile => AutomationProfileChanged?.Invoke(profile);
         RealmStatsTab.CommandRequested += cmd => CommandRequested?.Invoke(cmd);
         AlmanacTab.OnAlmanacSearchRequested += req => OnAlmanacSearchRequested?.Invoke(req);
+        CustomizeUiTab.ThemeSelected += preset => ThemeSelected?.Invoke(preset);
+        CustomizeUiTab.ResetLayoutRequested += () => ResetLayoutRequested?.Invoke();
+        CustomizeUiTab.LayoutLockChanged += locked => LayoutLockChanged?.Invoke(locked);
     }
 
     private void BuildMenuToggleButton()
@@ -546,8 +565,12 @@ public partial class TopLeftMenuHub : Control
         headerRow.AddChild(closeBtn);
         rootVBox.AddChild(headerRow);
 
-        _tabBar = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _tabBar.AddThemeConstantOverride("separation", TabBarGapPx);
+        _tabBar = new HFlowContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _tabBar.AddThemeConstantOverride("h_separation", TabBarGapPx);
+        _tabBar.AddThemeConstantOverride("v_separation", TabBarGapPx);
         rootVBox.AddChild(_tabBar);
 
         rootVBox.AddChild(_theme.CreateDivider());
@@ -687,8 +710,9 @@ public partial class TopLeftMenuHub : Control
             var btn = new Button
             {
                 Text = $"{tab.IconGlyph} {tab.DisplayTitle}",
-                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                FocusMode = FocusModeEnum.None,
             };
+            btn.AddThemeFontSizeOverride("font_size", 11);
             string capturedId = tab.TabId;
             btn.Pressed += () => SelectTab(capturedId);
             _tabButtons[tab.TabId] = btn;
@@ -702,7 +726,7 @@ public partial class TopLeftMenuHub : Control
 
             bool isActive = string.Equals(tab.TabId, _activeTabId, StringComparison.OrdinalIgnoreCase);
             tab.View.Visible = isActive;
-            _theme.StyleButton(btn, primary: isActive);
+            _theme.StyleTabButton(btn, active: isActive);
         }
     }
 }

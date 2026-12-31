@@ -82,6 +82,7 @@ data class SpellDefinition(
     val durationTicks: Int = 0, // 1 tick = 3s medium tick
     val castMessage: String,
     val wearOffMessage: String = "",
+    val statusMessage: String = "",
 )
 
 /**
@@ -96,11 +97,33 @@ data class ActiveSpellEffect(
     val beneficial: Boolean,
     val wearOffMessage: String,
     val sourceName: String = "Self",
+    val statusMessage: String = "",
 ) {
     val remainingSeconds: Int get() = (remainingTicks * SECONDS_PER_MEDIUM_TICK).coerceAtLeast(0)
 
+    /**
+     * Resolves the player-facing status line displayed in the `stat` command output.
+     */
+    fun displayStatusMessage(): String =
+        statusMessage.ifBlank { defaultStatusMessageFor(effectKind, name) }
+
     companion object {
         const val SECONDS_PER_MEDIUM_TICK = 3
+
+        fun defaultStatusMessageFor(effectKind: SpellEffectKind, spellName: String): String = when (effectKind) {
+            SpellEffectKind.BUFF_AC -> "You are protected by $spellName."
+            SpellEffectKind.BUFF_STR -> "You feel unusually strong!"
+            SpellEffectKind.BUFF_HASTE -> "You feel remarkably swift!"
+            SpellEffectKind.BUFF_BLESS -> "You feel blessed!"
+            SpellEffectKind.BUFF_LIGHT -> "A floating orb of light illuminates your way."
+            SpellEffectKind.BUFF_SHIELD -> "You are encased in a protective force shield."
+            SpellEffectKind.BUFF_REGEN -> "Regenerative vitality courses through your body."
+            SpellEffectKind.DEBUFF_POISON -> "You feel sick from poison!"
+            SpellEffectKind.DEBUFF_STUN -> "You are paralyzed and unable to move!"
+            SpellEffectKind.DEBUFF_SLOW -> "Your movements feel sluggish and slow."
+            SpellEffectKind.DEBUFF_BLIND -> "You are blinded by magical darkness!"
+            else -> "You are affected by $spellName."
+        }
     }
 }
 
@@ -200,6 +223,7 @@ class InMemorySpellCatalogRepository : SpellCatalogRepository {
                 durationTicks = 40, // 120s
                 castMessage = "a shimmering barrier of force surrounds",
                 wearOffMessage = "Your arcane shield shimmers and fades away.",
+                statusMessage = "You are protected by a shimmering arcane shield.",
             ),
             SpellDefinition(
                 id = SPELL_CURE_LIGHT, shortName = "cure", name = "Cure Light Wounds", school = MagerySchool.PRIEST,
@@ -216,6 +240,7 @@ class InMemorySpellCatalogRepository : SpellCatalogRepository {
                 durationTicks = 50, // 150s
                 castMessage = "a radiant blessing descends upon",
                 wearOffMessage = "The divine blessing upon you fades.",
+                statusMessage = "You feel blessed!",
             ),
             SpellDefinition(
                 id = SPELL_CURE_POISON, shortName = "cpoi", name = "Cure Poison", school = MagerySchool.PRIEST,
@@ -232,6 +257,7 @@ class InMemorySpellCatalogRepository : SpellCatalogRepository {
                 durationTicks = 30, // 90s
                 castMessage = "crackling momentum accelerates",
                 wearOffMessage = "You feel your movements slow back to normal.",
+                statusMessage = "You feel remarkably swift!",
             ),
             SpellDefinition(
                 id = SPELL_STRENGTH, shortName = "stren", name = "Strength", school = MagerySchool.DRUID,
@@ -241,6 +267,7 @@ class InMemorySpellCatalogRepository : SpellCatalogRepository {
                 durationTicks = 45,
                 castMessage = "primal vigor surges through",
                 wearOffMessage = "Your surge of primal strength subsides.",
+                statusMessage = "You feel unusually strong!",
             ),
             SpellDefinition(
                 id = SPELL_VENOM_STRIKE, shortName = "pois", name = "Venom Strike", school = MagerySchool.DRUID,
@@ -259,6 +286,7 @@ class InMemorySpellCatalogRepository : SpellCatalogRepository {
                 durationTicks = 60, // 180s
                 castMessage = "a floating orb of pale light ignites beside",
                 wearOffMessage = "Your floating orb of light winks out.",
+                statusMessage = "A floating orb of pale light illuminates your way.",
             ),
             SpellDefinition(
                 id = SPELL_HOLY_SMITE, shortName = "smite", name = "Holy Smite", school = MagerySchool.PRIEST,
@@ -275,6 +303,7 @@ class InMemorySpellCatalogRepository : SpellCatalogRepository {
                 durationTicks = 40,
                 castMessage = "an inspiring battle hymn rallies",
                 wearOffMessage = "The echoes of the battle hymn fade away.",
+                statusMessage = "An inspiring battle hymn bolsters your spirit.",
             ),
             SpellDefinition(
                 id = SPELL_KAI_MEND, shortName = "kheal", name = "Kai Mend", school = MagerySchool.KAI,
@@ -291,6 +320,7 @@ class InMemorySpellCatalogRepository : SpellCatalogRepository {
                 durationTicks = 50,
                 castMessage = "thick, iron-hard bark sheaths the skin of",
                 wearOffMessage = "The protective barkskin around you crumbles away.",
+                statusMessage = "Thick, iron-hard bark sheaths your skin.",
             ),
             SpellDefinition(
                 id = SPELL_HAIL_STORM, shortName = "hail", name = "Hail Storm", school = MagerySchool.MAGE,
@@ -348,6 +378,7 @@ class InMemorySpellCatalogRepository : SpellCatalogRepository {
                 durationTicks = 25,
                 castMessage = "verdant vitality flows through",
                 wearOffMessage = "The surge of regenerative vitality fades.",
+                statusMessage = "Verdant vitality courses through your body.",
             ),
             SpellDefinition(
                 id = SPELL_FORCE_SHIELD, shortName = "fshld", name = "Force Shield", school = MagerySchool.MAGE,
@@ -357,6 +388,7 @@ class InMemorySpellCatalogRepository : SpellCatalogRepository {
                 durationTicks = 40,
                 castMessage = "a translucent ward of arcane force encases",
                 wearOffMessage = "Your force shield flickers and collapses.",
+                statusMessage = "You are encased in a translucent force shield.",
             ),
         )
     }

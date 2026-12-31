@@ -9,8 +9,13 @@ import com.mudreimagined.features.character.PersistedPlayer
 import com.mudreimagined.features.character.PlayerSetting
 import com.mudreimagined.features.character.PostgresCharacterCatalogRepository
 import com.mudreimagined.features.character.PostgresPlayerRepository
+import com.mudreimagined.features.magic.MagerySchool
+import com.mudreimagined.features.magic.PostgresSpellCatalogRepository
+import com.mudreimagined.features.magic.SpellCatalogRepository
+import com.mudreimagined.features.magic.SpellDefinition
 import com.mudreimagined.shared.config.ServerConfig
 import com.mudreimagined.shared.database.HikariDataSourceProvider
+import com.mudreimagined.shared.database.PostgresSchemaMigrationRunner
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
@@ -41,6 +46,7 @@ class NormalizedDatabaseIntegrationTest {
         }.getOrDefault(false)
 
         if (dbAvailable) {
+            PostgresSchemaMigrationRunner(dataSourceProvider).runPendingMigrations()
             accountRepo = PostgresAccountRepository(dataSourceProvider)
             accountService = DefaultAccountService(
                 accountRepository = accountRepo,
@@ -95,6 +101,23 @@ class NormalizedDatabaseIntegrationTest {
     }
 
     @Test
+    fun `content spell catalog loads spells directly from postgresql without fallback`() {
+        assumeTrue(dbAvailable, "PostgreSQL not available")
+
+        val emptyFallback = object : SpellCatalogRepository {
+            override fun getById(id: Int): SpellDefinition? = null
+            override fun findByNameOrShort(query: String): SpellDefinition? = null
+            override fun getStarterSpellsForSchool(school: MagerySchool): List<SpellDefinition> = emptyList()
+            override fun allSpells(): List<SpellDefinition> = emptyList()
+        }
+
+        val spellRepo = PostgresSpellCatalogRepository(dataSourceProvider, fallback = emptyFallback)
+        val spells = spellRepo.allSpells()
+        assertTrue(spells.size > 100, "Expected content.spells to load directly from PostgreSQL, got ${spells.size}")
+        assertTrue(spells.any { it.difficulty > 0 || it.durationTicks > 0 })
+    }
+
+    @Test
     fun `account enforces max 20 characters, ownership, and at most 1 active realm character`() {
         assumeTrue(dbAvailable, "PostgreSQL not available")
 
@@ -127,10 +150,13 @@ class NormalizedDatabaseIntegrationTest {
             val twentyFirst = playerRepo.createPlayer(samplePlayer(accountA.id, "Hero21"))
             assertTrue(twentyFirst.isFailure, "21st character on an account must fail")
 
-            // Add a brand-new setting key as a row without any schema change
+            // Add a brand-new setting key as a row without any schema change (including 'long' value_type from V014)
             playerRepo.upsertSetting(createdIds[0], "ui_compact_bars", "true", "boolean")
+            playerRepo.upsertSetting(createdIds[0], "last_snapshot_epoch_ms", "1798701561240", "long")
             val reloaded = playerRepo.findById(createdIds[0])!!
             assertEquals("true", reloaded.settings["ui_compact_bars"]?.value)
+            assertEquals("1798701561240", reloaded.settings["last_snapshot_epoch_ms"]?.value)
+            assertEquals("long", reloaded.settings["last_snapshot_epoch_ms"]?.valueType)
 
             // Create 1 character on accountB to verify cross-account ownership protection
             val charB = playerRepo.createPlayer(samplePlayer(accountB.id, "OtherHero")).getOrThrow()

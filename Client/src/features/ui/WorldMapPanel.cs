@@ -10,7 +10,7 @@ namespace MudReimagined.Features.UI;
 /// views with smooth zoom (0.25x–2.0x), click-drag panning, rich POI &amp; teleport-link rendering,
 /// room inspection, and direct triggers for F-027 Auto-Navigation and XP Grinding Loops.
 /// </summary>
-public partial class WorldMapPanel : PanelContainer
+public partial class WorldMapPanel : PanelContainer, IDashboardCardControl
 {
     /// <summary>Raised when the player clicks an adjacent room step button to move in that direction.</summary>
     public event Action<string>? AdjacentExitClicked;
@@ -78,6 +78,7 @@ public partial class WorldMapPanel : PanelContainer
     private GlobalMapResponse? _globalMap;
     private string? _selectedRoomId;
     private string? _selectedAdjacentDirection;
+    public Control? DragHandleControl { get; private set; }
 
     /// <summary>Client-side pathfinder &amp; auto-navigator synchronized with map snapshots and global map data.</summary>
     public AutoNavigator Navigator => _navigator;
@@ -115,6 +116,7 @@ public partial class WorldMapPanel : PanelContainer
 
         // Frosted Pane Header with Local/Global toggle, recenter, and zoom controls
         var headerRow = _theme.CreatePaneHeader("INTERACTIVE MAP", out _, null, ObsidianSpecularAccent.Cyan);
+        DragHandleControl = headerRow;
         vbox.AddChild(headerRow);
 
         _viewToggleButton = new Button

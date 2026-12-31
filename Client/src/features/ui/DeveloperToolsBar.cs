@@ -39,6 +39,7 @@ public partial class DeveloperToolsBar : PanelContainer
     {
         new("Towns & Cities", new TeleportEntry[]
         {
+            new("Silvermere Town Square (Sewer Grate)", "1/224"),
             new("Silvermere East Gate (Outside Wall)", "1/1382"),
             new("Silvermere Inner Bailey (Gatehouse)", "1/1381"),
             new("Silvermere Town Gates (Inside Wall)", "1/1"),
@@ -52,6 +53,7 @@ public partial class DeveloperToolsBar : PanelContainer
         new("Forests & Roads", new TeleportEntry[]
         {
             new("Darkwood Forest Entry", "1/1396"),
+            new("Darkwood Fork", "1/1404"),
             new("Deep Darkwood Forest", "1/109"),
             new("Main Road", "1/1385"),
             new("Blue Tower", "1/2327"),
@@ -94,6 +96,7 @@ public partial class DeveloperToolsBar : PanelContainer
         }),
         new("Dungeons, Caves & Ruins", new TeleportEntry[]
         {
+            new("Silvermere Sewers (Town Square Junction)", "1/766"),
             new("Slimy Sewers", "9/1"),
             new("Temple Entrance", "13/1"),
             new("Smoking Volcanic Crater", "6/1"),

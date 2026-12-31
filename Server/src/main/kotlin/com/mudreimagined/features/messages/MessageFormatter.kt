@@ -217,6 +217,10 @@ object MessageFormatter {
 
     /**
      * Formats a monster room entrance or exit message from `content.messages_monsters` (`movement`).
+     *
+     * Converts short exit codes (`N`, `NE`, `E`, `SE`, `S`, `SW`, `W`, `NW`, `U`, `D`) into natural
+     * direction phrases (`the East`, `the West`, `above`, `below`, etc.). When [entering] is `true`,
+     * the travel direction is inverted so a creature walking East from room A enters room B from the West.
      */
     fun formatMonsterMove(
         catalog: MessageCatalogRepository,
@@ -229,10 +233,56 @@ object MessageFormatter {
         val entry = msgId?.let { catalog.getMonsterMessage(it) }
         val raw = if (entering) entry?.enterRoomText.orEmpty() else entry?.leaveRoomText.orEmpty()
         val normalized = normalizeTemplate(raw)
+        val lastPlaceholderIdx = normalized.lastIndexOf("%s")
+        val hasLeadingThe = lastPlaceholderIdx >= 4 &&
+            normalized.substring(0, lastPlaceholderIdx).endsWith("the ", ignoreCase = true)
+        val dirPhrase = formatDirectionPhrase(direction, entering = entering, includeArticle = !hasLeadingThe)
         if (normalized.isNotEmpty()) {
-            return formatTemplate(normalized, monsterName, direction)
+            return formatTemplate(normalized, monsterName, dirPhrase)
         }
-        return if (entering) "$monsterName arrives from $direction." else "$monsterName leaves to $direction."
+        return if (entering) "$monsterName arrives from $dirPhrase." else "$monsterName leaves to $dirPhrase."
+    }
+
+    /**
+     * Converts a short direction code (e.g., `"E"`, `"SW"`, `"U"`) into a natural English phrase
+     * (e.g., `"the East"`, `"the Southwest"`, `"above"`). When [entering] is `true`, the direction
+     * is inverted to reflect the side the actor entered from.
+     */
+    fun formatDirectionPhrase(
+        direction: String,
+        entering: Boolean = false,
+        includeArticle: Boolean = true,
+    ): String {
+        val normalizedCode = direction.trim().uppercase()
+        val effectiveCode = if (entering) oppositeDirection(normalizedCode) else normalizedCode
+        val article = if (includeArticle) "the " else ""
+        return when (effectiveCode) {
+            "N", "NORTH" -> "${article}North"
+            "NE", "NORTHEAST" -> "${article}Northeast"
+            "E", "EAST" -> "${article}East"
+            "SE", "SOUTHEAST" -> "${article}Southeast"
+            "S", "SOUTH" -> "${article}South"
+            "SW", "SOUTHWEST" -> "${article}Southwest"
+            "W", "WEST" -> "${article}West"
+            "NW", "NORTHWEST" -> "${article}Northwest"
+            "U", "UP" -> "above"
+            "D", "DOWN" -> "below"
+            else -> direction.trim()
+        }
+    }
+
+    private fun oppositeDirection(code: String): String = when (code) {
+        "N", "NORTH" -> "S"
+        "NE", "NORTHEAST" -> "SW"
+        "E", "EAST" -> "W"
+        "SE", "SOUTHEAST" -> "NW"
+        "S", "SOUTH" -> "N"
+        "SW", "SOUTHWEST" -> "NE"
+        "W", "WEST" -> "E"
+        "NW", "NORTHWEST" -> "SE"
+        "U", "UP" -> "D"
+        "D", "DOWN" -> "U"
+        else -> code
     }
 
     /**

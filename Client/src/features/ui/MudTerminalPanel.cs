@@ -8,7 +8,7 @@ namespace MudReimagined.Features.UI;
 /// floating pane theme (F-048.1 &amp; F-048.2). Displays server-styled room descriptions,
 /// combat logs, clickable exits, and a recessed glass command prompt with history.
 /// </summary>
-public partial class MudTerminalPanel : PanelContainer
+public partial class MudTerminalPanel : PanelContainer, IDashboardCardControl
 {
     public event Action<string>? CommandSubmitted;
     public event Action<string>? ExitDirectionClicked;
@@ -21,9 +21,12 @@ public partial class MudTerminalPanel : PanelContainer
     private readonly IObsidianGlassTheme _theme;
 
     private RichTextLabel _log = null!;
+    private PanelContainer _logInset = null!;
+    private Label _promptLabel = null!;
     private LineEdit _input = null!;
     private HBoxContainer _exitsBar = null!;
     private Button _worldToggleBtn = null!;
+    public Control? DragHandleControl { get; private set; }
     private readonly List<string> _history = new();
     private int _historyIndex = -1;
 
@@ -64,6 +67,7 @@ public partial class MudTerminalPanel : PanelContainer
 
         // Frosted Pane Header with inline clickable exits strip
         var headerRow = _theme.CreatePaneHeader("WORLD TERMINAL", out _, null, ObsidianSpecularAccent.Cyan);
+        DragHandleControl = headerRow;
         vbox.AddChild(headerRow);
 
         _exitsBar = new HBoxContainer();
@@ -80,7 +84,7 @@ public partial class MudTerminalPanel : PanelContainer
         _worldToggleBtn.Pressed += () => ToggleWorldViewRequested?.Invoke();
         headerRow.AddChild(_worldToggleBtn);
 
-        // Scrolling colored MUD terminal output
+        // Scrolling colored MUD terminal output (monospace for aligned stat sheets & tables)
         _log = new RichTextLabel
         {
             BbcodeEnabled = true,
@@ -89,20 +93,40 @@ public partial class MudTerminalPanel : PanelContainer
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
+        var monoFont = new SystemFont
+        {
+            FontNames = new[] { "Cascadia Mono", "Consolas", "Courier New", "DejaVu Sans Mono", "monospace" },
+            Antialiasing = TextServer.FontAntialiasing.Gray,
+        };
+        var monoBoldFont = new SystemFont
+        {
+            FontNames = new[] { "Cascadia Mono", "Consolas", "Courier New", "DejaVu Sans Mono", "monospace" },
+            FontWeight = 700,
+            Antialiasing = TextServer.FontAntialiasing.Gray,
+        };
+        _log.AddThemeFontOverride("normal_font", monoFont);
+        _log.AddThemeFontOverride("bold_font", monoBoldFont);
+        _log.AddThemeFontOverride("mono_font", monoFont);
         _log.AddThemeFontSizeOverride("normal_font_size", TerminalFontSizePx);
         _log.AddThemeFontSizeOverride("bold_font_size", TerminalFontSizePx);
-        _log.AddThemeColorOverride("default_color", ObsidianGlassTokens.TextMain);
-        vbox.AddChild(_log);
+        _log.AddThemeColorOverride("default_color", Color.FromHtml("#e6edf7"));
+
+        _logInset = new PanelContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        _logInset.AddChild(_log);
+        vbox.AddChild(_logInset);
 
         // Recessed glass command input bar
         var inputRow = new HBoxContainer();
         inputRow.AddThemeConstantOverride("separation", 6);
         vbox.AddChild(inputRow);
 
-        var promptLbl = new Label { Text = "❯" };
-        promptLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
-        promptLbl.AddThemeFontSizeOverride("font_size", 13);
-        inputRow.AddChild(promptLbl);
+        _promptLabel = new Label { Text = "❯" };
+        _promptLabel.AddThemeFontSizeOverride("font_size", 13);
+        inputRow.AddChild(_promptLabel);
 
         _input = new LineEdit
         {
@@ -121,6 +145,45 @@ public partial class MudTerminalPanel : PanelContainer
         _theme.StyleButton(sendBtn, primary: true);
         sendBtn.Pressed += () => OnTextSubmitted(_input.Text);
         inputRow.AddChild(sendBtn);
+
+        ApplyActiveTheme(_theme.ActivePreset);
+        _theme.ThemeChanged += ApplyActiveTheme;
+    }
+
+    public override void _ExitTree()
+    {
+        _theme.ThemeChanged -= ApplyActiveTheme;
+    }
+
+    private void ApplyActiveTheme(UiThemePreset _)
+    {
+        if (!IsInstanceValid(this)) return;
+        var p = _theme.ActivePalette;
+        if (_logInset is not null && IsInstanceValid(_logInset))
+        {
+            _logInset.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+            {
+                BgColor = p.TerminalInsetBg,
+                BorderColor = p.PaneBorder,
+                BorderWidthTop = 1,
+                BorderWidthBottom = 1,
+                BorderWidthLeft = 1,
+                BorderWidthRight = 1,
+                CornerRadiusTopLeft = p.ControlCornerRadiusPx,
+                CornerRadiusTopRight = p.ControlCornerRadiusPx,
+                CornerRadiusBottomLeft = p.ControlCornerRadiusPx,
+                CornerRadiusBottomRight = p.ControlCornerRadiusPx,
+                ContentMarginLeft = 8,
+                ContentMarginRight = 8,
+                ContentMarginTop = 6,
+                ContentMarginBottom = 6,
+                AntiAliasing = true,
+            });
+        }
+        if (_promptLabel is not null && IsInstanceValid(_promptLabel))
+        {
+            _promptLabel.AddThemeColorOverride("font_color", p.AccentPrimary);
+        }
     }
 
     public void SetWorldViewVisible(bool worldVisible)

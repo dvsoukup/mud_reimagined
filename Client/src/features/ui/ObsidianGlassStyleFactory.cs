@@ -3,34 +3,49 @@ using Godot;
 namespace MudReimagined.Features.UI;
 
 /// <summary>
-/// Abstraction for creating Obsidian Glass theme styles and floating pane decorations.
-/// Registered via DI so UI panels receive consistent styling without duplicating magic numbers.
+/// Abstraction for creating themed UI styles, connected tab styles, and floating pane decorations.
+/// Supports instant live theme switching across all mounted panels and controls.
 /// </summary>
 public interface IObsidianGlassTheme
 {
-    /// <summary>Creates a Floating Glass StyleBoxFlat with rounded corners and ambient drop shadow.</summary>
+    /// <summary>Currently active visual theme preset.</summary>
+    UiThemePreset ActivePreset { get; }
+
+    /// <summary>Resolved palette tokens for <see cref="ActivePreset"/>.</summary>
+    UiThemePalette ActivePalette { get; }
+
+    /// <summary>Raised immediately after <see cref="SetTheme"/> switches the active theme.</summary>
+    event Action<UiThemePreset>? ThemeChanged;
+
+    /// <summary>Switches the active theme and immediately refreshes all live themed controls.</summary>
+    void SetTheme(UiThemePreset preset);
+
+    /// <summary>Creates a Floating Pane StyleBoxFlat with rounded corners and ambient drop shadow.</summary>
     StyleBoxFlat CreateFloatingPaneStyle(
         ObsidianSpecularAccent accent = ObsidianSpecularAccent.Cyan,
         int contentMarginH = ObsidianGlassTokens.PanePaddingHorizontalPx,
         int contentMarginV = ObsidianGlassTokens.PanePaddingVerticalPx,
-        int cornerRadius = ObsidianGlassTokens.PaneCornerRadiusPx,
+        int cornerRadius = -1,
         bool transparentFillForShader = true);
 
-    /// <summary>Creates a recessed dark-glass inset StyleBoxFlat for inputs, cards, and map canvas.</summary>
+    /// <summary>Creates a recessed inset StyleBoxFlat for inputs, cards, and map canvas.</summary>
     StyleBoxFlat CreateInsetCardStyle(
         bool focused = false,
-        int cornerRadius = ObsidianGlassTokens.ControlCornerRadiusPx,
+        int cornerRadius = -1,
         int padH = 8,
         int padV = 6);
 
-    /// <summary>Creates a frosted glass button StyleBoxFlat for normal, hover, pressed, or active states.</summary>
-    StyleBoxFlat CreateButtonStyle(bool active = false, bool hovered = false, int cornerRadius = ObsidianGlassTokens.ControlCornerRadiusPx);
+    /// <summary>Creates a styled button StyleBoxFlat for normal, hover, pressed, or active states.</summary>
+    StyleBoxFlat CreateButtonStyle(bool active = false, bool hovered = false, int cornerRadius = -1);
+
+    /// <summary>Creates a connected folder-style tab StyleBoxFlat (flat bottom, top accent when active).</summary>
+    StyleBoxFlat CreateTabStyle(bool active = false, bool hovered = false);
 
     /// <summary>Creates a floating overlay pill StyleBoxFlat for HUD elements over the 3D world viewport.</summary>
     StyleBoxFlat CreateWorldOverlayPillStyle(int cornerRadius = ObsidianGlassTokens.PillCornerRadiusPx);
 
     /// <summary>
-    /// Applies Obsidian Glass floating pane styling and edge-to-edge frosted shader backdrop to a
+    /// Applies themed floating pane styling and edge-to-edge shader backdrop to a
     /// PanelContainer, returning a padded MarginContainer host for the panel's inner content.
     /// </summary>
     MarginContainer ApplyFloatingPane(
@@ -39,36 +54,48 @@ public interface IObsidianGlassTheme
         float headerHeightPx = ObsidianGlassTokens.PaneHeaderHeightPx,
         int contentMarginH = ObsidianGlassTokens.PanePaddingHorizontalPx,
         int contentMarginV = ObsidianGlassTokens.PanePaddingVerticalPx,
-        int cornerRadius = ObsidianGlassTokens.PaneCornerRadiusPx);
+        int cornerRadius = -1);
 
-    /// <summary>Applies Obsidian Glass styling to a LineEdit input control.</summary>
+    /// <summary>Applies active theme styling to a LineEdit input control.</summary>
     void StyleLineEdit(LineEdit input);
 
-    /// <summary>Applies Obsidian Glass styling to a Button (primary/active or standard frosted).</summary>
+    /// <summary>Applies active theme styling to a Button (primary/active or standard).</summary>
     void StyleButton(Button button, bool primary = false);
 
-    /// <summary>Applies Obsidian Glass styling to an OptionButton dropdown and its expanded PopupMenu.</summary>
+    /// <summary>Applies connected folder-tab styling to a tab Button.</summary>
+    void StyleTabButton(Button tab, bool active = false);
+
+    /// <summary>Applies active theme styling to an OptionButton dropdown and its expanded PopupMenu.</summary>
     void StyleOptionButton(OptionButton option);
 
-    /// <summary>Applies Obsidian Glass styling to a MenuButton and its expanded PopupMenu.</summary>
+    /// <summary>Applies active theme styling to a MenuButton and its expanded PopupMenu.</summary>
     void StyleMenuButton(MenuButton button);
 
-    /// <summary>Applies Obsidian Glass styling to any PopupMenu dropdown.</summary>
+    /// <summary>Applies active theme styling to any PopupMenu dropdown.</summary>
     void StylePopupMenu(PopupMenu popup);
 
-    /// <summary>Creates a root Godot Theme applying Obsidian Glass dropdown, popup, and control styles globally.</summary>
+    /// <summary>Creates a root Godot Theme applying dropdown, popup, and control styles globally.</summary>
     Theme CreateGlobalTheme();
 
-    /// <summary>Creates a subtle Obsidian Glass horizontal divider line.</summary>
+    /// <summary>Creates a subtle themed horizontal divider line.</summary>
     HSeparator CreateDivider();
 
     /// <summary>Creates a styled pane header bar with uppercase title and optional right-side badge.</summary>
     HBoxContainer CreatePaneHeader(string title, out Label? rightBadge, string? rightBadgeText = null, ObsidianSpecularAccent accent = ObsidianSpecularAccent.Cyan);
+
+    /// <summary>Registers the outer stage background ColorRect so it updates live on theme change.</summary>
+    void RegisterStageBackground(ColorRect bgRect);
+
+    /// <summary>Registers a root Control whose Godot <see cref="Theme"/> is refreshed on theme change.</summary>
+    void RegisterThemedRoot(Control root);
+
+    /// <summary>Registers the 3D World viewport frame, clip mask, and border overlay for live restyling.</summary>
+    void RegisterWorldFrame(PanelContainer frame, PanelContainer clip, Panel borderOverlay);
 }
 
 /// <summary>
-/// Renders the Obsidian Glass frosted vertical gradient and 1px specular top-edge rim highlight
-/// behind a PanelContainer's children, automatically keeping shader panel_size synced on resize.
+/// Renders the themed pane vertical gradient and specular top-edge rim highlight
+/// behind a PanelContainer's children, automatically keeping shader panel_size and palette synced.
 /// </summary>
 public partial class ObsidianGlassBackdrop : ColorRect
 {
@@ -76,17 +103,24 @@ public partial class ObsidianGlassBackdrop : ColorRect
     private ShaderMaterial _material = null!;
 
     private readonly ObsidianSpecularAccent _accent;
-    private readonly float _cornerRadiusPx;
+    private readonly int _customCornerRadiusPx;
     private readonly float _headerHeightPx;
+    private readonly IObsidianGlassTheme _theme;
 
-    public ObsidianGlassBackdrop() : this(ObsidianSpecularAccent.Cyan, ObsidianGlassTokens.PaneCornerRadiusPx, ObsidianGlassTokens.PaneHeaderHeightPx)
+    public ObsidianGlassBackdrop() : this(ObsidianGlassStyleFactory.Default, ObsidianSpecularAccent.Cyan, -1, ObsidianGlassTokens.PaneHeaderHeightPx)
     {
     }
 
     public ObsidianGlassBackdrop(ObsidianSpecularAccent accent, float cornerRadiusPx, float headerHeightPx)
+        : this(ObsidianGlassStyleFactory.Default, accent, (int)cornerRadiusPx, headerHeightPx)
     {
+    }
+
+    public ObsidianGlassBackdrop(IObsidianGlassTheme theme, ObsidianSpecularAccent accent, int customCornerRadiusPx, float headerHeightPx)
+    {
+        _theme = theme;
         _accent = accent;
-        _cornerRadiusPx = cornerRadiusPx;
+        _customCornerRadiusPx = customCornerRadiusPx;
         _headerHeightPx = headerHeightPx;
     }
 
@@ -99,18 +133,37 @@ public partial class ObsidianGlassBackdrop : ColorRect
 
         _sharedPaneShader ??= GD.Load<Shader>("res://src/features/ui/obsidian_glass_pane.gdshader");
         _material = new ShaderMaterial { Shader = _sharedPaneShader };
-        _material.SetShaderParameter("corner_radius_px", _cornerRadiusPx);
-        _material.SetShaderParameter("border_width_px", (float)ObsidianGlassTokens.PaneBorderWidthPx);
-        _material.SetShaderParameter("header_height_px", _headerHeightPx);
-        _material.SetShaderParameter("top_color", ObsidianGlassTokens.PaneBgTop);
-        _material.SetShaderParameter("bottom_color", ObsidianGlassTokens.PaneBgBottom);
-        _material.SetShaderParameter("border_color", ObsidianGlassTokens.BorderFor(_accent));
-        _material.SetShaderParameter("specular_rim_color", ObsidianGlassTokens.SpecularRimFor(_accent));
-        _material.SetShaderParameter("header_tint", ObsidianGlassTokens.PaneHeaderBgTop);
+        ApplyPalette(_theme.ActivePalette);
 
         Material = _material;
         Resized += SyncPanelSize;
+        _theme.ThemeChanged += OnThemeChanged;
         CallDeferred(nameof(SyncPanelSize));
+    }
+
+    public override void _ExitTree()
+    {
+        _theme.ThemeChanged -= OnThemeChanged;
+    }
+
+    private void OnThemeChanged(UiThemePreset _)
+    {
+        if (!IsInstanceValid(this) || _material is null) return;
+        ApplyPalette(_theme.ActivePalette);
+    }
+
+    public void ApplyPalette(UiThemePalette palette)
+    {
+        if (_material is null) return;
+        float radius = _customCornerRadiusPx >= 0 ? _customCornerRadiusPx : palette.PaneCornerRadiusPx;
+        _material.SetShaderParameter("corner_radius_px", radius);
+        _material.SetShaderParameter("border_width_px", (float)palette.PaneBorderWidthPx);
+        _material.SetShaderParameter("header_height_px", _headerHeightPx);
+        _material.SetShaderParameter("top_color", palette.PaneBgTop);
+        _material.SetShaderParameter("bottom_color", palette.PaneBgBottom);
+        _material.SetShaderParameter("border_color", palette.BorderFor(_accent));
+        _material.SetShaderParameter("specular_rim_color", palette.SpecularRimFor(_accent));
+        _material.SetShaderParameter("header_tint", palette.PaneHeaderBgTop);
     }
 
     private void SyncPanelSize()
@@ -125,37 +178,72 @@ public partial class ObsidianGlassBackdrop : ColorRect
 }
 
 /// <summary>
-/// Default implementation of <see cref="IObsidianGlassTheme"/> producing consistent Obsidian Glass
-/// StyleBoxes, frosted backdrops, and control themes across all client panes.
+/// Default implementation of <see cref="IObsidianGlassTheme"/> producing consistent themed
+/// StyleBoxes, shader backdrops, connected tabs, and live theme restyling across all client panes.
 /// </summary>
 public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
 {
-    /// <summary>Shared default instance for standalone Godot controls that do not receive constructor DI.</summary>
+    /// <summary>Shared default instance used across DI and standalone Godot controls so theme switches stay unified.</summary>
     public static IObsidianGlassTheme Default { get; } = new ObsidianGlassStyleFactory();
+
+    private UiThemePreset _activePreset = UiThemePreset.ObsidianGlass;
+    private UiThemePalette _palette = UiThemeCatalog.ObsidianGlass;
+
+    private readonly List<(PanelContainer Panel, ObsidianSpecularAccent Accent, int CustomCornerRadius)> _floatingPanes = new();
+    private readonly List<(Button Button, bool Primary)> _buttons = new();
+    private readonly List<(Button Tab, bool Active)> _tabButtons = new();
+    private readonly List<LineEdit> _lineEdits = new();
+    private readonly List<OptionButton> _optionButtons = new();
+    private readonly List<MenuButton> _menuButtons = new();
+    private readonly List<PopupMenu> _popupMenus = new();
+    private readonly List<HSeparator> _dividers = new();
+    private readonly List<(ColorRect Dot, Label Title, Label? Badge, ObsidianSpecularAccent Accent)> _headers = new();
+    private readonly List<ColorRect> _stageBackgrounds = new();
+    private readonly List<Control> _themedRoots = new();
+    private readonly List<(PanelContainer Frame, PanelContainer Clip, Panel BorderOverlay)> _worldFrames = new();
+
+    /// <inheritdoc />
+    public UiThemePreset ActivePreset => _activePreset;
+
+    /// <inheritdoc />
+    public UiThemePalette ActivePalette => _palette;
+
+    /// <inheritdoc />
+    public event Action<UiThemePreset>? ThemeChanged;
+
+    /// <inheritdoc />
+    public void SetTheme(UiThemePreset preset)
+    {
+        _activePreset = preset;
+        _palette = UiThemeCatalog.Get(preset);
+        RefreshAllLiveControls();
+        ThemeChanged?.Invoke(_activePreset);
+    }
 
     /// <inheritdoc />
     public StyleBoxFlat CreateFloatingPaneStyle(
         ObsidianSpecularAccent accent = ObsidianSpecularAccent.Cyan,
         int contentMarginH = ObsidianGlassTokens.PanePaddingHorizontalPx,
         int contentMarginV = ObsidianGlassTokens.PanePaddingVerticalPx,
-        int cornerRadius = ObsidianGlassTokens.PaneCornerRadiusPx,
+        int cornerRadius = -1,
         bool transparentFillForShader = true)
     {
+        int r = cornerRadius >= 0 ? cornerRadius : _palette.PaneCornerRadiusPx;
         return new StyleBoxFlat
         {
-            BgColor = transparentFillForShader ? ObsidianGlassTokens.PaneBgBottom : ObsidianGlassTokens.PaneBgFallback,
-            BorderColor = ObsidianGlassTokens.BorderFor(accent),
-            BorderWidthTop = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthBottom = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthLeft = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthRight = ObsidianGlassTokens.PaneBorderWidthPx,
-            CornerRadiusTopLeft = cornerRadius,
-            CornerRadiusTopRight = cornerRadius,
-            CornerRadiusBottomLeft = cornerRadius,
-            CornerRadiusBottomRight = cornerRadius,
-            ShadowColor = ObsidianGlassTokens.PaneShadowColor,
-            ShadowSize = ObsidianGlassTokens.PaneShadowSizePx,
-            ShadowOffset = new Vector2(0, ObsidianGlassTokens.PaneShadowOffsetYPx),
+            BgColor = transparentFillForShader ? _palette.PaneBgBottom : _palette.PaneBgFallback,
+            BorderColor = _palette.BorderFor(accent),
+            BorderWidthTop = _palette.PaneBorderWidthPx,
+            BorderWidthBottom = _palette.PaneBorderWidthPx,
+            BorderWidthLeft = _palette.PaneBorderWidthPx,
+            BorderWidthRight = _palette.PaneBorderWidthPx,
+            CornerRadiusTopLeft = r,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = r,
+            CornerRadiusBottomRight = r,
+            ShadowColor = _palette.PaneShadowColor,
+            ShadowSize = _palette.PaneShadowSizePx,
+            ShadowOffset = new Vector2(0, _palette.PaneShadowOffsetYPx),
             ContentMarginLeft = contentMarginH,
             ContentMarginRight = contentMarginH,
             ContentMarginTop = contentMarginV,
@@ -168,22 +256,23 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     /// <inheritdoc />
     public StyleBoxFlat CreateInsetCardStyle(
         bool focused = false,
-        int cornerRadius = ObsidianGlassTokens.ControlCornerRadiusPx,
+        int cornerRadius = -1,
         int padH = 8,
         int padV = 6)
     {
+        int r = cornerRadius >= 0 ? cornerRadius : _palette.ControlCornerRadiusPx;
         return new StyleBoxFlat
         {
-            BgColor = focused ? ObsidianGlassTokens.InputFocusBg : ObsidianGlassTokens.InputBg,
-            BorderColor = focused ? ObsidianGlassTokens.TabActiveBorder : ObsidianGlassTokens.PaneBorder,
-            BorderWidthTop = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthBottom = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthLeft = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthRight = ObsidianGlassTokens.PaneBorderWidthPx,
-            CornerRadiusTopLeft = cornerRadius,
-            CornerRadiusTopRight = cornerRadius,
-            CornerRadiusBottomLeft = cornerRadius,
-            CornerRadiusBottomRight = cornerRadius,
+            BgColor = focused ? _palette.InputFocusBg : _palette.InputBg,
+            BorderColor = focused ? _palette.TabActiveBorder : _palette.PaneBorder,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            CornerRadiusTopLeft = r,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = r,
+            CornerRadiusBottomRight = r,
             ContentMarginLeft = padH,
             ContentMarginRight = padH,
             ContentMarginTop = padV,
@@ -196,28 +285,29 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     public StyleBoxFlat CreateButtonStyle(
         bool active = false,
         bool hovered = false,
-        int cornerRadius = ObsidianGlassTokens.ControlCornerRadiusPx)
+        int cornerRadius = -1)
     {
+        int r = cornerRadius >= 0 ? cornerRadius : _palette.ControlCornerRadiusPx;
         Color bg = active
-            ? (hovered ? ObsidianGlassTokens.ButtonPressedBg : ObsidianGlassTokens.TabActiveBg)
-            : (hovered ? ObsidianGlassTokens.ButtonHoverBg : ObsidianGlassTokens.ButtonBg);
+            ? (hovered ? _palette.ButtonPressedBg : _palette.TabActiveBg)
+            : (hovered ? _palette.ButtonHoverBg : _palette.ButtonBg);
 
         Color border = (active || hovered)
-            ? ObsidianGlassTokens.TabActiveBorder
-            : ObsidianGlassTokens.PaneBorder;
+            ? _palette.TabActiveBorder
+            : _palette.PaneBorder;
 
         return new StyleBoxFlat
         {
             BgColor = bg,
             BorderColor = border,
-            BorderWidthTop = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthBottom = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthLeft = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthRight = ObsidianGlassTokens.PaneBorderWidthPx,
-            CornerRadiusTopLeft = cornerRadius,
-            CornerRadiusTopRight = cornerRadius,
-            CornerRadiusBottomLeft = cornerRadius,
-            CornerRadiusBottomRight = cornerRadius,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            CornerRadiusTopLeft = r,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = r,
+            CornerRadiusBottomRight = r,
             ContentMarginLeft = 10,
             ContentMarginRight = 10,
             ContentMarginTop = 4,
@@ -227,23 +317,56 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     }
 
     /// <inheritdoc />
-    public StyleBoxFlat CreateWorldOverlayPillStyle(int cornerRadius = ObsidianGlassTokens.PillCornerRadiusPx)
+    public StyleBoxFlat CreateTabStyle(bool active = false, bool hovered = false)
     {
+        int r = Math.Max(0, _palette.ControlCornerRadiusPx);
+        Color bg = active
+            ? _palette.TabActiveBg
+            : (hovered ? _palette.ButtonHoverBg : _palette.TabInactiveBg);
+
+        Color border = active
+            ? _palette.TabActiveBorder
+            : (hovered ? _palette.TabActiveBorder : _palette.PaneBorder);
+
         return new StyleBoxFlat
         {
-            BgColor = ObsidianGlassTokens.WorldOverlayBg,
-            BorderColor = ObsidianGlassTokens.PaneBorder,
-            BorderWidthTop = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthBottom = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthLeft = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthRight = ObsidianGlassTokens.PaneBorderWidthPx,
-            CornerRadiusTopLeft = cornerRadius,
-            CornerRadiusTopRight = cornerRadius,
-            CornerRadiusBottomLeft = cornerRadius,
-            CornerRadiusBottomRight = cornerRadius,
-            ShadowColor = ObsidianGlassTokens.PaneShadowColor,
-            ShadowSize = 10,
-            ShadowOffset = new Vector2(0, 4),
+            BgColor = bg,
+            BorderColor = active ? _palette.TabActiveTopAccent : border,
+            BorderWidthTop = active ? 2 : 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = active ? 0 : 1,
+            CornerRadiusTopLeft = r,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = 0,
+            CornerRadiusBottomRight = 0,
+            ContentMarginLeft = 10,
+            ContentMarginRight = 10,
+            ContentMarginTop = active ? 5 : 4,
+            ContentMarginBottom = active ? 6 : 4,
+            AntiAliasing = true,
+        };
+    }
+
+    /// <inheritdoc />
+    public StyleBoxFlat CreateWorldOverlayPillStyle(int cornerRadius = ObsidianGlassTokens.PillCornerRadiusPx)
+    {
+        int r = _palette.PaneCornerRadiusPx <= 4 ? _palette.PaneCornerRadiusPx : cornerRadius;
+        return new StyleBoxFlat
+        {
+            BgColor = _palette.WorldOverlayBg,
+            BorderColor = _palette.PaneBorder,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            CornerRadiusTopLeft = r,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = r,
+            CornerRadiusBottomRight = r,
+            ShadowColor = _palette.PaneShadowColor,
+            ShadowSize = Math.Min(10, _palette.PaneShadowSizePx),
+            ShadowOffset = new Vector2(0, 3),
             ContentMarginLeft = 12,
             ContentMarginRight = 12,
             ContentMarginTop = 6,
@@ -259,14 +382,13 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         float headerHeightPx = ObsidianGlassTokens.PaneHeaderHeightPx,
         int contentMarginH = ObsidianGlassTokens.PanePaddingHorizontalPx,
         int contentMarginV = ObsidianGlassTokens.PanePaddingVerticalPx,
-        int cornerRadius = ObsidianGlassTokens.PaneCornerRadiusPx)
+        int cornerRadius = -1)
     {
-        // Zero content margins on the outer PanelContainer so the shader backdrop spans edge-to-edge
-        // while StyleBoxFlat renders the ambient floating drop shadow cleanly behind the pane.
         var style = CreateFloatingPaneStyle(accent, contentMarginH: 0, contentMarginV: 0, cornerRadius: cornerRadius);
         panel.AddThemeStyleboxOverride("panel", style);
+        TrackFloatingPane(panel, accent, cornerRadius);
 
-        var backdrop = new ObsidianGlassBackdrop(accent, cornerRadius, headerHeightPx)
+        var backdrop = new ObsidianGlassBackdrop(this, accent, cornerRadius, headerHeightPx)
         {
             Name = "ObsidianGlassBackdrop",
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
@@ -292,30 +414,30 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     /// <inheritdoc />
     public void StyleLineEdit(LineEdit input)
     {
-        input.AddThemeStyleboxOverride("normal", CreateInsetCardStyle(focused: false, padH: 10, padV: 5));
-        input.AddThemeStyleboxOverride("focus", CreateInsetCardStyle(focused: true, padH: 10, padV: 5));
-        input.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
-        input.AddThemeColorOverride("font_placeholder_color", ObsidianGlassTokens.TextDim);
-        input.AddThemeColorOverride("caret_color", ObsidianGlassTokens.AccentCyan);
+        ApplyLineEditStyle(input);
+        if (!_lineEdits.Contains(input)) _lineEdits.Add(input);
     }
 
     /// <inheritdoc />
     public void StyleButton(Button button, bool primary = false)
     {
-        button.AddThemeStyleboxOverride("normal", CreateButtonStyle(active: primary, hovered: false));
-        button.AddThemeStyleboxOverride("hover", CreateButtonStyle(active: primary, hovered: true));
-        button.AddThemeStyleboxOverride("pressed", CreateButtonStyle(active: true, hovered: true));
-        button.AddThemeStyleboxOverride("focus", CreateButtonStyle(active: primary, hovered: true));
-        button.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
-        button.AddThemeColorOverride("font_hover_color", Colors.White);
-        button.AddThemeColorOverride("font_pressed_color", Colors.White);
+        ApplyButtonStyle(button, primary);
+        TrackButton(button, primary);
+    }
+
+    /// <inheritdoc />
+    public void StyleTabButton(Button tab, bool active = false)
+    {
+        ApplyTabButtonStyle(tab, active);
+        TrackTabButton(tab, active);
     }
 
     /// <inheritdoc />
     public void StyleOptionButton(OptionButton option)
     {
-        StyleButton(option, primary: false);
+        ApplyButtonStyle(option, primary: false);
         option.AddThemeConstantOverride("arrow_margin", 6);
+        if (!_optionButtons.Contains(option)) _optionButtons.Add(option);
         var popup = option.GetPopup();
         if (popup is not null)
         {
@@ -326,7 +448,8 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     /// <inheritdoc />
     public void StyleMenuButton(MenuButton button)
     {
-        StyleButton(button, primary: false);
+        ApplyButtonStyle(button, primary: false);
+        if (!_menuButtons.Contains(button)) _menuButtons.Add(button);
         var popup = button.GetPopup();
         if (popup is not null)
         {
@@ -337,33 +460,9 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     /// <inheritdoc />
     public void StylePopupMenu(PopupMenu popup)
     {
-        var panelStyle = CreatePopupPanelStyle();
-        var hoverStyle = CreatePopupHoverStyle();
-        var sepStyle = new StyleBoxLine
-        {
-            Color = ObsidianGlassTokens.DividerColor,
-            Thickness = 1,
-            GrowBegin = -4,
-            GrowEnd = -4,
-        };
+        ApplyPopupMenuStyle(popup);
+        if (!_popupMenus.Contains(popup)) _popupMenus.Add(popup);
 
-        popup.AddThemeStyleboxOverride("panel", panelStyle);
-        popup.AddThemeStyleboxOverride("hover", hoverStyle);
-        popup.AddThemeStyleboxOverride("separator", sepStyle);
-        popup.AddThemeStyleboxOverride("labeled_separator_left", sepStyle);
-        popup.AddThemeStyleboxOverride("labeled_separator_right", sepStyle);
-        popup.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
-        popup.AddThemeColorOverride("font_hover_color", Colors.White);
-        popup.AddThemeColorOverride("font_disabled_color", ObsidianGlassTokens.TextDim);
-        popup.AddThemeColorOverride("font_accelerator_color", ObsidianGlassTokens.AccentCyan);
-        popup.AddThemeColorOverride("font_separator_color", ObsidianGlassTokens.AccentCyan);
-        popup.AddThemeConstantOverride("v_separation", 6);
-        popup.AddThemeConstantOverride("h_separation", 8);
-        popup.AddThemeConstantOverride("item_start_padding", 6);
-        popup.AddThemeConstantOverride("item_end_padding", 8);
-        popup.AddThemeFontSizeOverride("font_size", 12);
-
-        // Recursively style any child submenus attached to this popup
         foreach (Node child in popup.GetChildren())
         {
             if (child is PopupMenu subMenu)
@@ -382,7 +481,7 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         var popupHover = CreatePopupHoverStyle();
         var popupSep = new StyleBoxLine
         {
-            Color = ObsidianGlassTokens.DividerColor,
+            Color = _palette.DividerColor,
             Thickness = 1,
             GrowBegin = -4,
             GrowEnd = -4,
@@ -393,10 +492,10 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         theme.SetStylebox("separator", "PopupMenu", popupSep);
         theme.SetStylebox("labeled_separator_left", "PopupMenu", popupSep);
         theme.SetStylebox("labeled_separator_right", "PopupMenu", popupSep);
-        theme.SetColor("font_color", "PopupMenu", ObsidianGlassTokens.TextMain);
-        theme.SetColor("font_hover_color", "PopupMenu", Colors.White);
-        theme.SetColor("font_disabled_color", "PopupMenu", ObsidianGlassTokens.TextDim);
-        theme.SetColor("font_separator_color", "PopupMenu", ObsidianGlassTokens.AccentCyan);
+        theme.SetColor("font_color", "PopupMenu", _palette.TextMain);
+        theme.SetColor("font_hover_color", "PopupMenu", _palette.IsLightSurface ? _palette.TextMain : _palette.TextOnActive);
+        theme.SetColor("font_disabled_color", "PopupMenu", _palette.TextDim);
+        theme.SetColor("font_separator_color", "PopupMenu", _palette.AccentPrimary);
         theme.SetConstant("v_separation", "PopupMenu", 6);
         theme.SetConstant("h_separation", "PopupMenu", 8);
         theme.SetFontSize("font_size", "PopupMenu", 12);
@@ -404,70 +503,32 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         var btnNormal = CreateButtonStyle(active: false, hovered: false);
         var btnHover = CreateButtonStyle(active: false, hovered: true);
         var btnPressed = CreateButtonStyle(active: true, hovered: true);
-        foreach (string typeName in new[] { "OptionButton", "MenuButton" })
+        foreach (string typeName in new[] { "OptionButton", "MenuButton", "Button" })
         {
             theme.SetStylebox("normal", typeName, btnNormal);
             theme.SetStylebox("hover", typeName, btnHover);
             theme.SetStylebox("pressed", typeName, btnPressed);
             theme.SetStylebox("focus", typeName, btnHover);
-            theme.SetColor("font_color", typeName, ObsidianGlassTokens.TextMain);
-            theme.SetColor("font_hover_color", typeName, Colors.White);
-            theme.SetColor("font_pressed_color", typeName, Colors.White);
+            theme.SetColor("font_color", typeName, _palette.TextMain);
+            theme.SetColor("font_hover_color", typeName, _palette.IsLightSurface ? _palette.TextMain : _palette.TextOnActive);
+            theme.SetColor("font_pressed_color", typeName, _palette.TextOnActive);
         }
+
+        theme.SetColor("font_color", "Label", _palette.TextMain);
+        theme.SetColor("default_color", "RichTextLabel", _palette.TextMain);
+        theme.SetColor("font_color", "CheckBox", _palette.TextMain);
+        theme.SetColor("font_hover_color", "CheckBox", _palette.TextMain);
+        theme.SetColor("font_pressed_color", "CheckBox", _palette.AccentPrimary);
 
         return theme;
     }
-
-    private static StyleBoxFlat CreatePopupPanelStyle() => new()
-    {
-        BgColor = new Color(0.055f, 0.082f, 0.145f, 0.97f),
-        BorderColor = ObsidianGlassTokens.TabActiveBorder,
-        BorderWidthTop = 1,
-        BorderWidthBottom = 1,
-        BorderWidthLeft = 1,
-        BorderWidthRight = 1,
-        CornerRadiusTopLeft = 10,
-        CornerRadiusTopRight = 10,
-        CornerRadiusBottomLeft = 10,
-        CornerRadiusBottomRight = 10,
-        ShadowColor = ObsidianGlassTokens.PaneShadowColor,
-        ShadowSize = 14,
-        ShadowOffset = new Vector2(0, 6),
-        ContentMarginLeft = 6,
-        ContentMarginRight = 6,
-        ContentMarginTop = 6,
-        ContentMarginBottom = 6,
-        AntiAliasing = true,
-    };
-
-    private static StyleBoxFlat CreatePopupHoverStyle() => new()
-    {
-        BgColor = ObsidianGlassTokens.TabActiveBg,
-        BorderColor = ObsidianGlassTokens.TabActiveBorder,
-        BorderWidthTop = 1,
-        BorderWidthBottom = 1,
-        BorderWidthLeft = 1,
-        BorderWidthRight = 1,
-        CornerRadiusTopLeft = 6,
-        CornerRadiusTopRight = 6,
-        CornerRadiusBottomLeft = 6,
-        CornerRadiusBottomRight = 6,
-        ContentMarginLeft = 6,
-        ContentMarginRight = 6,
-        ContentMarginTop = 3,
-        ContentMarginBottom = 3,
-        AntiAliasing = true,
-    };
 
     /// <inheritdoc />
     public HSeparator CreateDivider()
     {
         var sep = new HSeparator();
-        sep.AddThemeStyleboxOverride("separator", new StyleBoxLine
-        {
-            Color = ObsidianGlassTokens.DividerColor,
-            Thickness = 1,
-        });
+        ApplyDividerStyle(sep);
+        _dividers.Add(sep);
         return sep;
     }
 
@@ -480,6 +541,7 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     {
         var row = new HBoxContainer
         {
+            Name = "PaneHeaderRow",
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             CustomMinimumSize = new Vector2(0, ObsidianGlassTokens.PaneHeaderHeightPx - 8),
         };
@@ -489,9 +551,8 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         {
             CustomMinimumSize = new Vector2(6, 6),
             SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
-            Color = accent == ObsidianSpecularAccent.Amber
-                ? ObsidianGlassTokens.AccentAmber
-                : ObsidianGlassTokens.AccentCyan,
+            Color = _palette.AccentDotFor(accent),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         row.AddChild(accentDot);
 
@@ -500,9 +561,10 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
             Text = title,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         titleLbl.AddThemeFontSizeOverride("font_size", 11);
-        titleLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
+        titleLbl.AddThemeColorOverride("font_color", _palette.TextMain);
         row.AddChild(titleLbl);
 
         if (rightBadgeText is not null)
@@ -511,9 +573,10 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
             {
                 Text = rightBadgeText,
                 VerticalAlignment = VerticalAlignment.Center,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
             };
             rightBadge.AddThemeFontSizeOverride("font_size", 11);
-            rightBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+            rightBadge.AddThemeColorOverride("font_color", _palette.TextDim);
             row.AddChild(rightBadge);
         }
         else
@@ -521,6 +584,287 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
             rightBadge = null;
         }
 
+        _headers.Add((accentDot, titleLbl, rightBadge, accent));
         return row;
     }
+
+    /// <inheritdoc />
+    public void RegisterStageBackground(ColorRect bgRect)
+    {
+        bgRect.Color = _palette.StageBg;
+        if (!_stageBackgrounds.Contains(bgRect)) _stageBackgrounds.Add(bgRect);
+    }
+
+    /// <inheritdoc />
+    public void RegisterThemedRoot(Control root)
+    {
+        root.Theme = CreateGlobalTheme();
+        if (!_themedRoots.Contains(root)) _themedRoots.Add(root);
+    }
+
+    /// <inheritdoc />
+    public void RegisterWorldFrame(PanelContainer frame, PanelContainer clip, Panel borderOverlay)
+    {
+        ApplyWorldFrameStyle(frame, clip, borderOverlay);
+        _worldFrames.Add((frame, clip, borderOverlay));
+    }
+
+    private void RefreshAllLiveControls()
+    {
+        var globalTheme = CreateGlobalTheme();
+
+        _stageBackgrounds.RemoveAll(bg => !GodotObject.IsInstanceValid(bg));
+        foreach (var bg in _stageBackgrounds)
+        {
+            bg.Color = _palette.StageBg;
+        }
+
+        _themedRoots.RemoveAll(root => !GodotObject.IsInstanceValid(root));
+        foreach (var root in _themedRoots)
+        {
+            root.Theme = globalTheme;
+        }
+
+        _worldFrames.RemoveAll(w => !GodotObject.IsInstanceValid(w.Frame) || !GodotObject.IsInstanceValid(w.Clip) || !GodotObject.IsInstanceValid(w.BorderOverlay));
+        foreach (var (frame, clip, borderOverlay) in _worldFrames)
+        {
+            ApplyWorldFrameStyle(frame, clip, borderOverlay);
+        }
+
+        _floatingPanes.RemoveAll(p => !GodotObject.IsInstanceValid(p.Panel));
+        foreach (var (panel, accent, customRadius) in _floatingPanes)
+        {
+            panel.AddThemeStyleboxOverride("panel", CreateFloatingPaneStyle(accent, contentMarginH: 0, contentMarginV: 0, cornerRadius: customRadius));
+        }
+
+        _buttons.RemoveAll(b => !GodotObject.IsInstanceValid(b.Button));
+        foreach (var (btn, primary) in _buttons)
+        {
+            ApplyButtonStyle(btn, primary);
+        }
+
+        _tabButtons.RemoveAll(t => !GodotObject.IsInstanceValid(t.Tab));
+        foreach (var (tab, active) in _tabButtons)
+        {
+            ApplyTabButtonStyle(tab, active);
+        }
+
+        _lineEdits.RemoveAll(le => !GodotObject.IsInstanceValid(le));
+        foreach (var le in _lineEdits)
+        {
+            ApplyLineEditStyle(le);
+        }
+
+        _optionButtons.RemoveAll(ob => !GodotObject.IsInstanceValid(ob));
+        foreach (var ob in _optionButtons)
+        {
+            ApplyButtonStyle(ob, primary: false);
+            var popup = ob.GetPopup();
+            if (popup is not null && GodotObject.IsInstanceValid(popup)) ApplyPopupMenuStyle(popup);
+        }
+
+        _menuButtons.RemoveAll(mb => !GodotObject.IsInstanceValid(mb));
+        foreach (var mb in _menuButtons)
+        {
+            ApplyButtonStyle(mb, primary: false);
+            var popup = mb.GetPopup();
+            if (popup is not null && GodotObject.IsInstanceValid(popup)) ApplyPopupMenuStyle(popup);
+        }
+
+        _popupMenus.RemoveAll(pm => !GodotObject.IsInstanceValid(pm));
+        foreach (var pm in _popupMenus)
+        {
+            ApplyPopupMenuStyle(pm);
+        }
+
+        _dividers.RemoveAll(d => !GodotObject.IsInstanceValid(d));
+        foreach (var sep in _dividers)
+        {
+            ApplyDividerStyle(sep);
+        }
+
+        _headers.RemoveAll(h => !GodotObject.IsInstanceValid(h.Dot) || !GodotObject.IsInstanceValid(h.Title));
+        foreach (var (dot, title, badge, accent) in _headers)
+        {
+            dot.Color = _palette.AccentDotFor(accent);
+            title.AddThemeColorOverride("font_color", _palette.TextMain);
+            if (badge is not null && GodotObject.IsInstanceValid(badge))
+            {
+                badge.AddThemeColorOverride("font_color", _palette.TextDim);
+            }
+        }
+    }
+
+    private void ApplyWorldFrameStyle(PanelContainer frame, PanelContainer clip, Panel borderOverlay)
+    {
+        int r = _palette.PaneCornerRadiusPx;
+        frame.AddThemeStyleboxOverride("panel", CreateFloatingPaneStyle(
+            accent: ObsidianSpecularAccent.Cyan,
+            contentMarginH: 0,
+            contentMarginV: 0,
+            cornerRadius: r,
+            transparentFillForShader: false));
+
+        clip.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+        {
+            BgColor = _palette.StageBg,
+            CornerRadiusTopLeft = r,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = r,
+            CornerRadiusBottomRight = r,
+            AntiAliasing = true,
+        });
+
+        borderOverlay.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+        {
+            DrawCenter = false,
+            BorderColor = _palette.PaneBorder,
+            BorderWidthTop = _palette.PaneBorderWidthPx,
+            BorderWidthBottom = _palette.PaneBorderWidthPx,
+            BorderWidthLeft = _palette.PaneBorderWidthPx,
+            BorderWidthRight = _palette.PaneBorderWidthPx,
+            CornerRadiusTopLeft = r,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = r,
+            CornerRadiusBottomRight = r,
+            AntiAliasing = true,
+        });
+    }
+
+    private void ApplyLineEditStyle(LineEdit input)
+    {
+        input.AddThemeStyleboxOverride("normal", CreateInsetCardStyle(focused: false, padH: 10, padV: 5));
+        input.AddThemeStyleboxOverride("focus", CreateInsetCardStyle(focused: true, padH: 10, padV: 5));
+        input.AddThemeColorOverride("font_color", _palette.TextMain);
+        input.AddThemeColorOverride("font_placeholder_color", _palette.TextDim);
+        input.AddThemeColorOverride("caret_color", _palette.AccentPrimary);
+    }
+
+    private void ApplyButtonStyle(Button button, bool primary)
+    {
+        button.AddThemeStyleboxOverride("normal", CreateButtonStyle(active: primary, hovered: false));
+        button.AddThemeStyleboxOverride("hover", CreateButtonStyle(active: primary, hovered: true));
+        button.AddThemeStyleboxOverride("pressed", CreateButtonStyle(active: true, hovered: true));
+        button.AddThemeStyleboxOverride("focus", CreateButtonStyle(active: primary, hovered: true));
+        Color normalFg = primary && !_palette.IsLightSurface ? _palette.TextOnActive : _palette.TextMain;
+        Color hoverFg = _palette.IsLightSurface ? _palette.TextMain : _palette.TextOnActive;
+        button.AddThemeColorOverride("font_color", normalFg);
+        button.AddThemeColorOverride("font_hover_color", hoverFg);
+        button.AddThemeColorOverride("font_pressed_color", _palette.TextOnActive);
+    }
+
+    private void ApplyTabButtonStyle(Button tab, bool active)
+    {
+        tab.AddThemeStyleboxOverride("normal", CreateTabStyle(active: active, hovered: false));
+        tab.AddThemeStyleboxOverride("hover", CreateTabStyle(active: active, hovered: true));
+        tab.AddThemeStyleboxOverride("pressed", CreateTabStyle(active: true, hovered: true));
+        tab.AddThemeStyleboxOverride("focus", CreateTabStyle(active: active, hovered: true));
+        Color fg = active
+            ? (_palette.IsLightSurface ? _palette.TextMain : _palette.TextOnActive)
+            : _palette.TextDim;
+        Color hoverFg = _palette.IsLightSurface ? _palette.TextMain : _palette.TextOnActive;
+        tab.AddThemeColorOverride("font_color", fg);
+        tab.AddThemeColorOverride("font_hover_color", hoverFg);
+        tab.AddThemeColorOverride("font_pressed_color", hoverFg);
+    }
+
+    private void ApplyPopupMenuStyle(PopupMenu popup)
+    {
+        var panelStyle = CreatePopupPanelStyle();
+        var hoverStyle = CreatePopupHoverStyle();
+        var sepStyle = new StyleBoxLine
+        {
+            Color = _palette.DividerColor,
+            Thickness = 1,
+            GrowBegin = -4,
+            GrowEnd = -4,
+        };
+
+        popup.AddThemeStyleboxOverride("panel", panelStyle);
+        popup.AddThemeStyleboxOverride("hover", hoverStyle);
+        popup.AddThemeStyleboxOverride("separator", sepStyle);
+        popup.AddThemeStyleboxOverride("labeled_separator_left", sepStyle);
+        popup.AddThemeStyleboxOverride("labeled_separator_right", sepStyle);
+        popup.AddThemeColorOverride("font_color", _palette.TextMain);
+        popup.AddThemeColorOverride("font_hover_color", _palette.IsLightSurface ? _palette.TextMain : _palette.TextOnActive);
+        popup.AddThemeColorOverride("font_disabled_color", _palette.TextDim);
+        popup.AddThemeColorOverride("font_accelerator_color", _palette.AccentPrimary);
+        popup.AddThemeColorOverride("font_separator_color", _palette.AccentPrimary);
+        popup.AddThemeConstantOverride("v_separation", 6);
+        popup.AddThemeConstantOverride("h_separation", 8);
+        popup.AddThemeConstantOverride("item_start_padding", 6);
+        popup.AddThemeConstantOverride("item_end_padding", 8);
+        popup.AddThemeFontSizeOverride("font_size", 12);
+    }
+
+    private void ApplyDividerStyle(HSeparator sep)
+    {
+        sep.AddThemeStyleboxOverride("separator", new StyleBoxLine
+        {
+            Color = _palette.DividerColor,
+            Thickness = 1,
+        });
+    }
+
+    private void TrackFloatingPane(PanelContainer panel, ObsidianSpecularAccent accent, int customCornerRadius)
+    {
+        int idx = _floatingPanes.FindIndex(p => p.Panel == panel);
+        if (idx >= 0) _floatingPanes[idx] = (panel, accent, customCornerRadius);
+        else _floatingPanes.Add((panel, accent, customCornerRadius));
+    }
+
+    private void TrackButton(Button button, bool primary)
+    {
+        int idx = _buttons.FindIndex(b => b.Button == button);
+        if (idx >= 0) _buttons[idx] = (button, primary);
+        else _buttons.Add((button, primary));
+    }
+
+    private void TrackTabButton(Button tab, bool active)
+    {
+        int idx = _tabButtons.FindIndex(t => t.Tab == tab);
+        if (idx >= 0) _tabButtons[idx] = (tab, active);
+        else _tabButtons.Add((tab, active));
+    }
+
+    private StyleBoxFlat CreatePopupPanelStyle() => new()
+    {
+        BgColor = _palette.PopupBg,
+        BorderColor = _palette.TabActiveBorder,
+        BorderWidthTop = 1,
+        BorderWidthBottom = 1,
+        BorderWidthLeft = 1,
+        BorderWidthRight = 1,
+        CornerRadiusTopLeft = Math.Min(10, _palette.PaneCornerRadiusPx),
+        CornerRadiusTopRight = Math.Min(10, _palette.PaneCornerRadiusPx),
+        CornerRadiusBottomLeft = Math.Min(10, _palette.PaneCornerRadiusPx),
+        CornerRadiusBottomRight = Math.Min(10, _palette.PaneCornerRadiusPx),
+        ShadowColor = _palette.PaneShadowColor,
+        ShadowSize = Math.Min(14, _palette.PaneShadowSizePx),
+        ShadowOffset = new Vector2(0, 5),
+        ContentMarginLeft = 6,
+        ContentMarginRight = 6,
+        ContentMarginTop = 6,
+        ContentMarginBottom = 6,
+        AntiAliasing = true,
+    };
+
+    private StyleBoxFlat CreatePopupHoverStyle() => new()
+    {
+        BgColor = _palette.TabActiveBg,
+        BorderColor = _palette.TabActiveBorder,
+        BorderWidthTop = 1,
+        BorderWidthBottom = 1,
+        BorderWidthLeft = 1,
+        BorderWidthRight = 1,
+        CornerRadiusTopLeft = Math.Min(6, _palette.ControlCornerRadiusPx),
+        CornerRadiusTopRight = Math.Min(6, _palette.ControlCornerRadiusPx),
+        CornerRadiusBottomLeft = Math.Min(6, _palette.ControlCornerRadiusPx),
+        CornerRadiusBottomRight = Math.Min(6, _palette.ControlCornerRadiusPx),
+        ContentMarginLeft = 6,
+        ContentMarginRight = 6,
+        ContentMarginTop = 3,
+        ContentMarginBottom = 3,
+        AntiAliasing = true,
+    };
 }

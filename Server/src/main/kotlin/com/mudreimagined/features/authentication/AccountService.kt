@@ -36,6 +36,13 @@ interface AccountService {
     ): Result<AccountSession>
 
     /**
+     * Local development-only login that creates a session for an existing active account by [email]
+     * without password or 2FA verification. Must only be invoked when the server explicitly enables
+     * `DEV_AUTO_LOGIN_EMAIL` / `server.devAutoLoginEmail`.
+     */
+    fun devLogin(email: String, ipAddress: String? = null): Result<AccountSession>
+
+    /**
      * Initiates TOTP 2FA enrollment for [accountId], storing a pending secret and returning
      * the Base32 secret plus `otpauth://` provisioning URI.
      *
@@ -206,6 +213,19 @@ class DefaultAccountService(
             }
         }
 
+        accountRepository.updateLastLogin(account.id, ipAddress)
+        val token = UUID.randomUUID().toString()
+        val session = accountRepository.createSession(account.id, token, ipAddress)
+        return Result.success(session)
+    }
+
+    override fun devLogin(email: String, ipAddress: String?): Result<AccountSession> {
+        val normalizedEmail = email.trim().lowercase()
+        val account = accountRepository.findByEmail(normalizedEmail)
+            ?: return Result.failure(IllegalArgumentException("Dev auto-login account '$normalizedEmail' not found."))
+        if (account.status != Account.ACTIVE_STATUS) {
+            return Result.failure(IllegalStateException("Account is currently ${account.status}."))
+        }
         accountRepository.updateLastLogin(account.id, ipAddress)
         val token = UUID.randomUUID().toString()
         val session = accountRepository.createSession(account.id, token, ipAddress)

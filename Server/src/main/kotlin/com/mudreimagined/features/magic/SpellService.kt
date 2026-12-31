@@ -343,6 +343,7 @@ class SpellService(
                             beneficial = true,
                             wearOffMessage = spell.wearOffMessage,
                             sourceName = caster.name,
+                            statusMessage = spell.statusMessage,
                         ),
                     )
                 }

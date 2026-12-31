@@ -73,9 +73,10 @@ class PostgresSpellCatalogRepository(
                     id,
                     short_name,
                     name,
+                    level,
                     magery_a,
                     mana,
-                    diff,
+                    difficulty,
                     energy,
                     spell_type,
                     resist_type,
@@ -87,7 +88,7 @@ class PostgresSpellCatalogRepository(
                     max_increase,
                     levels_max_increase,
                     level_cap,
-                    dur,
+                    duration,
                     description
                 FROM content.spells
                 ORDER BY id
@@ -112,9 +113,9 @@ class PostgresSpellCatalogRepository(
                             shortName = shortName,
                             name = name,
                             school = school,
-                            minLevel = DEFAULT_MIN_LEVEL,
+                            minLevel = rs.getInt("level").coerceAtLeast(DEFAULT_MIN_LEVEL),
                             manaCost = rs.getInt("mana").coerceAtLeast(0),
-                            difficulty = rs.getInt("diff"),
+                            difficulty = rs.getInt("difficulty"),
                             energyCost = rs.getInt("energy").coerceAtLeast(0),
                             targetType = targetType,
                             effectKind = effectKind,
@@ -126,7 +127,7 @@ class PostgresSpellCatalogRepository(
                             maxInc = rs.getInt("max_increase").coerceAtLeast(0),
                             maxIncLvls = rs.getInt("levels_max_increase").coerceAtLeast(0),
                             levelCap = rs.getInt("level_cap").coerceAtLeast(0),
-                            durationTicks = rs.getInt("dur").coerceAtLeast(0),
+                            durationTicks = rs.getInt("duration").coerceAtLeast(0),
                             castMessage = rs.getString("description")?.trim().orEmpty()
                                 .ifEmpty { "arcane energy erupts from $name toward" },
                         )

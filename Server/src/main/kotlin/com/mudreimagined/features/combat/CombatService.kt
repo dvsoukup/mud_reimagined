@@ -84,6 +84,8 @@ class CombatService(
     private val realmConfig: RealmGameplayConfig? = null,
     private val monsterAiService: MonsterAiService? = null,
     private val skillService: SkillService? = null,
+    private val worldNavigationService: com.mudreimagined.features.world.navigation.WorldNavigationService? = null,
+    private val roomFormatter: com.mudreimagined.features.commands.RoomFormatter? = null,
 ) {
     private val queueStampGen = AtomicLong(1L)
 
@@ -613,6 +615,7 @@ class CombatService(
                 MudColorRole.COMBAT_GOOD,
                 "combat",
             )
+            syncPlayerRespawnRoom(player)
             characterService.publishState(player)
             return
         }
@@ -631,7 +634,29 @@ class CombatService(
 
         terminal.sendLineToSession(player.sessionId, "You have been killed!", MudColorRole.DEATH, "combat")
         terminal.sendLineToSession(player.sessionId, "But, due to a miracle, you have been saved. (${player.lives} lives remaining)", MudColorRole.COMBAT_GOOD, "combat")
+        syncPlayerRespawnRoom(player)
         characterService.publishState(player)
+    }
+
+    /**
+     * Synchronizes navigation state and pushes a fresh `world.snapshot` + room look after death respawn
+     * so exits and the 3D/map view match [player]'s new room immediately.
+     */
+    private suspend fun syncPlayerRespawnRoom(player: PlayerCharacter) {
+        val nav = worldNavigationService
+        if (nav != null) {
+            val snapshot = nav.enterWorld(player.sessionId, player.roomId)
+            player.roomId = snapshot.currentRoomId
+            messageBus.publish(
+                eventEnvelope {
+                    type = "world.snapshot"
+                    payload = snapshot.toByteString()
+                    timestampEpochMs = System.currentTimeMillis()
+                    scope = "session:${player.sessionId}"
+                },
+            )
+        }
+        roomFormatter?.emitRoomLook(player, forceVerbose = true)
     }
 
     private fun buildPlayerRoundPlan(player: PlayerCharacter): PlayerRoundPlan? {

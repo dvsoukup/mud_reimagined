@@ -86,7 +86,13 @@ class DefaultWorldNavigationService(
 
     override fun move(sessionId: String, rawDirection: String, bypassCooldown: Boolean): MoveOutcome {
         val dir = rawDirection.trim().uppercase()
-        val currentId = sessionRooms[sessionId] ?: DEFAULT_START_ROOM
+        val authoritativeRoomId = characterService?.getCharacter(sessionId)?.roomId
+        val currentId = if (!authoritativeRoomId.isNullOrBlank() && worldRepository.getRoom(authoritativeRoomId) != null) {
+            sessionRooms[sessionId] = authoritativeRoomId
+            authoritativeRoomId
+        } else {
+            sessionRooms[sessionId] ?: DEFAULT_START_ROOM
+        }
         val currentRoom = worldRepository.getRoom(currentId)
             ?: return MoveOutcome.Denied(
                 moveDeniedPayload {

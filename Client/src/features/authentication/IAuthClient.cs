@@ -49,6 +49,12 @@ public interface IAuthClient : IDisposable
     /// <summary>Sends an <c>auth.login</c> Protobuf envelope over the WebSocket bus.</summary>
     Task LoginAsync(string email, string password, string totpCode = "", string phoneCode = "", CancellationToken ct = default);
 
+    /// <summary>
+    /// Requests local development auto-login via <c>auth.dev_login</c>. Honored only when the server
+    /// explicitly enables <c>server.devAutoLoginEmail</c> / <c>DEV_AUTO_LOGIN_EMAIL</c>; ignored otherwise.
+    /// </summary>
+    Task DevLoginAsync(CancellationToken ct = default);
+
     /// <summary>Requests the playable race and class catalog via <c>auth.catalog</c>.</summary>
     Task RequestCatalogAsync(CancellationToken ct = default);
 
@@ -81,6 +87,7 @@ public sealed class AuthClient : IAuthClient
     public const string EventAuthRegister = "auth.register";
     public const string EventAuthRegisterResponse = "auth.register_response";
     public const string EventAuthLogin = "auth.login";
+    public const string EventAuthDevLogin = "auth.dev_login";
     public const string EventAuthLoginResponse = "auth.login_response";
     public const string EventAuthSelectCharacter = "auth.select_character";
     public const string EventAuthLeaveRealm = "auth.leave_realm";
@@ -172,6 +179,12 @@ public sealed class AuthClient : IAuthClient
             PhoneCode = (phoneCode ?? string.Empty).Trim(),
         };
         return _eventBus.PublishAsync(EventAuthLogin, req, cancellationToken: ct);
+    }
+
+    /// <inheritdoc />
+    public Task DevLoginAsync(CancellationToken ct = default)
+    {
+        return _eventBus.PublishAsync(EventAuthDevLogin, new CommandRequest(), cancellationToken: ct);
     }
 
     /// <inheritdoc />

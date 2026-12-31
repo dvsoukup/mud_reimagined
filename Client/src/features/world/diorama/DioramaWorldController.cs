@@ -30,7 +30,7 @@ public partial class DioramaWorldController : Node3D
     public string ServerWebSocketUrl { get; set; } = ServerEndpointResolver.DefaultBuildWebSocketUrl;
 
     private const float AvatarGroundY = 0.05f;
-    private const string DefaultStartRoomId = "1/1382"; // Silvermere East Gate
+    private const string DefaultStartRoomId = "1/224"; // Silvermere Town Square (with Sewer Grate down to 1/766)
 
     private static readonly float[] OrbitYawsDeg = { 32f, 122f, -148f, -58f };
     private static readonly string[] CardinalDirs = { "N", "E", "S", "W" };
@@ -85,6 +85,8 @@ public partial class DioramaWorldController : Node3D
 
     // World View HUD overlays
     private Label _pitchBadge = null!;
+    private Button _nodesToggleBtn = null!;
+    private bool _showNodeOverlay = true;
     private HBoxContainer _searchResultsBar = null!;
     private LineEdit? _jumpInput;
     private DioramaCompassControl _compass = null!;
@@ -92,6 +94,8 @@ public partial class DioramaWorldController : Node3D
 
     // 4 Dedicated MUD Panels + Top Developer Tools Bar (Debug-only) + P0 Overlays + Actor Hover Wheel
     private Control _workspaceRoot = null!;
+    private DashboardGridWorkspace _dashboardGrid = null!;
+    private UiPreferencesData _uiPrefs = new();
     private DeveloperToolsBar? _devToolsBar;
     private TopLeftMenuHub _menuHub = null!;
     private InventoryEquipmentPanel _inventoryPanel = null!;
@@ -120,9 +124,6 @@ public partial class DioramaWorldController : Node3D
     private Vector3 _glideFrom = new(0, AvatarGroundY, 0);
     private Vector3 _glideTo = new(0, AvatarGroundY, 0);
     private float _glideProgress = 1f;
-    private string? _glideTargetRoomId;
-    private HashSet<string> _glideFromAdjIds = new(StringComparer.OrdinalIgnoreCase);
-    private HashSet<string> _glideToAdjIds = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _isDragging;
     private Vector2 _dragAccum;
@@ -254,6 +255,7 @@ public partial class DioramaWorldController : Node3D
             (ArtCategory.Terrain, "ground_floor_normal"),
             (ArtCategory.Terrain, "dirt_trail"),
             (ArtCategory.Terrain, "dirt_trail_normal"),
+            (ArtCategory.Terrain, "city_cobble"),
             (ArtCategory.Terrain, "diorama_earth_edge"),
             (ArtCategory.Terrain, "sand_floor"),
             (ArtCategory.Terrain, "snow_floor"),
@@ -294,6 +296,9 @@ public partial class DioramaWorldController : Node3D
             (ArtCategory.Landmarks, "silvermere_gate"),
             (ArtCategory.Landmarks, "ruin_arch"),
             (ArtCategory.Landmarks, "blue_tower"),
+            (ArtCategory.Landmarks, "city_house"),
+            (ArtCategory.Landmarks, "sewer_wall"),
+            (ArtCategory.Landmarks, "sewer_grate"),
             (ArtCategory.Monsters, "shadow_wolf"),
             (ArtCategory.Monsters, "orc_rogue"),
             (ArtCategory.Npcs, "player_hero")
@@ -302,27 +307,34 @@ public partial class DioramaWorldController : Node3D
 
     private void BuildMultiPaneLayout()
     {
+        // Restore persisted theme & dashboard card layout preferences before building panes
+        _uiPrefs = UiPreferencesStore.Load();
+        if (UiThemeCatalog.TryParsePreset(_uiPrefs.Theme, out var savedPreset))
+        {
+            _uiTheme.SetTheme(savedPreset);
+        }
+
         var canvas = new CanvasLayer();
         AddChild(canvas);
 
-        // Obsidian Glass deep midnight-navy canvas (#080c14)
+        // Stage canvas background (tracked for live theme switching)
         var bgRect = new ColorRect
         {
             AnchorRight = 1,
             AnchorBottom = 1,
-            Color = ObsidianGlassTokens.StageBg,
+            Color = _uiTheme.ActivePalette.StageBg,
         };
+        _uiTheme.RegisterStageBackground(bgRect);
         canvas.AddChild(bgRect);
 
-        // Floating Glass outer margin container (~12px padding around all panes)
-        var globalTheme = _uiTheme.CreateGlobalTheme();
+        // Floating outer margin container (~12px padding around all panes)
         var outerMargin = new MarginContainer
         {
             AnchorRight = 1,
             AnchorBottom = 1,
-            Theme = globalTheme,
             Visible = false,
         };
+        _uiTheme.RegisterThemedRoot(outerMargin);
         _workspaceRoot = outerMargin;
         outerMargin.AddThemeConstantOverride("margin_left", ObsidianGlassTokens.PaneGutterPx);
         outerMargin.AddThemeConstantOverride("margin_right", ObsidianGlassTokens.PaneGutterPx);
@@ -330,7 +342,7 @@ public partial class DioramaWorldController : Node3D
         outerMargin.AddThemeConstantOverride("margin_bottom", ObsidianGlassTokens.PaneGutterPx);
         canvas.AddChild(outerMargin);
 
-        // Root vertical layout: 5-pane Floating Glass Workspace (Dev Tools lives as an expandable button next to Menu)
+        // Root vertical layout: Top Menu Action Bar + 10x10 Snap-to-Grid Customizable Dashboard
         var rootVBox = new VBoxContainer
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
@@ -339,68 +351,59 @@ public partial class DioramaWorldController : Node3D
         rootVBox.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
         outerMargin.AddChild(rootVBox);
 
-        // Main horizontal split with 12px Floating Glass gutter:
-        // Left (60%): World Scenery + Terminal | Right (40%): (Character/Party | Always-Visible Map) + Conversations
-        var mainRow = new HBoxContainer
-        {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-        };
-        mainRow.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
-        rootVBox.AddChild(mainRow);
-
-        // =====================================================================
-        // LEFT COLUMN (60% width): Top Menu Bar + World View + MUD Terminal
-        // =====================================================================
-        var leftCol = new VBoxContainer
-        {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = ObsidianGlassTokens.LeftColumnStretchRatio,
-        };
-        leftCol.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
-        mainRow.AddChild(leftCol);
-
-        // Top action strip above the world view hosting the expandable Menu & Dev Tools buttons
+        // Top action strip hosting the expandable Menu, Dev Tools, and Logout buttons
         _topMenuHost = new HBoxContainer
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
         };
         _topMenuHost.AddThemeConstantOverride("separation", 6);
-        leftCol.AddChild(_topMenuHost);
+        rootVBox.AddChild(_topMenuHost);
 
-        // Floating Glass frame for the 3D World Scenery pane (14px rounded corners + ambient drop shadow)
+        // Interactive 10x10 Snap-to-Grid Workspace hosting all 5 resizable & repositionable cards
+        _dashboardGrid = new DashboardGridWorkspace(_uiTheme)
+        {
+            IsLocked = _uiPrefs.LayoutLocked,
+        };
+        _dashboardGrid.SetLayout(UiPreferencesStore.ExtractValidLayoutOrDefault(_uiPrefs), notify: false);
+        _dashboardGrid.LayoutChanged += OnDashboardLayoutChanged;
+        rootVBox.AddChild(_dashboardGrid);
+
+        // =====================================================================
+        // CARD 1: 2.5D World Scenery Viewport
+        // =====================================================================
         _worldFrame = new PanelContainer
         {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = ObsidianGlassTokens.WorldPaneStretchRatio,
+            Name = "WorldSceneryCard",
         };
-        _worldFrame.AddThemeStyleboxOverride("panel", _uiTheme.CreateFloatingPaneStyle(
-            accent: ObsidianSpecularAccent.Cyan,
-            contentMarginH: 0,
-            contentMarginV: 0,
-            cornerRadius: ObsidianGlassTokens.PaneCornerRadiusPx,
-            transparentFillForShader: false));
-        leftCol.AddChild(_worldFrame);
 
-        // Rounded clip mask so the 3D SubViewport respects the 14px Floating Glass corner radius
         var worldClip = new PanelContainer
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
             ClipChildren = CanvasItem.ClipChildrenMode.AndDraw,
         };
-        worldClip.AddThemeStyleboxOverride("panel", new StyleBoxFlat
-        {
-            BgColor = ObsidianGlassTokens.StageBg,
-            CornerRadiusTopLeft = ObsidianGlassTokens.PaneCornerRadiusPx,
-            CornerRadiusTopRight = ObsidianGlassTokens.PaneCornerRadiusPx,
-            CornerRadiusBottomLeft = ObsidianGlassTokens.PaneCornerRadiusPx,
-            CornerRadiusBottomRight = ObsidianGlassTokens.PaneCornerRadiusPx,
-            AntiAliasing = true,
-        });
         _worldFrame.AddChild(worldClip);
+
+        var worldVBox = new VBoxContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+        };
+        worldVBox.AddThemeConstantOverride("separation", 0);
+        worldClip.AddChild(worldVBox);
+
+        // Compact draggable header bar for moving the World Scenery card without interfering with 3D orbit
+        var worldHeaderMargin = new MarginContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+        };
+        worldHeaderMargin.AddThemeConstantOverride("margin_left", 10);
+        worldHeaderMargin.AddThemeConstantOverride("margin_right", 10);
+        worldHeaderMargin.AddThemeConstantOverride("margin_top", 4);
+        worldHeaderMargin.AddThemeConstantOverride("margin_bottom", 4);
+        var worldHeaderRow = _uiTheme.CreatePaneHeader("WORLD SCENERY", out _, "Drag to move", ObsidianSpecularAccent.Cyan);
+        worldHeaderMargin.AddChild(worldHeaderRow);
+        worldVBox.AddChild(worldHeaderMargin);
 
         var worldPane = new Control
         {
@@ -408,7 +411,7 @@ public partial class DioramaWorldController : Node3D
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
             ClipContents = true,
         };
-        worldClip.AddChild(worldPane);
+        worldVBox.AddChild(worldPane);
 
         _worldViewportContainer = new SubViewportContainer
         {
@@ -437,82 +440,42 @@ public partial class DioramaWorldController : Node3D
         _actorWheel.CommandTriggered += OnTerminalCommandSubmitted;
         worldPane.AddChild(_actorWheel);
 
-        // Crisp 1px specular border overlay above the 3D viewport edges
+        // Crisp 1px border overlay above the 3D viewport edges
         var worldBorderOverlay = new Panel
         {
             AnchorRight = 1,
             AnchorBottom = 1,
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
-        worldBorderOverlay.AddThemeStyleboxOverride("panel", new StyleBoxFlat
-        {
-            DrawCenter = false,
-            BorderColor = ObsidianGlassTokens.PaneBorder,
-            BorderWidthTop = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthBottom = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthLeft = ObsidianGlassTokens.PaneBorderWidthPx,
-            BorderWidthRight = ObsidianGlassTokens.PaneBorderWidthPx,
-            CornerRadiusTopLeft = ObsidianGlassTokens.PaneCornerRadiusPx,
-            CornerRadiusTopRight = ObsidianGlassTokens.PaneCornerRadiusPx,
-            CornerRadiusBottomLeft = ObsidianGlassTokens.PaneCornerRadiusPx,
-            CornerRadiusBottomRight = ObsidianGlassTokens.PaneCornerRadiusPx,
-            AntiAliasing = true,
-        });
         _worldFrame.AddChild(worldBorderOverlay);
+        _uiTheme.RegisterWorldFrame(_worldFrame, worldClip, worldBorderOverlay);
 
-        // Bottom 30%: Traditional Colored MUD Terminal (Floating Glass pane)
-        _terminalPanel = new MudTerminalPanel(_uiTheme)
-        {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = ObsidianGlassTokens.TerminalPaneStretchRatio,
-        };
+        _dashboardGrid.RegisterCard(DashboardGridLayoutLogic.WorldCardId, _worldFrame, worldHeaderRow);
+
+        // =====================================================================
+        // CARD 2: World Terminal
+        // =====================================================================
+        _terminalPanel = new MudTerminalPanel(_uiTheme);
         _terminalPanel.CommandSubmitted += OnTerminalCommandSubmitted;
         _terminalPanel.ExitDirectionClicked += dir => TryStep(dir);
         _terminalPanel.ToggleWorldViewRequested += ToggleWorldView;
-        leftCol.AddChild(_terminalPanel);
+        _dashboardGrid.RegisterCard(DashboardGridLayoutLogic.TerminalCardId, _terminalPanel, _terminalPanel.DragHandleControl);
 
         // =====================================================================
-        // RIGHT COLUMN (40% width): Top (Character/Party | Always-Visible Map) + Bottom (Conversations)
+        // CARD 3: Character & Party
         // =====================================================================
-        var rightCol = new VBoxContainer
-        {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = ObsidianGlassTokens.RightColumnStretchRatio,
-        };
-        rightCol.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
-        mainRow.AddChild(rightCol);
-
-        // Top 54%: Character & Party (left) + Always-Visible Interactive Map (right, F-048.3)
-        var rightTopRow = new HBoxContainer
-        {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = ObsidianGlassTokens.RightTopRowStretchRatio,
-        };
-        rightTopRow.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
-        rightCol.AddChild(rightTopRow);
-
-        _statsPanel = new CharacterStatsPanel(_uiTheme)
-        {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = ObsidianGlassTokens.CharacterPaneStretchRatio,
-        };
+        _statsPanel = new CharacterStatsPanel(_uiTheme);
         _statsPanel.CommandRequested += OnTerminalCommandSubmitted;
         _statsPanel.OnXpGained += xpGain =>
         {
             CombatVfxOverlay.SpawnFloatingXpPopup(_worldViewport, _playerPos, xpGain);
         };
-        rightTopRow.AddChild(_statsPanel);
+        _dashboardGrid.RegisterCard(DashboardGridLayoutLogic.CharacterCardId, _statsPanel, _statsPanel.DragHandleControl);
 
-        _mapPanel = new WorldMapPanel(_uiTheme)
-        {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = ObsidianGlassTokens.MapPaneStretchRatio,
-        };
+        // =====================================================================
+        // CARD 4: Interactive World Map
+        // =====================================================================
+        _mapPanel = new WorldMapPanel(_uiTheme);
         _mapPanel.AdjacentExitClicked += dir => TryStep(dir);
         _mapPanel.OnAutoNavigateRequested += targetRoomId =>
         {
@@ -536,17 +499,14 @@ public partial class DioramaWorldController : Node3D
             if (isGlobal && _webSocket.IsConnected)
                 _ = _navClient.RequestGlobalMapAsync();
         };
-        rightTopRow.AddChild(_mapPanel);
+        _dashboardGrid.RegisterCard(DashboardGridLayoutLogic.MapCardId, _mapPanel, _mapPanel.DragHandleControl);
 
-        // Bottom 46%: Conversation Window (Floating Glass pane)
-        _conversationPanel = new ConversationPanel(_uiTheme)
-        {
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
-            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
-            SizeFlagsStretchRatio = ObsidianGlassTokens.ConversationPaneStretchRatio,
-        };
+        // =====================================================================
+        // CARD 5: Conversations
+        // =====================================================================
+        _conversationPanel = new ConversationPanel(_uiTheme);
         _conversationPanel.ChatSubmitted += OnChatSubmitted;
-        rightCol.AddChild(_conversationPanel);
+        _dashboardGrid.RegisterCard(DashboardGridLayoutLogic.ConversationsCardId, _conversationPanel, _conversationPanel.DragHandleControl);
 
         // P0 Floating Overlay Layer: Expandable Top-Left Menu Hub (F-038) + Expandable Dev Tools,
         // Inventory/Equipment (F-014), Shop Vendor (F-015), and Account/Character Creation Overlay (F-004/F-005)
@@ -556,13 +516,14 @@ public partial class DioramaWorldController : Node3D
         var overlayThemeRoot = new Control
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            Theme = globalTheme,
         };
+        _uiTheme.RegisterThemedRoot(overlayThemeRoot);
         overlayThemeRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         overlayLayer.AddChild(overlayThemeRoot);
 
         _menuHub = new TopLeftMenuHub { Visible = false };
         _menuHub.MountTopButtonBarInto(_topMenuHost);
+        _menuHub.CustomizeUiTab.SetLayoutLocked(_uiPrefs.LayoutLocked);
         _menuHub.CommandRequested += OnTerminalCommandSubmitted;
         _menuHub.OnAlmanacSearchRequested += req =>
         {
@@ -571,6 +532,9 @@ public partial class DioramaWorldController : Node3D
         };
         _menuHub.AutomationProfileChanged += profile => _automationProfile = profile;
         _menuHub.LogoutRequested += OnLogoutToCharacterSelectRequested;
+        _menuHub.ThemeSelected += OnUiThemeSelected;
+        _menuHub.ResetLayoutRequested += () => _dashboardGrid.ResetToDefaultLayout();
+        _menuHub.LayoutLockChanged += OnLayoutLockChanged;
         overlayThemeRoot.AddChild(_menuHub);
 
 #if DEBUG
@@ -628,10 +592,22 @@ public partial class DioramaWorldController : Node3D
         };
         worldPane.AddChild(_compass);
 
+        _nodesToggleBtn = new Button
+        {
+            Text = "Nodes: ON (N)",
+            AnchorLeft = 0, AnchorRight = 0, AnchorTop = 1, AnchorBottom = 1,
+            OffsetLeft = 12, OffsetTop = -34, OffsetRight = 124, OffsetBottom = -8,
+            FocusMode = Control.FocusModeEnum.None,
+        };
+        _nodesToggleBtn.AddThemeFontSizeOverride("font_size", 11);
+        _uiTheme.StyleButton(_nodesToggleBtn, primary: false);
+        _nodesToggleBtn.Pressed += ToggleNodeOverlay;
+        worldPane.AddChild(_nodesToggleBtn);
+
         _pitchBadge = new Label
         {
             AnchorLeft = 1, AnchorRight = 1, AnchorTop = 1, AnchorBottom = 1,
-            OffsetLeft = -320, OffsetTop = -30, OffsetRight = -12, OffsetBottom = -8,
+            OffsetLeft = -420, OffsetTop = -30, OffsetRight = -12, OffsetBottom = -8,
             HorizontalAlignment = HorizontalAlignment.Right,
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
@@ -713,6 +689,9 @@ public partial class DioramaWorldController : Node3D
                 await _webSocket.ConnectAsync(new Uri(ServerWebSocketUrl));
                 _statusQueue.Enqueue("[color=#4ade80]Connected to MUD: Reimagined Server! Please sign in to enter Newhaven.[/color]");
                 await _authClient.RequestCatalogAsync();
+#if DEBUG
+                await _authClient.DevLoginAsync();
+#endif
                 return;
             }
             catch (Exception ex)
@@ -811,7 +790,7 @@ public partial class DioramaWorldController : Node3D
         _playerPos = new Vector3(0, AvatarGroundY, 0);
         _glideProgress = 1f;
 
-        _renderer.RenderSnapshot(_worldRoot, snapshot, center);
+        _renderer.RenderSnapshot(_worldRoot, snapshot, center, _showNodeOverlay);
         ApplyBiomeMood(center);
         UpdateHudForRoom(snapshot, center);
         _mapPanel.UpdateSnapshot(snapshot);
@@ -1017,11 +996,43 @@ public partial class DioramaWorldController : Node3D
         _searchResultsBar.AddChild(closeBtn);
     }
 
+    private void ToggleNodeOverlay()
+    {
+        _showNodeOverlay = !_showNodeOverlay;
+        if (_renderer.NodeOverlayRoot is not null && IsInstanceValid(_renderer.NodeOverlayRoot))
+        {
+            _renderer.NodeOverlayRoot.Visible = _showNodeOverlay;
+        }
+        if (_nodesToggleBtn is not null)
+        {
+            _nodesToggleBtn.Text = _showNodeOverlay ? "Nodes: ON (N)" : "Nodes: OFF (N)";
+        }
+    }
+
+    private void OnUiThemeSelected(UiThemePreset preset)
+    {
+        _uiPrefs.Theme = preset.ToString();
+        UiPreferencesStore.Save(_uiPrefs);
+    }
+
+    private void OnLayoutLockChanged(bool locked)
+    {
+        _dashboardGrid.IsLocked = locked;
+        _uiPrefs.LayoutLocked = locked;
+        UiPreferencesStore.Save(_uiPrefs);
+    }
+
+    private void OnDashboardLayoutChanged(IReadOnlyDictionary<string, DashboardCardRect> layout)
+    {
+        _uiPrefs.Cards = UiPreferencesStore.ToDtos(layout);
+        UiPreferencesStore.Save(_uiPrefs);
+    }
+
     private void ToggleWorldView()
     {
         if (_worldFrame is null) return;
         bool nowVisible = !_worldFrame.Visible;
-        _worldFrame.Visible = nowVisible;
+        _dashboardGrid.SetWorldCardHidden(!nowVisible);
         if (_worldViewport is not null)
         {
             _worldViewport.RenderTargetUpdateMode = nowVisible
@@ -1142,6 +1153,7 @@ public partial class DioramaWorldController : Node3D
 
                     case Key.Space:  TryStep("U", silentIfNoExit: false); break;
                     case Key.Shift:  TryStep("D", silentIfNoExit: false); break;
+                    case Key.N:      ToggleNodeOverlay(); break;
                 }
             }
             return;
@@ -1375,16 +1387,10 @@ public partial class DioramaWorldController : Node3D
             _playerPos = _glideFrom.Lerp(_glideTo, eased);
             stepHopY = MathF.Abs(MathF.Sin(t * MathF.PI * 2f)) * 0.22f;
 
-            if (_currentRoom is not null && _glideTargetRoomId is not null)
-            {
-                _renderer.AnimateRoomTransitions(_currentRoom.RoomId, _glideTargetRoomId, eased, _glideFromAdjIds, _glideToAdjIds);
-            }
-
             if (_glideProgress >= 1f && _pendingSnapshotAfterGlide is not null)
             {
                 var nextSnap = _pendingSnapshotAfterGlide;
                 _pendingSnapshotAfterGlide = null;
-                _glideTargetRoomId = null;
                 ApplySnapshot(nextSnap);
             }
         }
@@ -1431,7 +1437,7 @@ public partial class DioramaWorldController : Node3D
 
         _renderer.UpdateCameraOcclusion(_camera.GlobalPosition);
         _compass.SetHeading(_currentOrbitRad, CardinalDirs[_orbitIndex]);
-        _pitchBadge.Text = $"3/4 Diorama ({CardinalDirs[_orbitIndex]}-Up) • WASD Move • Q/E Orbit • Scroll Zoom";
+        _pitchBadge.Text = $"3/4 Open World ({CardinalDirs[_orbitIndex]}-Up) • WASD Move • Space/Shift U/D • Q/E Orbit • N Nodes";
     }
 
     private void UpdateActorHoverWheel(float dt)

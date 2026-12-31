@@ -24,8 +24,8 @@ public static class ServiceCompositionRoot
         services.AddSingleton<IClientEventBus, ClientEventBus>();
         services.AddSingleton<HttpClient>();
 
-        // UI Theme (Obsidian Glass — F-048)
-        services.AddSingleton<IObsidianGlassTheme, ObsidianGlassStyleFactory>();
+        // UI Theme (Multi-Theme Live Restyler — defaults to Obsidian Glass)
+        services.AddSingleton<IObsidianGlassTheme>(_ => ObsidianGlassStyleFactory.Default);
 
         // Authentication & Character Creation (F-004 / F-005)
         services.AddSingleton<CharacterCreationLogic>();

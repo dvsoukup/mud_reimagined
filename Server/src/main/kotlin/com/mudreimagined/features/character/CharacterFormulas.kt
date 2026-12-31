@@ -80,6 +80,42 @@ object CharacterFormulas {
         return max(0, base)
     }
 
+    private fun calculateSkillLevel(level: Int): Int =
+        if (level <= 15) level else 15 + ((level - 15) / 2)
+
+    fun calculateThievery(player: PlayerCharacter, stats: PrimaryStats): Int {
+        val cls = player.charClass.name.lowercase()
+        if (cls !in THIEVERY_CLASSES) return 0
+        return max(0, (stats.agility + stats.intellect + stats.charm + (24 * calculateSkillLevel(player.level))) / 6)
+    }
+
+    fun calculateTraps(player: PlayerCharacter, stats: PrimaryStats): Int {
+        val cls = player.charClass.name.lowercase()
+        if (cls !in TRAPS_CLASSES) return 0
+        return max(0, (stats.intellect + stats.agility + (2 * stats.charm) + (28 * calculateSkillLevel(player.level))) / 7)
+    }
+
+    fun calculatePicklocks(player: PlayerCharacter, stats: PrimaryStats): Int {
+        val cls = player.charClass.name.lowercase()
+        if (cls !in PICKLOCKS_CLASSES) return 0
+        return max(0, (2 * (stats.agility + stats.intellect + (10 * calculateSkillLevel(player.level)))) / 7)
+    }
+
+    fun calculateTracking(player: PlayerCharacter, stats: PrimaryStats): Int {
+        val cls = player.charClass.name.lowercase()
+        if (cls !in TRACKING_CLASSES) return 0
+        return max(0, ((2 * stats.intellect) + stats.willpower + stats.charm + (40 * calculateSkillLevel(player.level))) / 8)
+    }
+
+    fun calculateMartialArts(player: PlayerCharacter, stats: PrimaryStats): Int {
+        val baseCrit = ((player.level / 10) +
+            ((stats.intellect - 50) / 10) +
+            ((stats.agility - 50) / 20) +
+            ((stats.charm - 50) / 30)).coerceIn(1, 75)
+        val base = baseCrit + (stats.charm / 10) + (stats.agility / 5) + (player.level / 5)
+        return max(0, if (player.charClass.isMartialArtist) (base + player.level) * 2 else base)
+    }
+
     fun calculateMaxEncumbrance(strength: Int): Int =
         if (strength <= 100) 48 * strength else (84 * strength) - 3600
 
@@ -235,6 +271,11 @@ object CharacterFormulas {
         newLevel <= 20 -> 15
         else -> (((newLevel - 1) / 10) * 5) + 10
     }
+
+    private val THIEVERY_CLASSES = setOf("thief", "rogue", "assassin", "ninja", "bard")
+    private val TRAPS_CLASSES = setOf("thief", "rogue", "assassin", "ninja", "ranger")
+    private val PICKLOCKS_CLASSES = setOf("thief", "rogue", "assassin", "ninja", "ranger", "bard")
+    private val TRACKING_CLASSES = setOf("ranger", "gypsy", "missionary")
 
     private const val SAINT_MAX_EVIL_POINTS = -201
     private const val GOOD_MAX_EVIL_POINTS = -51

@@ -106,6 +106,7 @@ data class ServerConfig(
     val database: DatabaseConfig,
     val realm: RealmGameplayConfig = RealmGameplayConfig(),
     val adminToken: String? = null,
+    val devAutoLoginEmail: String? = null,
 ) {
     companion object {
         private val logger = LoggerFactory.getLogger(ServerConfig::class.java)
@@ -135,6 +136,7 @@ data class ServerConfig(
         const val ENV_MAX_MESSAGES_PER_SECOND = "REALM_MAX_MESSAGES_PER_SECOND"
         const val ENV_REQUIRE_TLS_IN_PRODUCTION = "REALM_REQUIRE_TLS_IN_PRODUCTION"
         const val ENV_ADMIN_TOKEN = "MUD_ADMIN_TOKEN"
+        const val ENV_DEV_AUTO_LOGIN_EMAIL = "DEV_AUTO_LOGIN_EMAIL"
 
         // External file property keys
         const val PROP_SERVER_HOST = "server.host"
@@ -156,6 +158,7 @@ data class ServerConfig(
         const val PROP_MAX_MESSAGES_PER_SECOND = "realm.maxMessagesPerSecond"
         const val PROP_REQUIRE_TLS_IN_PRODUCTION = "realm.requireTlsInProduction"
         const val PROP_ADMIN_TOKEN = "server.adminToken"
+        const val PROP_DEV_AUTO_LOGIN_EMAIL = "server.devAutoLoginEmail"
 
         private const val MIN_VALID_PORT = 1
         private const val MAX_VALID_PORT = 65_535
@@ -331,6 +334,8 @@ data class ServerConfig(
                 ),
                 adminToken = env[ENV_ADMIN_TOKEN]?.takeIf { it.isNotBlank() }
                     ?: fileProperties[PROP_ADMIN_TOKEN]?.takeIf { it.isNotBlank() },
+                devAutoLoginEmail = env[ENV_DEV_AUTO_LOGIN_EMAIL]?.takeIf { it.isNotBlank() }
+                    ?: fileProperties[PROP_DEV_AUTO_LOGIN_EMAIL]?.takeIf { it.isNotBlank() },
             )
         }
 

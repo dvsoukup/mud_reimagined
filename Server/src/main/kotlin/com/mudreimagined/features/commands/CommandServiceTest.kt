@@ -8,8 +8,11 @@ import com.mudreimagined.features.combat.InterleavedRoundScheduler
 import com.mudreimagined.features.messages.InMemoryMessageCatalogRepository
 import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.RoomGroundRepository
+import com.mudreimagined.features.magic.ActiveSpellEffect
 import com.mudreimagined.features.magic.InMemorySpellCatalogRepository
+import com.mudreimagined.features.magic.SpellEffectKind
 import com.mudreimagined.features.magic.SpellService
+import com.mudreimagined.protocol.TerminalOutputEvent
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.world.navigation.DefaultWorldNavigationService
 import com.mudreimagined.features.world.navigation.RoomData
@@ -20,7 +23,10 @@ import com.mudreimagined.features.world.navigation.WorldRepository
 import com.mudreimagined.protocol.EventEnvelope
 import com.mudreimagined.shared.bus.ClientEventContext
 import com.mudreimagined.shared.bus.InMemoryMessageBus
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -79,7 +85,7 @@ class CommandServiceTest {
                 shopId = 0,
                 npcId = 0,
                 entities = emptyList(),
-                exits = emptyMap(),
+                exits = mapOf("U" to RoomExitData("U", START_ROOM_ID, 1, isDoor = false)),
             ),
         )
 
@@ -119,6 +125,7 @@ class CommandServiceTest {
         val characterService: DefaultCharacterService,
         val secretsService: RoomSecretsService,
         val navigationService: DefaultWorldNavigationService,
+        val bus: InMemoryMessageBus,
         val context: FakeClientEventContext,
     )
 
@@ -133,11 +140,12 @@ class CommandServiceTest {
         val spellCatalog = InMemorySpellCatalogRepository()
         val groundRepo = RoomGroundRepository(itemCatalog)
         val secretsService = RoomSecretsService()
+        val charService = DefaultCharacterService(charCatalog, itemCatalog, spellCatalog, bus)
         val navService = DefaultWorldNavigationService(
             worldRepository = worldRepo,
+            characterService = charService,
             roomSecretsService = secretsService,
         )
-        val charService = DefaultCharacterService(charCatalog, itemCatalog, spellCatalog, bus)
         val monsterService = MonsterService(worldRepo, itemCatalog, groundRepo)
         val terminal = TerminalEmitter(bus)
         val combatService = CombatService(
@@ -177,6 +185,7 @@ class CommandServiceTest {
             characterService = charService,
             secretsService = secretsService,
             navigationService = navService,
+            bus = bus,
             context = FakeClientEventContext(SESSION_ID),
         )
     }
@@ -228,5 +237,195 @@ class CommandServiceTest {
 
         fixture.commandService.executeCommand(fixture.context, "drop torch")
         assertFalse(player.inventory.any { it.template.name.equals("torch", ignoreCase = true) })
+    }
+
+    /**
+     * Verifies `st` / `stat` / `stats` emit the MajorMUD 3-column stat sheet with aligned labels,
+     * green/cyan color roles, red asterisk markers for modified stats, and active buff status lines.
+     */
+    @Test
+    fun `executeCommand stat formats aligned three-column sheet with modified stats and buffs`() = runBlocking {
+        val fixture = createFixture()
+        val player = fixture.characterService.createOrReroll(SESSION_ID, "Gemini Boron", raceId = 1, classId = 9, lawful = true)
+        player.experience = 130L
+        player.lives = 9
+        player.characterPoints = 0
+        player.currentHp = 43
+        player.maxHp = 43
+        player.currentMana = 12
+        player.maxMana = 12
+
+        // Apply a Strength buff spell (modifies Strength) and a custom-message buff
+        player.activeSpells.add(
+            ActiveSpellEffect(
+                spellId = InMemorySpellCatalogRepository.SPELL_STRENGTH,
+                name = "Strength",
+                effectKind = SpellEffectKind.BUFF_STR,
+                magnitude = 15,
+                remainingTicks = 20,
+                beneficial = true,
+                wearOffMessage = "Your surge of primal strength subsides.",
+                statusMessage = "You feel scary!",
+            ),
+        )
+        player.activeSpells.add(
+            ActiveSpellEffect(
+                spellId = InMemorySpellCatalogRepository.SPELL_BARKSKIN,
+                name = "Barkskin",
+                effectKind = SpellEffectKind.BUFF_AC,
+                magnitude = 5,
+                remainingTicks = 20,
+                beneficial = true,
+                wearOffMessage = "The protective barkskin around you crumbles away.",
+                statusMessage = "Thick, iron-hard bark sheaths your skin.",
+            ),
+        )
+
+        val emitted = mutableListOf<TerminalOutputEvent>()
+        val collectorJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            fixture.bus.subscribe("session:$SESSION_ID").collect { env ->
+                if (env.type == "terminal.output") {
+                    emitted.add(TerminalOutputEvent.parseFrom(env.payload))
+                }
+            }
+        }
+
+        try {
+            fixture.commandService.executeCommand(fixture.context, "st")
+            yield()
+
+            val lines = emitted.map { evt -> evt.segmentsList.joinToString("") { it.text } }
+            assertEquals(11, lines.size, "Expected 9 stat-sheet rows + 2 active buff lines, got:\n${lines.joinToString("\n")}")
+
+            // Verify left-aligned columns: col 2 starts at index 22, col 3 starts at index 47
+            assertEquals(47, lines[0].indexOf("Lives/CP:"))
+            assertEquals(22, lines[1].indexOf("Exp:"))
+            assertEquals(47, lines[1].indexOf("Perception:"))
+            assertEquals(22, lines[2].indexOf("Level:"))
+            assertEquals(47, lines[2].indexOf("Stealth:"))
+            assertEquals(22, lines[3].indexOf("Armour Class:"))
+            assertEquals(47, lines[3].indexOf("Thievery:"))
+            assertEquals(22, lines[4].indexOf("Spellcasting:"))
+            assertEquals(47, lines[4].indexOf("Traps:"))
+            assertEquals(47, lines[5].indexOf("Picklocks:"))
+            assertEquals(22, lines[6].indexOf("Agility:"))
+            assertEquals(47, lines[6].indexOf("Tracking:"))
+            assertEquals(22, lines[7].indexOf("Health:"))
+            assertEquals(47, lines[7].indexOf("Martial Arts:"))
+            assertEquals(22, lines[8].indexOf("Charm:"))
+            assertEquals(47, lines[8].indexOf("MagicRes:"))
+
+            // Verify col 1 values (Name, Race, Class, Hits, Mana) are all left-aligned at index 7
+            assertEquals(7, lines[0].indexOf("Gemini Boron"))
+            assertEquals(7, lines[1].indexOf(player.race.name))
+            assertEquals(7, lines[2].indexOf(player.charClass.name))
+            assertEquals(7, lines[3].indexOf("43/43"))
+            assertEquals(7, lines[4].indexOf("12/12"))
+
+            // Verify col 2 values (Exp, Level, Armour Class, Spellcasting) are all right-aligned ending at index 43
+            val col2End = 22 + 21
+            val expEnd = lines[1].indexOf("130") + "130".length
+            val lvlEnd = lines[2].indexOf("1", startIndex = 22) + "1".length
+            val acStr = "${com.mudreimagined.features.character.CharacterFormulas.calculateArmorClass(player)}/${com.mudreimagined.features.character.CharacterFormulas.calculateDamageResistTenths(player) / 10}"
+            val acEnd = lines[3].indexOf(acStr, startIndex = 22) + acStr.length
+            val scStr = com.mudreimagined.features.character.CharacterFormulas.calculateSpellcasting(player.level, player.effectiveStats(), player.charClass).toString()
+            val scEnd = lines[4].indexOf(scStr, startIndex = 22) + scStr.length
+            assertEquals(col2End, expEnd)
+            assertEquals(col2End, lvlEnd)
+            assertEquals(col2End, acEnd)
+            assertEquals(col2End, scEnd)
+
+            // Verify color roles: labels are green (stat_label), unmodified values are cyan (stat_value),
+            // modified Strength has leading '*' and is red (stat_modified)
+            val nameRowSegments = emitted[0].segmentsList
+            assertTrue(nameRowSegments.any { it.text == "Name:" && it.role == MudColorRole.STAT_LABEL })
+            assertTrue(nameRowSegments.any { it.text == "Gemini Boron" && it.role == MudColorRole.STAT_VALUE })
+            assertTrue(nameRowSegments.any { it.text == "Lives/CP:" && it.role == MudColorRole.STAT_LABEL })
+            assertTrue(nameRowSegments.any { it.text == "9/0" && it.role == MudColorRole.STAT_VALUE })
+
+            val strengthRowSegments = emitted[6].segmentsList
+            val expectedStr = "*${player.baseStats.strength + 15}"
+            assertTrue(
+                strengthRowSegments.any { it.text == expectedStr && it.role == MudColorRole.STAT_MODIFIED },
+                "Expected modified strength '$expectedStr' in red, segments: ${strengthRowSegments.map { it.text to it.role }}",
+            )
+            assertTrue(
+                strengthRowSegments.any { it.text == player.baseStats.agility.toString() && it.role == MudColorRole.STAT_VALUE },
+                "Expected unmodified agility in cyan, segments: ${strengthRowSegments.map { it.text to it.role }}",
+            )
+
+            // Verify primary stat values are right-aligned (col 1 ends at 15, col 2 ends at 35) with >= 1 space after label
+            val strEnd = lines[6].indexOf(expectedStr) + expectedStr.length
+            val intStr = player.baseStats.intellect.toString()
+            val intEnd = lines[7].indexOf(intStr) + intStr.length
+            val wilStr = player.baseStats.willpower.toString()
+            val wilEnd = lines[8].indexOf(wilStr) + wilStr.length
+            assertEquals(15, strEnd)
+            assertEquals(15, intEnd)
+            assertEquals(15, wilEnd)
+            assertTrue(lines[6].substring("Strength:".length, lines[6].indexOf(expectedStr)).length >= 1)
+            assertTrue(lines[7].substring("Intellect:".length, lines[7].indexOf(intStr)).length >= 2)
+
+            val agiStr = player.baseStats.agility.toString()
+            val hltStr = player.baseStats.health.toString()
+            val chmStr = player.baseStats.charm.toString()
+            assertEquals(35, lines[6].indexOf(agiStr, startIndex = 22) + agiStr.length)
+            assertEquals(35, lines[7].indexOf(hltStr, startIndex = 22) + hltStr.length)
+            assertEquals(35, lines[8].indexOf(chmStr, startIndex = 22) + chmStr.length)
+
+            // Verify buff status lines appear below the stat grid
+            assertEquals("You feel scary!", lines[9])
+            assertEquals("Thick, iron-hard bark sheaths your skin.", lines[10])
+
+            // Verify `stats` alias also works
+            emitted.clear()
+            fixture.commandService.executeCommand(fixture.context, "stats")
+            yield()
+            assertEquals(11, emitted.size)
+        } finally {
+            collectorJob.cancel()
+        }
+    }
+
+    /**
+     * Verifies denied moves emit only `world.move_denied` (no duplicate terminal line), and
+     * moving after an out-of-band room change (e.g., death respawn) uses the player's current room.
+     */
+    @Test
+    fun `executeCommand move avoids duplicate denial message and syncs after respawn room change`() = runBlocking {
+        val fixture = createFixture()
+        val player = fixture.characterService.getOrCreateCharacter(SESSION_ID)
+        player.isSneaking = true
+
+        val terminalLines = mutableListOf<TerminalOutputEvent>()
+        val collectorJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            fixture.bus.subscribe("session:$SESSION_ID").collect { env ->
+                if (env.type == "terminal.output") {
+                    terminalLines.add(TerminalOutputEvent.parseFrom(env.payload))
+                }
+            }
+        }
+
+        try {
+            // Start room (1/1382) has no U exit: should reply with world.move_denied and NOT duplicate via terminal.output
+            fixture.context.replies.clear()
+            terminalLines.clear()
+            fixture.commandService.executeCommand(fixture.context, "u")
+            yield()
+
+            assertEquals(1, fixture.context.replies.count { it.type == "world.move_denied" })
+            assertEquals(0, terminalLines.size, "Move denial must not be duplicated via terminal.output")
+
+            // Simulate out-of-band death respawn into SECRET_ROOM_ID (which has a U exit back to START_ROOM_ID)
+            player.roomId = SECRET_ROOM_ID
+            fixture.context.replies.clear()
+            fixture.commandService.executeCommand(fixture.context, "u")
+            yield()
+
+            assertEquals(START_ROOM_ID, player.roomId)
+            assertTrue(fixture.context.replies.any { it.type == "world.snapshot" })
+        } finally {
+            collectorJob.cancel()
+        }
     }
 }

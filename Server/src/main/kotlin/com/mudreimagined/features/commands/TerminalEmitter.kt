@@ -32,6 +32,7 @@ object MudColorRole {
     const val MOVEMENT_TEXT = "movement_text"
     const val STAT_LABEL = "stat_label"
     const val STAT_VALUE = "stat_value"
+    const val STAT_MODIFIED = "stat_modified"
     const val HP_HEALTHY = "hp_healthy"
     const val HP_WARNING = "hp_warning"
     const val HP_CRITICAL = "hp_critical"

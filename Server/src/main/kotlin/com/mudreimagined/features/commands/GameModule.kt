@@ -58,6 +58,8 @@ val gameEngineModule = module {
             realmConfig = getOrNull(),
             monsterAiService = getOrNull(),
             skillService = getOrNull(),
+            worldNavigationService = getOrNull(),
+            roomFormatter = getOrNull(),
         )
     }
     single {

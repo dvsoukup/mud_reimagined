@@ -8,7 +8,7 @@ namespace MudReimagined.Features.UI;
 /// pane theme (F-048.1 &amp; F-048.2). Renders MajorMUD chat channels (gossip, telepath, say,
 /// yell, auction, broadcast, gangpath) with a recessed glass channel composer.
 /// </summary>
-public partial class ConversationPanel : PanelContainer
+public partial class ConversationPanel : PanelContainer, IDashboardCardControl
 {
     public event Action<string, string, string>? ChatSubmitted; // (channel, target, message)
 
@@ -45,11 +45,13 @@ public partial class ConversationPanel : PanelContainer
     };
 
     private RichTextLabel _chatLog = null!;
+    private PanelContainer _chatLogInset = null!;
     private MenuButton _filterMenuButton = null!;
     private OptionButton _channelPicker = null!;
     private LineEdit _targetInput = null!;
     private LineEdit _messageInput = null!;
     private string _localPlayerName = "";
+    public Control? DragHandleControl { get; private set; }
 
     private static readonly (string Label, string Channel)[] Channels =
     {
@@ -124,6 +126,7 @@ public partial class ConversationPanel : PanelContainer
 
         // Frosted Pane Header with integrated Checkbox Filter Dropdown (F-021)
         var headerRow = _theme.CreatePaneHeader("CONVERSATIONS", out _, null, ObsidianSpecularAccent.Cyan);
+        DragHandleControl = headerRow;
         vbox.AddChild(headerRow);
 
         _filterMenuButton = new MenuButton
@@ -158,9 +161,15 @@ public partial class ConversationPanel : PanelContainer
         };
         _chatLog.AddThemeFontSizeOverride("normal_font_size", ChatFontSizePx);
         _chatLog.AddThemeFontSizeOverride("bold_font_size", ChatFontSizePx);
-        _chatLog.AddThemeColorOverride("default_color", ObsidianGlassTokens.TextMain);
+        _chatLog.AddThemeColorOverride("default_color", Color.FromHtml("#e6edf7"));
         _chatLog.AppendText($"[color={ObsidianGlassTokens.TextDimHex}]Realm channels connected. Gossips, telepaths, says, and yells appear here.[/color]\n");
-        vbox.AddChild(_chatLog);
+        _chatLogInset = new PanelContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        _chatLogInset.AddChild(_chatLog);
+        vbox.AddChild(_chatLogInset);
 
         var composer = new HBoxContainer();
         composer.AddThemeConstantOverride("separation", 6);
@@ -201,6 +210,41 @@ public partial class ConversationPanel : PanelContainer
         _theme.StyleButton(sendBtn, primary: true);
         sendBtn.Pressed += SubmitCurrentChat;
         composer.AddChild(sendBtn);
+
+        ApplyActiveTheme(_theme.ActivePreset);
+        _theme.ThemeChanged += ApplyActiveTheme;
+    }
+
+    public override void _ExitTree()
+    {
+        _theme.ThemeChanged -= ApplyActiveTheme;
+    }
+
+    private void ApplyActiveTheme(UiThemePreset _)
+    {
+        if (!IsInstanceValid(this)) return;
+        var p = _theme.ActivePalette;
+        if (_chatLogInset is not null && IsInstanceValid(_chatLogInset))
+        {
+            _chatLogInset.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+            {
+                BgColor = p.TerminalInsetBg,
+                BorderColor = p.PaneBorder,
+                BorderWidthTop = 1,
+                BorderWidthBottom = 1,
+                BorderWidthLeft = 1,
+                BorderWidthRight = 1,
+                CornerRadiusTopLeft = p.ControlCornerRadiusPx,
+                CornerRadiusTopRight = p.ControlCornerRadiusPx,
+                CornerRadiusBottomLeft = p.ControlCornerRadiusPx,
+                CornerRadiusBottomRight = p.ControlCornerRadiusPx,
+                ContentMarginLeft = 8,
+                ContentMarginRight = 8,
+                ContentMarginTop = 6,
+                ContentMarginBottom = 6,
+                AntiAliasing = true,
+            });
+        }
     }
 
     public void SetLocalPlayerName(string name)

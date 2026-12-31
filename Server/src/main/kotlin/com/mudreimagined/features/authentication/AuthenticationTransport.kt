@@ -42,6 +42,7 @@ class AuthenticationTransport(
     private val characterCatalog: CharacterCatalogRepository,
     private val messageBus: MessageBus,
     private val realmCatalog: RealmCatalogRepository? = null,
+    private val devAutoLoginEmail: String? = null,
 ) {
     private val socketToAccountSession = ConcurrentHashMap<String, AccountSession>()
 
@@ -169,6 +170,52 @@ class AuthenticationTransport(
                             maskedPhone = error.maskedPhone
                             devCodeHint = error.devCodeHint.orEmpty()
                         }
+                    }
+                },
+            )
+            ctx.reply(
+                eventEnvelope {
+                    type = EVENT_AUTH_LOGIN_RESPONSE
+                    payload = response.toByteString()
+                    timestampEpochMs = System.currentTimeMillis()
+                    correlationId = env.correlationId
+                    scope = "session:${ctx.sessionId}"
+                },
+            )
+        }
+
+        messageBus.registerHandler(EVENT_AUTH_DEV_LOGIN) { ctx, env ->
+            val configuredEmail = devAutoLoginEmail?.trim()?.takeIf { it.isNotEmpty() } ?: return@registerHandler
+            val result = accountService.devLogin(configuredEmail)
+            val response = result.fold(
+                onSuccess = { session ->
+                    socketToAccountSession[ctx.sessionId] = session
+                    val chars = accountService.listCharacters(session.accountId)
+                    authLoginResponse {
+                        success = true
+                        sessionToken = session.sessionToken
+                        accountId = session.accountId
+                        characters.addAll(
+                            chars.map { c ->
+                                accountCharacterSummaryProto {
+                                    playerId = c.playerId
+                                    fullName = c.fullName
+                                    raceId = c.raceId
+                                    classId = c.classId
+                                    level = c.level
+                                    mapId = c.mapId
+                                    roomId = c.roomId
+                                    realmId = c.realmId
+                                    realmName = c.realmName
+                                }
+                            },
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    authLoginResponse {
+                        success = false
+                        errorMessage = error.message ?: "Dev auto-login failed."
                     }
                 },
             )
@@ -708,6 +755,7 @@ class AuthenticationTransport(
         const val EVENT_AUTH_REGISTER = "auth.register"
         const val EVENT_AUTH_REGISTER_RESPONSE = "auth.register_response"
         const val EVENT_AUTH_LOGIN = "auth.login"
+        const val EVENT_AUTH_DEV_LOGIN = "auth.dev_login"
         const val EVENT_AUTH_LOGIN_RESPONSE = "auth.login_response"
         const val EVENT_AUTH_SELECT_CHARACTER = "auth.select_character"
         const val EVENT_AUTH_LEAVE_REALM = "auth.leave_realm"

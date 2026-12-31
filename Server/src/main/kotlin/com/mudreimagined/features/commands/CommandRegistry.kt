@@ -199,7 +199,7 @@ class CommandRegistry {
             register(CommandDefinition("balance", setOf("bal", "bankbook"), "Check bank balance"))
 
             // Character Info, Stealth, Rest & Progression
-            register(CommandDefinition("stat", setOf("st", "sta", "status"), "Show character stats"))
+            register(CommandDefinition("stat", setOf("st", "sta", "stats", "status"), "Show character stats"))
             register(CommandDefinition("health", setOf("he"), "Show character health"))
             register(CommandDefinition("wealth", setOf("we"), "Show character wealth"))
             register(CommandDefinition("abilities", setOf("ab", "skills"), "Show combat abilities"))

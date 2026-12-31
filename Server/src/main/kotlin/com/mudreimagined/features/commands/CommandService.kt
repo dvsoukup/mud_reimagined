@@ -71,6 +71,15 @@ class CommandService(
 ) {
     private val drainingSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     companion object {
+        private const val STAT_COL1_WIDTH = 22
+        private const val STAT_COL1_VALUE_START = 7
+        private const val STAT_COL2_WIDTH = 25
+        private const val STAT_COL2_VALUE_END = 21
+        private const val STAT_RIGHT_COL_OFFSET = STAT_COL1_WIDTH + STAT_COL2_WIDTH
+        private const val STAT_COL3_WIDTH = 18
+        private const val STAT_COL1_STAT_VALUE_END = 15
+        private const val STAT_COL2_STAT_VALUE_END = 13
+
         private val DIRECTION_ALIASES = mapOf(
             "n" to "N", "north" to "N",
             "ne" to "NE", "northeast" to "NE",
@@ -423,7 +432,7 @@ class CommandService(
             // =================================================================
             // Character Info, Stealth, Rest & Progression
             // =================================================================
-            "st", "sta", "stat", "status" -> handleStat(player)
+            "st", "sta", "stat", "stats", "status" -> handleStat(player)
             "he", "health" -> handleHealth(player)
             "we", "wealth" -> handleWealth(player)
             "ab", "abilities", "skills" -> handleAbilities(player)
@@ -1286,7 +1295,6 @@ class CommandService(
                 characterService.publishState(player)
             }
             is MoveOutcome.Denied -> {
-                terminal.sendLineToSession(player.sessionId, outcome.denied.reason, MudColorRole.DEFAULT, "system")
                 context.reply(
                     eventEnvelope {
                         type = "world.move_denied"
@@ -1449,36 +1457,175 @@ class CommandService(
     }
 
     private suspend fun handleStat(player: PlayerCharacter) {
+        val base = player.baseStats
         val stats = player.effectiveStats()
-        val encum = CharacterFormulas.calculateCurrentEncumbrance(player)
-        val maxEncum = CharacterFormulas.calculateMaxEncumbrance(stats.strength)
-        val pct = CharacterFormulas.calculateEncumbrancePercent(encum, maxEncum)
         val ac = CharacterFormulas.calculateArmorClass(player)
         val dr = CharacterFormulas.calculateDamageResistTenths(player) / 10
-        val av = CharacterFormulas.calculateBaseAccuracy(player, stats, pct)
-        val dodge = CharacterFormulas.calculateDodge(player, stats, pct)
         val sc = CharacterFormulas.calculateSpellcasting(player.level, stats, player.charClass)
+        val perception = CharacterFormulas.calculatePerception(stats)
+        val stealth = CharacterFormulas.calculateStealth(player, stats)
+        val thievery = CharacterFormulas.calculateThievery(player, stats)
+        val traps = CharacterFormulas.calculateTraps(player, stats)
+        val picklocks = CharacterFormulas.calculatePicklocks(player, stats)
+        val tracking = CharacterFormulas.calculateTracking(player, stats)
+        val martialArts = CharacterFormulas.calculateMartialArts(player, stats)
         val mr = CharacterFormulas.calculateMagicResist(player, stats)
-        val align = CharacterFormulas.getAlignmentTier(player.evilPoints).displayName
 
-        terminal.sendLineToSession(
+        fun leftAlignedCol1Cell(label: String, value: String, totalWidth: Int): List<Pair<String, String>> {
+            val labelPad = (STAT_COL1_VALUE_START - label.length).coerceAtLeast(1)
+            val trailingPad = (totalWidth - label.length - labelPad - value.length).coerceAtLeast(1)
+            return listOf(
+                label to MudColorRole.STAT_LABEL,
+                " ".repeat(labelPad) to MudColorRole.DEFAULT,
+                value to MudColorRole.STAT_VALUE,
+                " ".repeat(trailingPad) to MudColorRole.DEFAULT,
+            )
+        }
+
+        fun rightAlignedCol2Cell(label: String, value: String): List<Pair<String, String>> {
+            val gapPad = (STAT_COL2_VALUE_END - label.length - value.length).coerceAtLeast(1)
+            val trailingPad = (STAT_COL2_WIDTH - label.length - gapPad - value.length).coerceAtLeast(1)
+            return listOf(
+                label to MudColorRole.STAT_LABEL,
+                " ".repeat(gapPad) to MudColorRole.DEFAULT,
+                value to MudColorRole.STAT_VALUE,
+                " ".repeat(trailingPad) to MudColorRole.DEFAULT,
+            )
+        }
+
+        fun statCell(label: String, effective: Int, baseVal: Int, valueEnd: Int, totalWidth: Int): List<Pair<String, String>> {
+            val modified = effective != baseVal
+            val valueStr = if (modified) "*$effective" else "$effective"
+            val valueRole = if (modified) MudColorRole.STAT_MODIFIED else MudColorRole.STAT_VALUE
+            val leadPad = (valueEnd - label.length - valueStr.length).coerceAtLeast(1)
+            val trailingPad = (totalWidth - label.length - leadPad - valueStr.length).coerceAtLeast(1)
+            return listOf(
+                label to MudColorRole.STAT_LABEL,
+                " ".repeat(leadPad) to MudColorRole.DEFAULT,
+                valueStr to valueRole,
+                " ".repeat(trailingPad) to MudColorRole.DEFAULT,
+            )
+        }
+
+        fun rightCol(label: String, value: String): List<Pair<String, String>> {
+            val pad = (STAT_COL3_WIDTH - label.length - value.length).coerceAtLeast(1)
+            return listOf(
+                label to MudColorRole.STAT_LABEL,
+                " ".repeat(pad) to MudColorRole.DEFAULT,
+                value to MudColorRole.STAT_VALUE,
+            )
+        }
+
+        val showMagic = player.charClass.mageryLevel > 0
+        val resourceLabel = when (player.charClass.magerySchool) {
+            com.mudreimagined.features.magic.MagerySchool.KAI -> "Kai:"
+            else -> "Mana:"
+        }
+
+        // Line 1: Name (spans col 1 + col 2, value left-aligned at col 7) + Lives/CP
+        terminal.sendToSession(
             player.sessionId,
-            "${player.name} — Level ${player.level} ${player.race.name} ${player.charClass.name} (${player.title()}) [$align]",
-            MudColorRole.ROOM_NAME,
+            leftAlignedCol1Cell("Name:", player.name, STAT_RIGHT_COL_OFFSET) +
+                rightCol("Lives/CP:", "${player.lives}/${player.characterPoints}"),
             "system",
         )
-        terminal.sendLineToSession(
+        // Line 2: Race + Exp (right-aligned) + Perception
+        terminal.sendToSession(
             player.sessionId,
-            "STR:${stats.strength}  INT:${stats.intellect}  WIL:${stats.willpower}  AGI:${stats.agility}  HLT:${stats.health}  CHM:${stats.charm}",
-            MudColorRole.STAT_VALUE,
+            leftAlignedCol1Cell("Race:", player.race.name, STAT_COL1_WIDTH) +
+                rightAlignedCol2Cell("Exp:", player.experience.toString()) +
+                rightCol("Perception:", perception.toString()),
             "system",
         )
-        terminal.sendLineToSession(
+        // Line 3: Class + Level (right-aligned) + Stealth
+        terminal.sendToSession(
             player.sessionId,
-            "HP:${player.currentHp}/${player.maxHp}  ${player.charClass.magerySchool.resourceLabel.ifEmpty { "MA" }}:${player.currentMana}/${player.maxMana}  AC:$ac/$dr  AV:$av  DG:$dodge  SC:$sc  MR:$mr  Lives:${player.lives}",
-            MudColorRole.STAT_LABEL,
+            leftAlignedCol1Cell("Class:", player.charClass.name, STAT_COL1_WIDTH) +
+                rightAlignedCol2Cell("Level:", player.level.toString()) +
+                rightCol("Stealth:", stealth.toString()),
             "system",
         )
+        // Line 4: Hits + Armour Class (right-aligned) + Thievery
+        terminal.sendToSession(
+            player.sessionId,
+            leftAlignedCol1Cell("Hits:", "${player.currentHp}/${player.maxHp}", STAT_COL1_WIDTH) +
+                rightAlignedCol2Cell("Armour Class:", "$ac/$dr") +
+                rightCol("Thievery:", thievery.toString()),
+            "system",
+        )
+        // Line 5: Mana/Kai + Spellcasting (right-aligned) + Traps
+        val manaSegments = if (showMagic) {
+            leftAlignedCol1Cell(resourceLabel, "${player.currentMana}/${player.maxMana}", STAT_COL1_WIDTH)
+        } else {
+            listOf(" ".repeat(STAT_COL1_WIDTH) to MudColorRole.DEFAULT)
+        }
+        val spellcastingSegments = if (showMagic) {
+            rightAlignedCol2Cell("Spellcasting:", sc.toString())
+        } else {
+            listOf(" ".repeat(STAT_COL2_WIDTH) to MudColorRole.DEFAULT)
+        }
+        terminal.sendToSession(
+            player.sessionId,
+            manaSegments + spellcastingSegments + rightCol("Traps:", traps.toString()),
+            "system",
+        )
+        // Line 6: Blank left/middle + Picklocks
+        terminal.sendToSession(
+            player.sessionId,
+            listOf(" ".repeat(STAT_RIGHT_COL_OFFSET) to MudColorRole.DEFAULT) +
+                rightCol("Picklocks:", picklocks.toString()),
+            "system",
+        )
+        // Line 7: Strength + Agility + Tracking
+        terminal.sendToSession(
+            player.sessionId,
+            statCell("Strength:", stats.strength, base.strength, STAT_COL1_STAT_VALUE_END, STAT_COL1_WIDTH) +
+                statCell("Agility:", stats.agility, base.agility, STAT_COL2_STAT_VALUE_END, STAT_COL2_WIDTH) +
+                rightCol("Tracking:", tracking.toString()),
+            "system",
+        )
+        // Line 8: Intellect + Health + Martial Arts
+        terminal.sendToSession(
+            player.sessionId,
+            statCell("Intellect:", stats.intellect, base.intellect, STAT_COL1_STAT_VALUE_END, STAT_COL1_WIDTH) +
+                statCell("Health:", stats.health, base.health, STAT_COL2_STAT_VALUE_END, STAT_COL2_WIDTH) +
+                rightCol("Martial Arts:", martialArts.toString()),
+            "system",
+        )
+        // Line 9: Willpower + Charm + MagicRes
+        terminal.sendToSession(
+            player.sessionId,
+            statCell("Willpower:", stats.willpower, base.willpower, STAT_COL1_STAT_VALUE_END, STAT_COL1_WIDTH) +
+                statCell("Charm:", stats.charm, base.charm, STAT_COL2_STAT_VALUE_END, STAT_COL2_WIDTH) +
+                rightCol("MagicRes:", mr.toString()),
+            "system",
+        )
+
+        // Active spell buffs/debuffs and character status effects
+        for (active in player.activeSpells) {
+            val statusLine = active.statusMessage
+                .ifBlank { spellCatalog.getById(active.spellId)?.statusMessage.orEmpty() }
+                .ifBlank { active.displayStatusMessage() }
+            terminal.sendLineToSession(player.sessionId, statusLine, MudColorRole.DEFAULT, "system")
+        }
+        val hasPoisonSpell = player.activeSpells.any {
+            it.effectKind == com.mudreimagined.features.magic.SpellEffectKind.DEBUFF_POISON
+        }
+        if (player.poisonLevel > 0 && !hasPoisonSpell) {
+            terminal.sendLineToSession(player.sessionId, "You feel sick from poison!", MudColorRole.DEFAULT, "system")
+        }
+        if (player.smashKnockdownTicks > 0) {
+            terminal.sendLineToSession(player.sessionId, "You are knocked off your feet!", MudColorRole.DEFAULT, "system")
+        }
+        if (player.isResting) {
+            terminal.sendLineToSession(player.sessionId, "You are resting.", MudColorRole.DEFAULT, "system")
+        }
+        if (player.isMeditating) {
+            terminal.sendLineToSession(player.sessionId, "You are meditating.", MudColorRole.DEFAULT, "system")
+        }
+        if (player.isSneaking) {
+            terminal.sendLineToSession(player.sessionId, "You are sneaking.", MudColorRole.DEFAULT, "system")
+        }
     }
 
     private suspend fun handleSpellsList(player: PlayerCharacter) {

@@ -1,5 +1,6 @@
 package com.mudreimagined.features.authentication
 
+import com.mudreimagined.shared.config.ServerConfig
 import org.koin.dsl.module
 
 val authenticationModule = module {
@@ -11,5 +12,5 @@ val authenticationModule = module {
     single<AccountRepository> { PostgresAccountRepository(get()) }
     single<AccountService> { DefaultAccountService(get(), get(), get(), get(), get()) }
     single<QrLoginService> { DefaultQrLoginService(get()) }
-    single { AuthenticationTransport(get(), get(), get(), get(), get(), getOrNull()) }
+    single { AuthenticationTransport(get(), get(), get(), get(), get(), getOrNull(), getOrNull<ServerConfig>()?.devAutoLoginEmail) }
 }

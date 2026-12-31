@@ -33,6 +33,7 @@ public static class MudColorPalette
         "movement_text" => "#4ade80",    // Green
         "stat_label" => "#4ade80",       // Green
         "stat_value" => "#38bdf8",       // Cyan
+        "stat_modified" => "#f87171",    // BrightRed (*modified stat)
         "hp_healthy" => "#e2e8f0",       // White
         "hp_warning" => "#fef08a",       // BrightWhite/Warm
         "hp_critical" => "#f87171",      // BrightRed
