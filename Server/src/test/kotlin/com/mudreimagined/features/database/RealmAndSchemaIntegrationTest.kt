@@ -176,7 +176,7 @@ class RealmAndSchemaIntegrationTest {
                 assertTrue(highStrItemTypeId > 0, "Expected at least one wearable item with req_str > 20")
 
                 conn.prepareStatement(
-                    "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (?, 0, 2, ?, ?, false) RETURNING id",
+                    "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (?, 0, 'PLAYER_INVENTORY'::global.item_location_type, ?, ?, false) RETURNING id",
                 ).use { stmt ->
                     stmt.setInt(1, highStrItemTypeId)
                     stmt.setInt(2, player.id)
@@ -196,7 +196,7 @@ class RealmAndSchemaIntegrationTest {
 
                 // Also insert a realm_silvermere.items row referencing a deleted item template (-99999)
                 conn.prepareStatement(
-                    "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (-99999, 1, 2, ?, ?, false) RETURNING id",
+                    "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (-99999, 1, 'PLAYER_INVENTORY'::global.item_location_type, ?, ?, false) RETURNING id",
                 ).use { stmt ->
                     stmt.setInt(1, player.id)
                     stmt.setInt(2, player.id)

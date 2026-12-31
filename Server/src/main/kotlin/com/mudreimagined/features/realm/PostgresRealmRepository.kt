@@ -1,5 +1,6 @@
 package com.mudreimagined.features.realm
 
+import com.mudreimagined.features.items.ItemLocationType
 import com.mudreimagined.shared.database.DataSourceProvider
 import java.nio.file.Files
 import java.nio.file.Path
@@ -40,7 +41,6 @@ class PostgresRealmRepository(
     }
 
     companion object {
-        private const val ROOM_FLOOR_LOCATION_TYPE = 1
         private const val GRAVEYARD_NAME_PATTERN =
             "(?i)(graveyard|cemetary|cemetery|sanctuary|temple|shrine|revive|altar)"
     }
@@ -243,14 +243,14 @@ class PostgresRealmRepository(
                         item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
                     )
                     SELECT
-                        ci.id, GREATEST(ci.uses, 0), ?, sr.id, 0, false
+                        ci.id, GREATEST(ci.uses, 0), CAST(? AS global.item_location_type), sr.id, 0, false
                     FROM content.room_placed_items rpi
                     JOIN content.rooms cr ON cr.map_number = rpi.map_number AND cr.room_number = rpi.room_number
                     JOIN $schema.rooms sr ON sr.room_id = cr.id
                     JOIN content.items ci ON ci.id = rpi.item_id
                     """.trimIndent(),
                 ).use { stmt ->
-                    stmt.setInt(1, ROOM_FLOOR_LOCATION_TYPE)
+                    stmt.setString(1, ItemLocationType.ROOM_FLOOR.dbValue)
                     stmt.executeUpdate()
                 }
 

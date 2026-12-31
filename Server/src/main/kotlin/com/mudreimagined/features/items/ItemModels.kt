@@ -37,6 +37,46 @@ enum class ItemType(val displayName: String) {
     AMMO("Ammunition"),
 }
 
+/**
+ * Authoritative storage location discriminator for persisted `<realm_schema>.items` rows,
+ * matching PostgreSQL enum type `global.item_location_type`.
+ *
+ * @property dbValue Exact PostgreSQL enum literal stored in `<realm_schema>.items.location_type`.
+ */
+enum class ItemLocationType(val dbValue: String) {
+    /** Visible item resting on a room floor (`location_id` -> `<realm>.rooms.id`). */
+    ROOM_FLOOR("ROOM_FLOOR"),
+
+    /** Item carried by a player (`location_id` -> `<realm>.players.id`; worn slots tracked in `<realm>.player_worn_items`). */
+    PLAYER_INVENTORY("PLAYER_INVENTORY"),
+
+    /** Hidden item concealed in a room (`location_id` -> `<realm>.rooms.id`). */
+    ROOM_HIDDEN("ROOM_HIDDEN"),
+
+    /** Item carried or held by a live mob (`location_id` -> `<realm>.mobs.id`). */
+    MOB_INVENTORY("MOB_INVENTORY"),
+
+    /** Item resting on a player or mob corpse (`location_id` -> `<realm>.corpses.id`). */
+    CORPSE("CORPSE"),
+
+    /** Live item stock inside a shop (`location_id` -> `<realm>.shops.id`). */
+    SHOP_STOCK("SHOP_STOCK"),
+
+    /** Item stored inside another container/chest item (`location_id` -> `<realm>.items.id`). */
+    CONTAINER("CONTAINER");
+
+    companion object {
+        /**
+         * Parses a PostgreSQL `global.item_location_type` literal into an [ItemLocationType].
+         *
+         * @throws IllegalArgumentException if [raw] does not match any known enum literal.
+         */
+        fun fromDbValue(raw: String): ItemLocationType =
+            entries.firstOrNull { it.dbValue.equals(raw.trim(), ignoreCase = true) }
+                ?: throw IllegalArgumentException("Unknown ItemLocationType: '$raw'.")
+    }
+}
+
 enum class WearSlot(val slotId: String, val displayName: String) {
     WEAPON("weapon", "Weapon Hand"),
     TWO_HANDED("weapon", "Two Handed"),
