@@ -138,7 +138,7 @@ public partial class TopLeftMenuHub : Control
         }
         if (_devToolsButton is not null)
         {
-            _devToolsButton.Text = _isDevToolsExpanded ? "✕ Dev Tools" : "⚙ Dev Tools";
+            _devToolsButton.Text = _isDevToolsExpanded ? "✕ Dev Tools" : "🛠 Dev Tools";
             _theme.StyleButton(_devToolsButton, primary: _isDevToolsExpanded);
         }
     }
@@ -217,7 +217,6 @@ public partial class TopLeftMenuHub : Control
         RegisterTab(AutomationTab);
         RegisterTab(CalculatorsTab);
         RegisterTab(RealmStatsTab);
-        RegisterTab(AlmanacTab);
         RegisterTab(CustomizeUiTab);
     }
 
@@ -291,7 +290,7 @@ public partial class TopLeftMenuHub : Control
         {
             if (_isExpanded) PositionDrawerBelowButtons(_drawerPanel);
             _drawerPanel.Visible = _isExpanded;
-            _menuButton.Text = _isExpanded ? "✕ Menu" : "☰ Menu";
+            _menuButton.Text = _isExpanded ? "✕ Settings" : "⚙ Settings";
             _theme.StyleButton(_menuButton, primary: _isExpanded);
         }
 
@@ -361,8 +360,8 @@ public partial class TopLeftMenuHub : Control
         _menuButton = new Button
         {
             Name = "TopLeftMenuButton",
-            Text = "☰ Menu",
-            CustomMinimumSize = new Vector2(92, MenuButtonHeightPx),
+            Text = "⚙ Settings",
+            CustomMinimumSize = new Vector2(100, MenuButtonHeightPx),
             MouseFilter = MouseFilterEnum.Stop,
         };
         _theme.StyleButton(_menuButton, primary: false);
@@ -420,7 +419,7 @@ public partial class TopLeftMenuHub : Control
         _devToolsButton = new Button
         {
             Name = "TopLeftDevToolsButton",
-            Text = "⚙ Dev Tools",
+            Text = "🛠 Dev Tools",
             CustomMinimumSize = new Vector2(106, MenuButtonHeightPx),
             MouseFilter = MouseFilterEnum.Stop,
         };

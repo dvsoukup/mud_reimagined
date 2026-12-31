@@ -6,7 +6,7 @@ import com.mudreimagined.shared.config.RealmGameplayConfig
 import org.koin.dsl.module
 
 val worldNavigationModule = module {
-    single<WorldRepository> { ResourceWorldRepository() }
+    single<WorldRepository> { ResourceWorldRepository(getOrNull()) }
     single { RoomSecretsService() }
     single {
         MovementSpeedCalculator(

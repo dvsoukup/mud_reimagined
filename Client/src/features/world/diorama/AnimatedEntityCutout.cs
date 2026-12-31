@@ -13,7 +13,7 @@ namespace MudReimagined.Features.World.Diorama;
 public partial class AnimatedEntityCutout : Node3D
 {
     public string RoomId { get; set; } = "";
-    public string InstanceId { get; init; } = "";
+    public string InstanceId { get; set; } = "";
     public string EntityName { get; set; } = "";
     public bool Hostile { get; init; } = true;
     public bool IsPlayer { get; init; } = false;
@@ -193,7 +193,20 @@ public partial class AnimatedEntityCutout : Node3D
 
     public void SetHealth(int currentHp, int maxHp, bool animateTrail = true)
     {
-        _maxHp = Math.Max(1, maxHp);
+        if (maxHp <= 0)
+        {
+            _maxHp = 1;
+            _currentHp = 1;
+            _hpBarAnimator.SetValue(1f, animate: animateTrail);
+            if (_hpTextLabel is not null)
+            {
+                _hpTextLabel.Text = "";
+            }
+            ApplyBarMeshes();
+            return;
+        }
+
+        _maxHp = maxHp;
         _currentHp = Math.Clamp(currentHp, 0, _maxHp);
         float newRatio = (float)_currentHp / _maxHp;
 
@@ -241,7 +254,7 @@ public partial class AnimatedEntityCutout : Node3D
 
     private string FormatNameplateText()
     {
-        if (IsPlayer) return $"{EntityName} (Lv {Level})";
+        if (IsPlayer) return Level > 0 ? $"{EntityName} (Lv {Level})" : EntityName;
         return Level > 0 ? $"{EntityName} [Lv {Level}]" : EntityName;
     }
 

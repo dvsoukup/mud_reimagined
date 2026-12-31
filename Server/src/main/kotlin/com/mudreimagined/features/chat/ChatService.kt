@@ -349,7 +349,13 @@ class ChatService(
         message: String,
         timestampMs: Long,
     ) {
-        for (recipient in characterService.allCharacters()) {
+        val senderRealmId = characterService.getCharacter(senderSessionId)?.realmId
+        val recipients = if (senderRealmId != null) {
+            characterService.charactersInRealm(senderRealmId)
+        } else {
+            characterService.allCharacters()
+        }
+        for (recipient in recipients) {
             val recipientId = recipient.sessionId
             if (!isChannelEnabled(recipientId, channel.key)) continue
             if (recipientId != senderSessionId && isIgnoring(recipientId, senderName)) continue

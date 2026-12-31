@@ -10,6 +10,8 @@ import com.mudreimagined.features.messages.MessageCatalogRepository
 import com.mudreimagined.features.messages.MessageFormatter
 import com.mudreimagined.features.monsters.MonsterInstance
 import com.mudreimagined.features.monsters.MonsterService
+import com.mudreimagined.features.world.navigation.SafeRoomPolicy
+import com.mudreimagined.features.world.navigation.WorldRepository
 import com.mudreimagined.protocol.combatSwingEvent
 import com.mudreimagined.protocol.eventEnvelope
 import com.mudreimagined.shared.bus.MessageBus
@@ -61,6 +63,7 @@ class SpellService(
     private val terminal: TerminalEmitter,
     private val messageBus: MessageBus,
     private val messageCatalog: MessageCatalogRepository = InMemoryMessageCatalogRepository(),
+    private val worldRepository: WorldRepository? = null,
 ) {
 
     companion object {
@@ -180,6 +183,11 @@ class SpellService(
             }
 
             SpellTargetType.OFFENSIVE_SINGLE -> {
+                if (SafeRoomPolicy.isSafeRoom(worldRepository, caster.roomId)) {
+                    terminal.sendLineToSession(caster.sessionId, "Offensive magic is not permitted in this safe room.", MudColorRole.SPELL_FAIL, "spell")
+                    characterService.publishState(caster)
+                    return SpellCastOutcome(false)
+                }
                 val targetMonster = if (!targetQuery.isNullOrBlank()) {
                     monsterService.findMonsterInRoom(caster.roomId, targetQuery)
                 } else {
@@ -206,6 +214,11 @@ class SpellService(
             }
 
             SpellTargetType.OFFENSIVE_ROOM_AOE -> {
+                if (SafeRoomPolicy.isSafeRoom(worldRepository, caster.roomId)) {
+                    terminal.sendLineToSession(caster.sessionId, "Offensive magic is not permitted in this safe room.", MudColorRole.SPELL_FAIL, "spell")
+                    characterService.publishState(caster)
+                    return SpellCastOutcome(false)
+                }
                 val targets = monsterService.getMonstersInRoom(caster.roomId).filter { it.hostile }
                 if (targets.isEmpty()) {
                     terminal.sendLineToSession(caster.sessionId, "You unleash ${spell.name}, illuminating the empty room.", MudColorRole.SPELL_HOSTILE, "spell")

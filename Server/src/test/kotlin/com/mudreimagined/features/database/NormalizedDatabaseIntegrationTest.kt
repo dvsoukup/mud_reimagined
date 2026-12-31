@@ -70,8 +70,14 @@ class NormalizedDatabaseIntegrationTest {
     fun `migrated player data is loaded from normalized state tables`() {
         assumeTrue(dbAvailable, "PostgreSQL not available")
 
-        val player = playerRepo.findById(1)
-        assertNotNull(player, "Migrated player #1 should exist")
+        val nodePlayerId = dataSourceProvider.getConnection().use { conn ->
+            conn.prepareStatement("SELECT id FROM realm_silvermere.players WHERE first_name = 'Node' LIMIT 1").use { stmt ->
+                stmt.executeQuery().use { rs -> if (rs.next()) rs.getObject("id", UUID::class.java) else null }
+            }
+        }
+        assertNotNull(nodePlayerId, "Migrated player 'Node' should exist")
+        val player = playerRepo.findById(nodePlayerId)
+        assertNotNull(player, "Migrated player 'Node' should load by UUID")
         assertEquals("Node", player.firstName)
         assertEquals(6, player.stats.size, "All 6 primary stats should be in realm_silvermere.player_stats")
         assertEquals(160, player.stats["strength"])
@@ -137,7 +143,7 @@ class NormalizedDatabaseIntegrationTest {
             assertTrue(accountService.registerAccount(emailA.uppercase(), "StrongPassDup!").isFailure)
 
             // Create 20 characters on accountA
-            val createdIds = mutableListOf<Int>()
+            val createdIds = mutableListOf<UUID>()
             for (i in 1..20) {
                 assertTrue(accountService.canCreateCharacter(accountA.id))
                 val created = playerRepo.createPlayer(samplePlayer(accountA.id, "Hero$i")).getOrThrow()
@@ -174,22 +180,25 @@ class NormalizedDatabaseIntegrationTest {
             assertTrue(entered1.isSuccess)
             assertEquals(createdIds[0], entered1.getOrThrow().playerId)
 
-            // AccountA tries to enter realm with Hero2 on session2 simultaneously -> rejected!
+            // AccountA enters realm with Hero2 on session2 simultaneously -> succeeds (multi-character support)
             val entered2 = accountService.enterRealm(session2.sessionToken, accountA.id, createdIds[1])
-            assertTrue(entered2.isFailure, "Account must not have 2 characters in realm simultaneously")
+            assertTrue(entered2.isSuccess, "Account should be able to have 2 different characters in realm simultaneously")
+            assertEquals(createdIds[1], entered2.getOrThrow().playerId)
 
-            // Also verify raw repository call hits the DB partial unique index directly
-            val rawEntered2 = accountRepo.enterRealm(session2.sessionToken, accountA.id, createdIds[1])
-            assertTrue(rawEntered2.isFailure, "DB partial unique index must block 2nd active realm character")
+            // Same character cannot be double-logged in simultaneously via raw repository call
+            val session3 = accountService.login(emailA, "StrongPassA1!", ipAddress = "127.0.0.1").getOrThrow()
+            val rawDoubleSameChar = accountRepo.enterRealm(session3.sessionToken, accountA.id, createdIds[0])
+            assertTrue(rawDoubleSameChar.isFailure, "DB partial unique index must block double-logging the same character")
 
-            // Once session1 leaves realm, session2 can enter realm with Hero2
+            // Once session1 leaves realm, session3 can enter realm with Hero1
             accountService.leaveRealm(session1.sessionToken)
-            val enteredAfterLeave = accountService.enterRealm(session2.sessionToken, accountA.id, createdIds[1])
+            val enteredAfterLeave = accountService.enterRealm(session3.sessionToken, accountA.id, createdIds[0])
             assertTrue(enteredAfterLeave.isSuccess)
-            assertEquals(createdIds[1], enteredAfterLeave.getOrThrow().playerId)
+            assertEquals(createdIds[0], enteredAfterLeave.getOrThrow().playerId)
 
             accountService.logout(session1.sessionToken)
             accountService.logout(session2.sessionToken)
+            accountService.logout(session3.sessionToken)
         } finally {
             dataSourceProvider.getConnection().use { conn ->
                 listOfNotNull(accountAId, accountBId).forEach { id ->
@@ -203,7 +212,7 @@ class NormalizedDatabaseIntegrationTest {
     }
 
     private fun samplePlayer(accountId: Int, firstName: String): PersistedPlayer = PersistedPlayer(
-        id = 0,
+        id = UUID.randomUUID(),
         accountId = accountId,
         firstName = firstName,
         lastName = "Tester",

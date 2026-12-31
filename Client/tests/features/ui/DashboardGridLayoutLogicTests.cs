@@ -131,4 +131,48 @@ public sealed class DashboardGridLayoutLogicTests
             if (File.Exists(tempPath)) File.Delete(tempPath);
         }
     }
+
+    [Fact]
+    public void UiPreferencesStore_SavesAndLoadsPerCharacterIndependently()
+    {
+        string tempPath = Path.Combine(Path.GetTempPath(), $"mud_ui_char_prefs_{Guid.NewGuid():N}.json");
+        try
+        {
+            var swapped = DashboardGridLayoutLogic.ComputeMoveLayout(
+                DashboardGridLayoutLogic.CreateDefaultLayout(),
+                DashboardGridLayoutLogic.CharacterCardId,
+                targetCol: 8,
+                targetRow: 0);
+
+            UiPreferencesStore.SaveForCharacter("Aldric", new UiPreferencesData
+            {
+                Theme = UiThemePreset.IronwoodBronze.ToString(),
+                LayoutLocked = false,
+                Cards = UiPreferencesStore.ToDtos(swapped),
+            }, tempPath);
+
+            UiPreferencesStore.SaveForCharacter("Lyra", new UiPreferencesData
+            {
+                Theme = UiThemePreset.GildedParchment.ToString(),
+                LayoutLocked = true,
+            }, tempPath);
+
+            var aldric = UiPreferencesStore.LoadForCharacter("aldric", tempPath);
+            Assert.Equal(UiThemePreset.IronwoodBronze.ToString(), aldric.Theme);
+            Assert.False(aldric.LayoutLocked);
+            Assert.Equal(8, UiPreferencesStore.ExtractValidLayoutOrDefault(aldric)[DashboardGridLayoutLogic.CharacterCardId].Col);
+
+            var lyra = UiPreferencesStore.LoadForCharacter("Lyra", tempPath);
+            Assert.Equal(UiThemePreset.GildedParchment.ToString(), lyra.Theme);
+            Assert.True(lyra.LayoutLocked);
+
+            var fresh = UiPreferencesStore.LoadForCharacter("BrandNewHero", tempPath);
+            Assert.Equal(UiThemePreset.ObsidianGlass.ToString(), fresh.Theme);
+            Assert.False(fresh.LayoutLocked);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
 }

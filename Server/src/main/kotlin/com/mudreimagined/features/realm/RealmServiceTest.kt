@@ -14,6 +14,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -110,10 +111,10 @@ class RealmServiceTest {
                 mobsRemoved = 3,
                 npcsSpawned = 1,
                 playersDiverted = listOf(
-                    PlayerDiversion(42, "Aldric", 1, 99999, 1, 1382, "Silvermere Graveyard"),
+                    PlayerDiversion(UUID.fromString("00000000-0000-0000-0000-000000000042"), "Aldric", 1, 99999, 1, 1382, "Silvermere Graveyard"),
                 ),
                 itemsReconciled = listOf(
-                    ItemReconciliationEntry(42, 500, 12, "Heavy Plate", ItemReconciliationAction.UNWORN_INCOMPATIBLE, "Strength below req"),
+                    ItemReconciliationEntry(UUID.fromString("00000000-0000-0000-0000-000000000042"), 500, 12, "Heavy Plate", ItemReconciliationAction.UNWORN_INCOMPATIBLE, "Strength below req"),
                 ),
             )
         }

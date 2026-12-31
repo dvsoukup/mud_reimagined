@@ -1,5 +1,7 @@
 package com.mudreimagined.features.realm
 
+import java.util.UUID
+
 /**
  * Dynamically resolves PostgreSQL realm schema names from `global.realms` and `global.player_realms`
  * so repositories never hardcode specific realm names (e.g. `realm_silvermere`, `realm_khazarad`)
@@ -20,7 +22,7 @@ interface RealmSchemaResolver {
      * Dynamically resolves the validated PostgreSQL schema name for the realm that [playerId]
      * is permanently affixed to via `global.player_realms`.
      */
-    fun resolveSchemaForPlayer(playerId: Int): String
+    fun resolveSchemaForPlayer(playerId: UUID): String
 
     /**
      * Returns the validated PostgreSQL schema name of the default (first active) realm.
@@ -63,7 +65,7 @@ class DefaultRealmSchemaResolver(
         return validateSchemaName(realm.schemaName)
     }
 
-    override fun resolveSchemaForPlayer(playerId: Int): String {
+    override fun resolveSchemaForPlayer(playerId: UUID): String {
         val realm = realmCatalog.findPlayerRealm(playerId)
         return if (realm != null) {
             validateSchemaName(realm.schemaName)

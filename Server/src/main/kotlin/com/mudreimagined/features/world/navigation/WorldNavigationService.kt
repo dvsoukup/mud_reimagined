@@ -329,8 +329,9 @@ class DefaultWorldNavigationService(
                             }
                         }
                         if (characterService != null) {
+                            val viewerRealmId = characterService.getCharacter(sessionId)?.realmId
                             playerNames.addAll(
-                                characterService.charactersInRoom(entry.room.id).map { it.name },
+                                characterService.charactersInRoom(entry.room.id, viewerRealmId).map { it.name },
                             )
                         }
                     }

@@ -5,6 +5,7 @@ import com.mudreimagined.shared.database.DataSourceProvider
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
+import java.util.UUID
 
 /**
  * PostgreSQL implementation of [RealmRepository] powering F-036 fresh realm generation,
@@ -243,7 +244,7 @@ class PostgresRealmRepository(
                         item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
                     )
                     SELECT
-                        ci.id, GREATEST(ci.uses, 0), CAST(? AS global.item_location_type), sr.id, 0, false
+                        ci.id, GREATEST(ci.uses, 0), CAST(? AS global.item_location_type), sr.id::text, NULL, false
                     FROM content.room_placed_items rpi
                     JOIN content.rooms cr ON cr.map_number = rpi.map_number AND cr.room_number = rpi.room_number
                     JOIN $schema.rooms sr ON sr.room_id = cr.id
@@ -433,7 +434,7 @@ class PostgresRealmRepository(
         defaultGraveyardMapId: Int,
         defaultGraveyardRoomId: Int,
     ): List<PlayerDiversion> {
-        data class DisplacedPlayer(val id: Int, val name: String, val mapId: Int, val roomId: Int)
+        data class DisplacedPlayer(val id: UUID, val name: String, val mapId: Int, val roomId: Int)
 
         val displaced = mutableListOf<DisplacedPlayer>()
         conn.prepareStatement(
@@ -451,7 +452,7 @@ class PostgresRealmRepository(
                 while (rs.next()) {
                     displaced.add(
                         DisplacedPlayer(
-                            id = rs.getInt("id"),
+                            id = rs.getObject("id", UUID::class.java),
                             name = rs.getString("first_name") ?: "Unknown",
                             mapId = rs.getInt("map_id"),
                             roomId = rs.getInt("room_id"),
@@ -477,7 +478,7 @@ class PostgresRealmRepository(
             ).use { stmt ->
                 stmt.setInt(1, gyMap)
                 stmt.setInt(2, gyRoom)
-                stmt.setInt(3, p.id)
+                stmt.setObject(3, p.id)
                 stmt.executeUpdate()
             }
             diversions.add(
@@ -549,7 +550,7 @@ class PostgresRealmRepository(
                 while (rs.next()) {
                     val stateId = rs.getInt("id")
                     val typeId = rs.getInt("item_type_id")
-                    val playerId = rs.getObject("player_id")?.let { (it as Number).toInt() }
+                    val playerId = rs.getObject("player_id", UUID::class.java)
                     deletedItemIds.add(stateId)
                     entries.add(
                         ItemReconciliationEntry(
@@ -610,7 +611,7 @@ class PostgresRealmRepository(
                     wornIdsToUngear.add(rs.getInt("worn_id"))
                     entries.add(
                         ItemReconciliationEntry(
-                            playerId = rs.getInt("player_id"),
+                            playerId = rs.getObject("player_id", UUID::class.java),
                             itemStateId = rs.getInt("item_state_id"),
                             itemTypeId = rs.getInt("item_type_id"),
                             itemName = rs.getString("item_name"),

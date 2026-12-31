@@ -60,7 +60,7 @@ public sealed class DioramaRoomRenderer
         return new Vector3(v.X * RoomSpacing, v.Y * VerticalSpacing, v.Z * RoomSpacing);
     }
 
-    public void RenderSnapshot(Node3D worldRoot, WorldSnapshotPayload snapshot, RoomNodeProto currentRoom)
+    public void RenderSnapshot(Node3D worldRoot, WorldSnapshotPayload snapshot, RoomNodeProto currentRoom, string localPlayerName = "")
     {
         foreach (Node child in worldRoot.GetChildren())
         {
@@ -126,9 +126,12 @@ public sealed class DioramaRoomRenderer
             }
         }
 
-        // 2. Room entities (current room + adjacent shadow presence)
+        // 2. Room entities & other players (current room + adjacent shadow presence)
         var fallbackMobTex = _art.TryGet(ArtCategory.Monsters, "shadow_wolf");
-        if (fallbackMobTex is not null)
+        var playerTex = _art.TryGet(ArtCategory.Npcs, "player_hero")
+                        ?? _art.TryGet(ArtCategory.Monsters, "orc_rogue")
+                        ?? fallbackMobTex;
+        if (fallbackMobTex is not null || playerTex is not null)
         {
             var adjacentIds = new HashSet<string>(
                 currentRoom.Exits
@@ -138,10 +141,18 @@ public sealed class DioramaRoomRenderer
 
             foreach (var room in snapshot.VisibleRooms)
             {
-                if (room.Entities.Count == 0) continue;
                 bool isCurrent = room.RoomId.Equals(currentRoom.RoomId, StringComparison.OrdinalIgnoreCase);
                 if (!isCurrent && !adjacentIds.Contains(room.RoomId)) continue;
-                PlaceRoomEntities(worldRoot, room, RelativePos(room), fallbackMobTex);
+
+                var otherPlayers = room.PlayerNames
+                    .Where(name => !string.IsNullOrWhiteSpace(name) &&
+                                   (string.IsNullOrWhiteSpace(localPlayerName) ||
+                                    !name.Equals(localPlayerName, StringComparison.OrdinalIgnoreCase)))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (room.Entities.Count == 0 && otherPlayers.Count == 0) continue;
+                PlaceRoomEntities(worldRoot, room, RelativePos(room), fallbackMobTex, playerTex, otherPlayers);
             }
         }
     }
@@ -221,40 +232,83 @@ public sealed class DioramaRoomRenderer
         // Void world has no occluding walls or environment props.
     }
 
-    private void PlaceRoomEntities(Node3D worldRoot, RoomNodeProto room, Vector3 center, Texture2D fallbackMobTex)
+    private void PlaceRoomEntities(
+        Node3D worldRoot,
+        RoomNodeProto room,
+        Vector3 center,
+        Texture2D? fallbackMobTex,
+        Texture2D? playerTex,
+        IReadOnlyList<string> otherPlayers)
     {
-        int count = room.Entities.Count;
+        int mobCount = fallbackMobTex is not null ? room.Entities.Count : 0;
+        int playerCount = playerTex is not null ? otherPlayers.Count : 0;
+        int totalCount = mobCount + playerCount;
+        if (totalCount == 0) return;
+
         int roomSeed = StableHash(room.RoomId);
+        int slot = 0;
 
-        for (int i = 0; i < count; i++)
+        if (fallbackMobTex is not null)
         {
-            var ent = room.Entities[i];
-            float spreadRad = count == 1 ? 0f : Mathf.DegToRad(Mathf.Min(85f, 34f * (count - 1)));
-            float t = count == 1 ? 0.5f : i / (float)(count - 1);
-            float angle = -Mathf.Pi * 0.28f + Mathf.Lerp(-spreadRad * 0.5f, spreadRad * 0.5f, t);
-            float radius = 3.1f + (i % 2) * 0.85f;
-
-            var pos = center + new Vector3(MathF.Cos(angle) * radius, 0.04f, MathF.Sin(angle) * radius);
-            var tex = _art.TryGet(ArtCategory.Monsters, ent.ArtKey) ?? fallbackMobTex;
-            float height = ent.ArtKey == "orc_rogue" ? 2.55f : 2.25f;
-
-            var cutout = new AnimatedEntityCutout
+            for (int i = 0; i < room.Entities.Count; i++, slot++)
             {
-                RoomId = room.RoomId,
-                InstanceId = ent.InstanceId,
-                EntityName = ent.Name,
-                Hostile = ent.Hostile,
-                Alignment = ent.Alignment,
-                Level = ent.Level,
-                MobType = string.IsNullOrEmpty(ent.MobType) ? "humanoid" : ent.MobType,
-                Position = pos,
-            };
-            int maxHp = ent.MaxHp > 0 ? ent.MaxHp : 25;
-            int curHp = ent.MaxHp > 0 ? ent.CurrentHp : maxHp;
-            cutout.Setup(tex, height, flipH: i % 2 == 1, seed: roomSeed + i * 37, currentHp: curHp, maxHp: maxHp);
-            worldRoot.AddChild(cutout);
-            Entities.Add(cutout);
+                var ent = room.Entities[i];
+                var pos = ComputeRoomSlotPosition(center, slot, totalCount);
+                var tex = _art.TryGet(ArtCategory.Monsters, ent.ArtKey) ?? fallbackMobTex;
+                float height = ent.ArtKey == "orc_rogue" ? 2.55f : 2.25f;
+
+                var cutout = new AnimatedEntityCutout
+                {
+                    RoomId = room.RoomId,
+                    InstanceId = ent.InstanceId,
+                    EntityName = ent.Name,
+                    Hostile = ent.Hostile,
+                    Alignment = ent.Alignment,
+                    Level = ent.Level,
+                    MobType = string.IsNullOrEmpty(ent.MobType) ? "humanoid" : ent.MobType,
+                    Position = pos,
+                };
+                int maxHp = ent.MaxHp > 0 ? ent.MaxHp : 25;
+                int curHp = ent.MaxHp > 0 ? ent.CurrentHp : maxHp;
+                cutout.Setup(tex, height, flipH: slot % 2 == 1, seed: roomSeed + slot * 37, currentHp: curHp, maxHp: maxHp);
+                worldRoot.AddChild(cutout);
+                Entities.Add(cutout);
+            }
         }
+
+        if (playerTex is not null)
+        {
+            for (int i = 0; i < otherPlayers.Count; i++, slot++)
+            {
+                string playerName = otherPlayers[i];
+                var pos = ComputeRoomSlotPosition(center, slot, totalCount);
+
+                var cutout = new AnimatedEntityCutout
+                {
+                    RoomId = room.RoomId,
+                    InstanceId = "",
+                    EntityName = playerName,
+                    Hostile = false,
+                    IsPlayer = true,
+                    Alignment = 4,
+                    Level = 0,
+                    MobType = "humanoid",
+                    Position = pos,
+                };
+                cutout.Setup(playerTex, heightMeters: 2.65f, flipH: slot % 2 == 1, seed: StableHash(room.RoomId + ":" + playerName), currentHp: 0, maxHp: 0);
+                worldRoot.AddChild(cutout);
+                Entities.Add(cutout);
+            }
+        }
+    }
+
+    private static Vector3 ComputeRoomSlotPosition(Vector3 center, int slotIndex, int totalCount)
+    {
+        float spreadRad = totalCount == 1 ? 0f : Mathf.DegToRad(Mathf.Min(85f, 34f * (totalCount - 1)));
+        float t = totalCount == 1 ? 0.5f : slotIndex / (float)(totalCount - 1);
+        float angle = -Mathf.Pi * 0.28f + Mathf.Lerp(-spreadRad * 0.5f, spreadRad * 0.5f, t);
+        float radius = 3.1f + (slotIndex % 2) * 0.85f;
+        return center + new Vector3(MathF.Cos(angle) * radius, 0.04f, MathF.Sin(angle) * radius);
     }
 
     public AnimatedEntityCutout? SpawnLiveActor(Node3D worldRoot, RoomNodeProto currentRoom, RoomActorEvent actor)
@@ -270,32 +324,49 @@ public sealed class DioramaRoomRenderer
         var center = RelativePos(currentRoom);
         var targetPos = center + new Vector3(MathF.Cos(angle) * radius, 0.04f, MathF.Sin(angle) * radius);
 
+        bool isPlayer = actor.ActorType.Equals("player", StringComparison.OrdinalIgnoreCase);
+
+        AnimatedEntityCutout? existing = null;
         if (!string.IsNullOrEmpty(actor.InstanceId))
         {
-            var existing = Entities.FirstOrDefault(e =>
-                !e.IsDying && e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase));
-            if (existing is not null)
-            {
-                bool alreadyInCurrentRoom = existing.RoomId.Equals(currentRoom.RoomId, StringComparison.OrdinalIgnoreCase);
-                existing.RoomId = currentRoom.RoomId;
-                if (actor.MaxHp > 0)
-                {
-                    existing.SetHealth(actor.CurrentHp, actor.MaxHp, animateTrail: false);
-                }
-                if (!alreadyInCurrentRoom)
-                {
-                    var fromDir = existing.Position - center;
-                    fromDir.Y = 0f;
-                    var startPos = fromDir.Length() > 6.8f
-                        ? center + fromDir.Normalized() * 6.8f + new Vector3(0f, 0.04f, 0f)
-                        : existing.Position;
-                    existing.StartWalkIn(startPos, targetPos, durationSec: 0.58f);
-                }
-                return existing;
-            }
+            existing = Entities.FirstOrDefault(e =>
+                !e.IsDying && !string.IsNullOrEmpty(e.InstanceId) &&
+                e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase));
+        }
+        if (existing is null && isPlayer && !string.IsNullOrEmpty(actor.Name))
+        {
+            existing = Entities.FirstOrDefault(e =>
+                !e.IsDying && e.IsPlayer &&
+                e.EntityName.Equals(actor.Name, StringComparison.OrdinalIgnoreCase));
         }
 
-        bool isPlayer = actor.ActorType.Equals("player", StringComparison.OrdinalIgnoreCase);
+        if (existing is not null)
+        {
+            bool alreadyInCurrentRoom = existing.RoomId.Equals(currentRoom.RoomId, StringComparison.OrdinalIgnoreCase);
+            existing.RoomId = currentRoom.RoomId;
+            if (string.IsNullOrEmpty(existing.InstanceId) && !string.IsNullOrEmpty(actor.InstanceId))
+            {
+                existing.InstanceId = actor.InstanceId;
+            }
+            if (actor.Level > 0)
+            {
+                existing.UpdateIdentity(actor.Name, actor.Level);
+            }
+            if (actor.MaxHp > 0)
+            {
+                existing.SetHealth(actor.CurrentHp, actor.MaxHp, animateTrail: false);
+            }
+            if (!alreadyInCurrentRoom)
+            {
+                var fromDir = existing.Position - center;
+                fromDir.Y = 0f;
+                var startPos = fromDir.Length() > 6.8f
+                    ? center + fromDir.Normalized() * 6.8f + new Vector3(0f, 0.04f, 0f)
+                    : existing.Position;
+                existing.StartWalkIn(startPos, targetPos, durationSec: 0.58f);
+            }
+            return existing;
+        }
         Texture2D tex;
         float height;
         if (isPlayer)
@@ -343,8 +414,8 @@ public sealed class DioramaRoomRenderer
                 Entities.RemoveAt(i);
                 continue;
             }
-            bool match = (!string.IsNullOrEmpty(instanceId) && e.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase))
-                         || (string.IsNullOrEmpty(instanceId) && e.EntityName.Equals(name, StringComparison.OrdinalIgnoreCase));
+            bool match = (!string.IsNullOrEmpty(instanceId) && !string.IsNullOrEmpty(e.InstanceId) && e.InstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase))
+                         || ((string.IsNullOrEmpty(instanceId) || string.IsNullOrEmpty(e.InstanceId)) && !string.IsNullOrEmpty(name) && e.EntityName.Equals(name, StringComparison.OrdinalIgnoreCase));
             if (match)
             {
                 e.QueueFree();

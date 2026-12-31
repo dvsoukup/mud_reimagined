@@ -13,6 +13,7 @@ import com.mudreimagined.protocol.eventEnvelope
 import com.mudreimagined.protocol.inventoryItemProto
 import com.mudreimagined.protocol.spellSummaryProto
 import com.mudreimagined.shared.bus.MessageBus
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -20,10 +21,11 @@ interface CharacterService {
     fun getOrCreateCharacter(sessionId: String): PlayerCharacter
     fun getCharacter(sessionId: String): PlayerCharacter?
     fun findByName(name: String): PlayerCharacter?
-    fun findByPersistedPlayerId(playerId: Int): PlayerCharacter?
+    fun findByPersistedPlayerId(playerId: UUID): PlayerCharacter?
     fun rebindSession(oldSessionId: String, newSessionId: String): PlayerCharacter?
     fun allCharacters(): List<PlayerCharacter>
-    fun charactersInRoom(roomId: String): List<PlayerCharacter>
+    fun charactersInRealm(realmId: Int): List<PlayerCharacter>
+    fun charactersInRoom(roomId: String, realmId: Int? = null): List<PlayerCharacter>
     fun createOrReroll(
         sessionId: String,
         name: String,
@@ -40,13 +42,14 @@ interface CharacterService {
     fun loadExistingCharacter(
         sessionId: String,
         accountId: Int,
-        playerId: Int,
+        playerId: UUID,
     ): Result<PlayerCharacter>
     fun validateStatAllocation(race: RaceDefinition, stats: PrimaryStats): Result<Int>
     fun equipItem(player: PlayerCharacter, query: String): Result<ItemInstance>
     fun unequipItem(player: PlayerCharacter, query: String): Result<ItemInstance>
     fun useItem(player: PlayerCharacter, query: String): Result<String>
     fun trainLevelUp(player: PlayerCharacter): Result<String>
+    fun persistPlayerState(player: PlayerCharacter) {}
     fun removeSession(sessionId: String)
     fun toProto(player: PlayerCharacter): CharacterStateEvent
     suspend fun publishState(player: PlayerCharacter)
@@ -83,7 +86,7 @@ class DefaultCharacterService(
             ?: sessions.values.firstOrNull { it.name.startsWith(q, ignoreCase = true) }
     }
 
-    override fun findByPersistedPlayerId(playerId: Int): PlayerCharacter? =
+    override fun findByPersistedPlayerId(playerId: UUID): PlayerCharacter? =
         sessions.values.firstOrNull { it.persistedPlayerId == playerId }
 
     override fun rebindSession(oldSessionId: String, newSessionId: String): PlayerCharacter? {
@@ -97,8 +100,11 @@ class DefaultCharacterService(
 
     override fun allCharacters(): List<PlayerCharacter> = sessions.values.toList()
 
-    override fun charactersInRoom(roomId: String): List<PlayerCharacter> =
-        sessions.values.filter { it.roomId == roomId }
+    override fun charactersInRealm(realmId: Int): List<PlayerCharacter> =
+        sessions.values.filter { it.realmId == realmId }
+
+    override fun charactersInRoom(roomId: String, realmId: Int?): List<PlayerCharacter> =
+        sessions.values.filter { it.roomId == roomId && (realmId == null || it.realmId == realmId) }
 
     /**
      * Validates that [stats] stay within [race] min/max bounds and spend no more than [race.baseCp].
@@ -216,7 +222,7 @@ class DefaultCharacterService(
     override fun loadExistingCharacter(
         sessionId: String,
         accountId: Int,
-        playerId: Int,
+        playerId: UUID,
     ): Result<PlayerCharacter> {
         val repo = playerRepository
             ?: return Result.failure(IllegalStateException("Character persistence is not configured."))
@@ -285,17 +291,33 @@ class DefaultCharacterService(
                 loaded.knownSpellIds.add(spell.id)
             }
         }
-        // Grant starter gear when entering with a persisted character
-        for (itemId in charClass.starterItemIds) {
-            val inst = itemCatalog.createInstance(itemId) ?: continue
-            val slot = inst.template.wearSlot
-            val targetSlotKey = slot?.let { ws ->
-                WearSlot.candidateSlotKeys(ws).firstOrNull { !loaded.equipped.containsKey(it) }
+        val hasPersistedItems = persisted.inventoryItems.isNotEmpty() ||
+            persisted.settings["items_initialized"]?.value.equals("true", ignoreCase = true)
+
+        if (hasPersistedItems) {
+            for (savedItem in persisted.inventoryItems) {
+                val inst = itemCatalog.createInstance(savedItem.itemTemplateId) ?: continue
+                inst.remainingUses = savedItem.usesLeft
+                val slotKey = savedItem.wornSlot?.trim()?.takeIf { it.isNotEmpty() }
+                if (slotKey != null && !loaded.equipped.containsKey(slotKey)) {
+                    loaded.equipped[slotKey] = inst
+                } else {
+                    loaded.inventory.add(inst)
+                }
             }
-            if (targetSlotKey != null) {
-                loaded.equipped[targetSlotKey] = inst
-            } else {
-                loaded.inventory.add(inst)
+        } else {
+            // Grant starter gear only for legacy/fresh characters without persisted inventory
+            for (itemId in charClass.starterItemIds) {
+                val inst = itemCatalog.createInstance(itemId) ?: continue
+                val slot = inst.template.wearSlot
+                val targetSlotKey = slot?.let { ws ->
+                    WearSlot.candidateSlotKeys(ws).firstOrNull { !loaded.equipped.containsKey(it) }
+                }
+                if (targetSlotKey != null) {
+                    loaded.equipped[targetSlotKey] = inst
+                } else {
+                    loaded.inventory.add(inst)
+                }
             }
         }
 
@@ -321,7 +343,7 @@ class DefaultCharacterService(
         val (mapId, roomNum) = parseRoomId(player.roomId)
 
         val persisted = PersistedPlayer(
-            id = 0,
+            id = UUID.randomUUID(),
             accountId = accountId,
             firstName = firstName,
             lastName = lastName,
@@ -361,7 +383,61 @@ class DefaultCharacterService(
             ?.let { saved ->
                 player.persistedPlayerId = saved.id
                 realmCatalog?.assignPlayerToRealm(saved.id, accountId, realmId)
+                // Persist starter gear and items_initialized marker immediately
+                persistPlayerState(player)
             }
+    }
+
+    override fun persistPlayerState(player: PlayerCharacter) {
+        val repo = playerRepository ?: return
+        val playerId = player.persistedPlayerId ?: return
+        val (mapId, roomNum) = parseRoomId(player.roomId)
+
+        val items = mutableListOf<PersistedInventoryItem>()
+        for ((slotKey, inst) in player.equipped) {
+            items.add(
+                PersistedInventoryItem(
+                    itemTemplateId = inst.template.id,
+                    usesLeft = inst.remainingUses,
+                    wornSlot = slotKey,
+                ),
+            )
+        }
+        for (inst in player.inventory) {
+            items.add(
+                PersistedInventoryItem(
+                    itemTemplateId = inst.template.id,
+                    usesLeft = inst.remainingUses,
+                    wornSlot = null,
+                ),
+            )
+        }
+
+        val update = PlayerRuntimeStateUpdate(
+            playerId = playerId,
+            level = player.level,
+            experience = player.experience,
+            currentHp = player.currentHp,
+            hpRollSum = player.maxHp,
+            currentMana = player.currentMana,
+            maxMana = player.maxMana,
+            mapId = mapId,
+            roomId = roomNum,
+            lives = player.lives,
+            characterPoints = player.characterPoints,
+            alignment = player.evilPoints.toFloat(),
+            kills = player.kills,
+            pvpDeaths = 0,
+            pvpScore = 0,
+            totalCopper = player.totalCopper,
+            stats = player.baseStats.toStatsMap(),
+            knownSpellIds = player.knownSpellIds.toSet(),
+            inventoryItems = items,
+        )
+
+        runCatching {
+            repo.savePlayerRuntimeState(update, realmSchema = player.realmSchema)
+        }
     }
 
     private fun parseRoomId(roomId: String): Pair<Int, Int> {
@@ -857,6 +933,7 @@ class DefaultCharacterService(
     }
 
     override suspend fun publishState(player: PlayerCharacter) {
+        persistPlayerState(player)
         val state = toProto(player)
         messageBus.publish(
             eventEnvelope {

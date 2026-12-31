@@ -67,13 +67,13 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
     public string TabId => Id;
 
     /// <inheritdoc />
-    public string DisplayTitle => "Almanac";
+    public string DisplayTitle => "Atlas";
 
     /// <inheritdoc />
-    public string IconGlyph => "📖";
+    public string IconGlyph => "🧭";
 
     /// <inheritdoc />
-    public int SortOrder => 50;
+    public int SortOrder => 10;
 
     /// <inheritdoc />
     public Control View => this;

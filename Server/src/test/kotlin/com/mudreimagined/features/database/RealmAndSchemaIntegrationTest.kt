@@ -123,7 +123,7 @@ class RealmAndSchemaIntegrationTest {
             // 1. Create a player placed in a non-existent (removed) room (map 1, room 999999) with low strength (10)
             val player = playerRepo.createPlayer(
                 PersistedPlayer(
-                    id = 0,
+                    id = UUID.randomUUID(),
                     accountId = account.id,
                     firstName = "Displaced$suffix",
                     lastName = "Tester",
@@ -179,8 +179,8 @@ class RealmAndSchemaIntegrationTest {
                     "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (?, 0, 'PLAYER_INVENTORY'::global.item_location_type, ?, ?, false) RETURNING id",
                 ).use { stmt ->
                     stmt.setInt(1, highStrItemTypeId)
-                    stmt.setInt(2, player.id)
-                    stmt.setInt(3, player.id)
+                    stmt.setString(2, player.id.toString())
+                    stmt.setObject(3, player.id)
                     stmt.executeQuery().use { rs ->
                         rs.next()
                         createdItemStateId = rs.getInt(1)
@@ -189,7 +189,7 @@ class RealmAndSchemaIntegrationTest {
                 conn.prepareStatement(
                     "INSERT INTO realm_silvermere.player_worn_items (player_id, item_id, wear_slot) VALUES (?, ?, 'worn')",
                 ).use { stmt ->
-                    stmt.setInt(1, player.id)
+                    stmt.setObject(1, player.id)
                     stmt.setInt(2, createdItemStateId!!)
                     stmt.executeUpdate()
                 }
@@ -198,8 +198,8 @@ class RealmAndSchemaIntegrationTest {
                 conn.prepareStatement(
                     "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (-99999, 1, 'PLAYER_INVENTORY'::global.item_location_type, ?, ?, false) RETURNING id",
                 ).use { stmt ->
-                    stmt.setInt(1, player.id)
-                    stmt.setInt(2, player.id)
+                    stmt.setString(1, player.id.toString())
+                    stmt.setObject(2, player.id)
                     stmt.executeQuery().use { rs ->
                         rs.next()
                         deletedItemStateId = rs.getInt(1)

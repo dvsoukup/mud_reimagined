@@ -64,7 +64,11 @@ public partial class AuthOverlayPanel : Control
     private bool _awaitingRealmEntry;
     private bool _requireAuthentication;
     private bool _isAuthenticated;
+    private bool _additionalCharacterMode;
+    private readonly HashSet<string> _loggedInCharacterNames = new(StringComparer.OrdinalIgnoreCase);
     private string _pendingEntryRoomId = NewhavenSpawnRoomId;
+    private int _pendingRealmId = CharacterCreationLogic.RealmIdSilvermere;
+    private string _pendingRealmName = "Silvermere";
 
     // Login tab controls
     private LineEdit _loginEmailInput = null!;
@@ -143,8 +147,31 @@ public partial class AuthOverlayPanel : Control
     /// </summary>
     public event Action<string, string>? OnCharacterEnteredRealmWithRoom;
 
+    /// <summary>
+    /// Emitted when the player enters a realm, providing full realm and character session metadata for the Realm/Character Tab Bar.
+    /// </summary>
+    public event Action<CharacterTabSession>? OnCharacterEnteredRealmSession;
+
+    /// <summary>Finds a character summary from the authenticated account roster by full name.</summary>
+    public AccountCharacterSummaryProto? FindAccountCharacterByName(string name) =>
+        _characters.FirstOrDefault(c => string.Equals(c.FullName, name, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Emitted when the user dismisses the authentication overlay.</summary>
     public event Action? OnDismissed;
+
+    /// <summary>
+    /// Emitted when the user selects an existing character while adding an additional character tab
+    /// (so the shell opens a dedicated concurrent WebSocket session instead of replacing the primary character).
+    /// </summary>
+    public event Action<AccountCharacterSummaryProto>? OnAdditionalExistingCharacterRequested;
+
+    /// <summary>
+    /// Emitted when the user creates a new character while adding an additional character tab.
+    /// </summary>
+    public event Action<SelectCharacterRequest, string>? OnAdditionalNewCharacterRequested;
+
+    /// <summary>Active authenticated account session token (used to spawn concurrent character tab sessions).</summary>
+    public string SessionToken => _sessionToken;
 
     /// <summary>Parameterless constructor required by Godot node instantiation.</summary>
     public AuthOverlayPanel()
@@ -192,6 +219,8 @@ public partial class AuthOverlayPanel : Control
     /// </summary>
     public void Open(AuthOverlayTab initialTab = AuthOverlayTab.Login, bool requireAuthentication = false)
     {
+        _additionalCharacterMode = false;
+        _loggedInCharacterNames.Clear();
         _requireAuthentication = requireAuthentication;
         Visible = true;
         UpdateTabAccessState();
@@ -203,11 +232,100 @@ public partial class AuthOverlayPanel : Control
     }
 
     /// <summary>
+    /// Opens the overlay for adding or creating an additional concurrent character tab while keeping
+    /// existing character tabs logged in. Lists only existing characters that are not currently logged in,
+    /// defaulting to Character Select when offline characters exist (or Character Creation if all are logged in).
+    /// </summary>
+    public void OpenForAdditionalCharacter(IReadOnlyCollection<string> loggedInCharacterNames)
+    {
+        _additionalCharacterMode = true;
+        _loggedInCharacterNames.Clear();
+        if (loggedInCharacterNames is not null)
+        {
+            foreach (string name in loggedInCharacterNames)
+            {
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    _loggedInCharacterNames.Add(name.Trim());
+                }
+            }
+        }
+
+        _requireAuthentication = false;
+        _awaitingRealmEntry = false;
+        Visible = true;
+        UpdateTabAccessState();
+        RebuildCharacterRosterUi();
+
+        bool hasOfflineCharacters = _characters.Any(c => !_loggedInCharacterNames.Contains(c.FullName));
+        SwitchTab(hasOfflineCharacters ? AuthOverlayTab.CharacterSelect : AuthOverlayTab.CharacterCreation);
+        SetStatus(
+            hasOfflineCharacters
+                ? "Select an offline character to log in, or click 'Create New Character'."
+                : "All existing characters are already logged in. Create a new character to open another tab.",
+            isError: false);
+
+        if (_authClient is not null)
+        {
+            _ = _authClient.RequestCatalogAsync();
+            if (!string.IsNullOrWhiteSpace(_sessionToken))
+            {
+                _ = RefreshCharactersFromServerAsync(_sessionToken);
+            }
+        }
+    }
+
+    /// <summary>Updates the overlay status banner when opening an additional character tab fails.</summary>
+    public void ShowAdditionalCharacterError(string message)
+    {
+        _awaitingRealmEntry = false;
+        SetStatus(message, isError: true);
+    }
+
+    /// <summary>Closes the overlay after an additional character tab successfully enters its realm.</summary>
+    public void CloseAfterAdditionalCharacterEntered()
+    {
+        _additionalCharacterMode = false;
+        _loggedInCharacterNames.Clear();
+        _awaitingRealmEntry = false;
+        StopQrPolling();
+        Visible = false;
+    }
+
+    private async Task RefreshCharactersFromServerAsync(string sessionToken)
+    {
+        if (_authClient is null) return;
+        try
+        {
+            var chars = await _authClient.FetchAccountCharactersAsync(sessionToken);
+            Callable.From(() =>
+            {
+                SetCharacters(chars);
+                if (_additionalCharacterMode && Visible)
+                {
+                    bool hasOffline = _characters.Any(c => !_loggedInCharacterNames.Contains(c.FullName));
+                    if (hasOffline && _activeTab == AuthOverlayTab.CharacterCreation &&
+                        string.IsNullOrWhiteSpace(_charFirstNameInput?.Text))
+                    {
+                        SwitchTab(AuthOverlayTab.CharacterSelect);
+                    }
+                }
+            }).CallDeferred();
+        }
+        catch
+        {
+            // Keep existing roster if refresh fails.
+        }
+    }
+
+    /// <summary>
     /// Returns the authenticated player from the live realm back to the Character Select screen,
     /// notifying the server to release the active character lock and refresh the roster.
     /// </summary>
     public void ReturnToCharacterSelect(bool sendLeaveRealm = true)
     {
+        _additionalCharacterMode = false;
+        _loggedInCharacterNames.Clear();
         _awaitingRealmEntry = false;
         _requireAuthentication = true;
         _isAuthenticated = true;
@@ -226,6 +344,8 @@ public partial class AuthOverlayPanel : Control
     /// </summary>
     public void Close()
     {
+        _additionalCharacterMode = false;
+        _loggedInCharacterNames.Clear();
         StopQrPolling();
         Visible = false;
         OnDismissed?.Invoke();
@@ -1277,11 +1397,22 @@ public partial class AuthOverlayPanel : Control
         }
 
         var chosen = _characters[_selectedCharacterIndex];
+        string realmLabel = string.IsNullOrWhiteSpace(chosen.RealmName) ? "Silvermere" : chosen.RealmName;
+
+        if (_additionalCharacterMode)
+        {
+            _awaitingRealmEntry = true;
+            SetStatus($"Opening {chosen.FullName} on {realmLabel} in a new tab...", isError: false);
+            OnAdditionalExistingCharacterRequested?.Invoke(chosen);
+            return;
+        }
+
         _pendingEntryRoomId = chosen.MapId > 0 && chosen.RoomId > 0
             ? $"{chosen.MapId}/{chosen.RoomId}"
             : NewhavenSpawnRoomId;
+        _pendingRealmId = chosen.RealmId > 0 ? chosen.RealmId : CharacterCreationLogic.RealmIdSilvermere;
+        _pendingRealmName = realmLabel;
         _awaitingRealmEntry = true;
-        string realmLabel = string.IsNullOrWhiteSpace(chosen.RealmName) ? "Silvermere" : chosen.RealmName;
         SetStatus($"Entering {realmLabel} as {chosen.FullName}...", isError: false);
         try
         {
@@ -1339,9 +1470,19 @@ public partial class AuthOverlayPanel : Control
             Appearance = appearance.ToProto(),
         };
 
-        _pendingEntryRoomId = NewhavenSpawnRoomId;
-        _awaitingRealmEntry = true;
         string realmName = _logic.GetRealm(_selectedRealmId)?.Name ?? "Silvermere";
+        if (_additionalCharacterMode)
+        {
+            _awaitingRealmEntry = true;
+            SetStatus($"Creating {combinedName} on {realmName} in a new tab...", isError: false);
+            OnAdditionalNewCharacterRequested?.Invoke(request, realmName);
+            return;
+        }
+
+        _pendingEntryRoomId = NewhavenSpawnRoomId;
+        _pendingRealmId = _selectedRealmId;
+        _pendingRealmName = realmName;
+        _awaitingRealmEntry = true;
         SetStatus($"Creating {combinedName} on {realmName} and dropping into Newhaven...", isError: false);
         try
         {
@@ -1405,8 +1546,26 @@ public partial class AuthOverlayPanel : Control
             _awaitingRealmEntry = false;
             StopQrPolling();
             Visible = false;
-            OnCharacterEnteredRealm?.Invoke(evt.Name);
-            OnCharacterEnteredRealmWithRoom?.Invoke(evt.Name, _pendingEntryRoomId);
+
+            string charName = evt.Name?.Trim() ?? "Hero";
+            var session = new CharacterTabSession
+            {
+                CharacterKey = charName,
+                Name = charName,
+                RealmId = _pendingRealmId,
+                RealmName = string.IsNullOrWhiteSpace(_pendingRealmName) ? "Silvermere" : _pendingRealmName,
+                ClassName = evt.ClassName ?? "",
+                Level = Math.Max(1, evt.Level),
+                CurrentHp = evt.CurrentHp,
+                MaxHp = Math.Max(1, evt.MaxHp),
+                CurrentMp = evt.CurrentMana,
+                MaxMp = Math.Max(0, evt.MaxMana),
+                RoomId = _pendingEntryRoomId,
+            };
+
+            OnCharacterEnteredRealm?.Invoke(charName);
+            OnCharacterEnteredRealmWithRoom?.Invoke(charName, _pendingEntryRoomId);
+            OnCharacterEnteredRealmSession?.Invoke(session);
         }).CallDeferred();
     }
 
@@ -1745,13 +1904,36 @@ public partial class AuthOverlayPanel : Control
 
         _rosterCountLabel.Text = $"{_characters.Count} / {CharacterCreationLogic.MaxCharactersPerAccount}";
         _createNewCharButton.Disabled = _characters.Count >= CharacterCreationLogic.MaxCharactersPerAccount;
-        _enterRealmButton.Disabled = _characters.Count == 0;
 
-        if (_characters.Count == 0)
+        bool filterLoggedIn = _additionalCharacterMode && _loggedInCharacterNames.Count > 0;
+        var rawGroups = _logic.PartitionCharactersByRealm(_characters);
+        var visibleGroups = new List<(string RealmName, List<CharacterRosterEntry> Characters)>();
+        var visibleIndices = new List<int>();
+
+        foreach (var group in rawGroups)
         {
+            var filteredEntries = group.Characters
+                .Where(e => !filterLoggedIn || !_loggedInCharacterNames.Contains(_characters[e.Index].FullName))
+                .ToList();
+            if (filteredEntries.Count > 0)
+            {
+                visibleGroups.Add((group.RealmName, filteredEntries));
+                foreach (var entry in filteredEntries)
+                {
+                    visibleIndices.Add(entry.Index);
+                }
+            }
+        }
+
+        if (visibleIndices.Count == 0)
+        {
+            _selectedCharacterIndex = -1;
+            _enterRealmButton.Disabled = true;
             var emptyLbl = new Label
             {
-                Text = "No characters on this account yet. Click 'Create New Character' to forge your hero.",
+                Text = _characters.Count == 0
+                    ? "No characters on this account yet. Click 'Create New Character' to forge your hero."
+                    : "All existing characters on this account are already logged in. Click 'Create New Character' to forge another hero.",
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
             };
             emptyLbl.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
@@ -1760,10 +1942,15 @@ public partial class AuthOverlayPanel : Control
             return;
         }
 
-        var realmGroups = _logic.PartitionCharactersByRealm(_characters);
-        for (int g = 0; g < realmGroups.Count; g++)
+        if (!visibleIndices.Contains(_selectedCharacterIndex))
         {
-            var group = realmGroups[g];
+            _selectedCharacterIndex = visibleIndices[0];
+        }
+        _enterRealmButton.Disabled = false;
+
+        for (int g = 0; g < visibleGroups.Count; g++)
+        {
+            var group = visibleGroups[g];
 
             var groupMargin = new MarginContainer
             {

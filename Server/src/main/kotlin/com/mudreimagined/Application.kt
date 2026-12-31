@@ -125,7 +125,9 @@ fun Application.module() {
     gameTransport.registerHandlers()
 
     realmLogoutService.onLogoutCompleted = { player ->
+        characterService.persistPlayerState(player)
         worldNavigationService.clearSession(player.sessionId)
+        worldNavigationTransport.clearSession(player.sessionId)
         partyService.clearSession(player.sessionId)
         chatService.clearSession(player.sessionId)
         whoAndXpRateService.clearSession(player.sessionId)
@@ -158,9 +160,10 @@ fun Application.module() {
             // linkdead in the realm (vulnerable to monsters/combat) until the player re-logs in.
             liveCharacter.isLinkdead = true
             liveCharacter.linkdeadSinceEpochMs = System.currentTimeMillis()
+            characterService.persistPlayerState(liveCharacter)
             authenticationTransport.detachSocketOnly(sessionId)
             kotlinx.coroutines.runBlocking {
-                for (other in characterService.charactersInRoom(liveCharacter.roomId)) {
+                for (other in characterService.charactersInRoom(liveCharacter.roomId, liveCharacter.realmId)) {
                     if (other.sessionId != sessionId) {
                         terminalEmitter.sendLineToSession(
                             other.sessionId,
@@ -174,6 +177,7 @@ fun Application.module() {
         } else {
             authenticationTransport.clearSocketSession(sessionId)
             worldNavigationService.clearSession(sessionId)
+            worldNavigationTransport.clearSession(sessionId)
             kotlinx.coroutines.runBlocking { partyService.clearSession(sessionId) }
             chatService.clearSession(sessionId)
             whoAndXpRateService.clearSession(sessionId)
@@ -201,6 +205,7 @@ fun Application.module() {
     }
 
     monitor.subscribe(ApplicationStopped) {
+        characterService.allCharacters().forEach { characterService.persistPlayerState(it) }
         stateSnapshotService.stop()
         worldTickEngine.stop()
         dataSourceProvider.close()

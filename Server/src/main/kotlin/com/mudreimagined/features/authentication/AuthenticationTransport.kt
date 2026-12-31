@@ -8,6 +8,7 @@ import com.mudreimagined.features.character.PrimaryStats
 import com.mudreimagined.features.character.RealmLogoutService
 import com.mudreimagined.features.realm.RealmCatalogRepository
 import com.mudreimagined.protocol.AuthLoginRequest
+import com.mudreimagined.protocol.AuthLoginResponse
 import com.mudreimagined.protocol.AuthRegisterRequest
 import com.mudreimagined.protocol.SelectCharacterRequest
 import com.mudreimagined.protocol.accountCharacterSummaryProto
@@ -29,6 +30,7 @@ import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -155,7 +157,7 @@ class AuthenticationTransport(
                         characters.addAll(
                             chars.map { c ->
                                 accountCharacterSummaryProto {
-                                    playerId = c.playerId
+                                    playerId = c.playerId.toString()
                                     fullName = c.fullName
                                     raceId = c.raceId
                                     classId = c.classId
@@ -194,6 +196,52 @@ class AuthenticationTransport(
             )
         }
 
+        messageBus.registerHandler(EVENT_AUTH_RESUME_SESSION) { ctx, env ->
+            val req = AuthLoginResponse.parseFrom(env.payload)
+            val result = accountService.createChildSession(req.sessionToken)
+            val response = result.fold(
+                onSuccess = { session ->
+                    socketToAccountSession[ctx.sessionId] = session
+                    val chars = accountService.listCharacters(session.accountId)
+                    authLoginResponse {
+                        success = true
+                        sessionToken = session.sessionToken
+                        accountId = session.accountId
+                        characters.addAll(
+                            chars.map { c ->
+                                accountCharacterSummaryProto {
+                                    playerId = c.playerId.toString()
+                                    fullName = c.fullName
+                                    raceId = c.raceId
+                                    classId = c.classId
+                                    level = c.level
+                                    mapId = c.mapId
+                                    roomId = c.roomId
+                                    realmId = c.realmId
+                                    realmName = c.realmName
+                                }
+                            },
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    authLoginResponse {
+                        success = false
+                        errorMessage = error.message ?: "Failed to resume account session."
+                    }
+                },
+            )
+            ctx.reply(
+                eventEnvelope {
+                    type = EVENT_AUTH_LOGIN_RESPONSE
+                    payload = response.toByteString()
+                    timestampEpochMs = System.currentTimeMillis()
+                    correlationId = env.correlationId
+                    scope = "session:${ctx.sessionId}"
+                },
+            )
+        }
+
         messageBus.registerHandler(EVENT_AUTH_DEV_LOGIN) { ctx, env ->
             val configuredEmail = devAutoLoginEmail?.trim()?.takeIf { it.isNotEmpty() } ?: return@registerHandler
             val result = accountService.devLogin(configuredEmail)
@@ -208,7 +256,7 @@ class AuthenticationTransport(
                         characters.addAll(
                             chars.map { c ->
                                 accountCharacterSummaryProto {
-                                    playerId = c.playerId
+                                    playerId = c.playerId.toString()
                                     fullName = c.fullName
                                     raceId = c.raceId
                                     classId = c.classId
@@ -271,11 +319,16 @@ class AuthenticationTransport(
             }
 
             var reconnectedFromSessionId: String? = null
-            val selectedResult = if (req.existingPlayerId > 0) {
-                if (boundSession == null) {
+            val existingUuid = req.existingPlayerId.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                runCatching { UUID.fromString(raw) }.getOrNull()
+            }
+            val selectedResult = if (req.existingPlayerId.isNotBlank()) {
+                if (existingUuid == null) {
+                    Result.failure(IllegalArgumentException("Invalid character UUID: '${req.existingPlayerId}'."))
+                } else if (boundSession == null) {
                     Result.failure(IllegalStateException("You must sign in before selecting an existing character."))
                 } else {
-                    val liveChar = characterService.findByPersistedPlayerId(req.existingPlayerId)
+                    val liveChar = characterService.findByPersistedPlayerId(existingUuid)
                     if (liveChar != null && liveChar.accountId == boundSession.accountId) {
                         val oldSessionId = liveChar.sessionId
                         reconnectedFromSessionId = oldSessionId
@@ -292,7 +345,7 @@ class AuthenticationTransport(
                         characterService.loadExistingCharacter(
                             sessionId = ctx.sessionId,
                             accountId = boundSession.accountId,
-                            playerId = req.existingPlayerId,
+                            playerId = existingUuid,
                         )
                     }
                 }
@@ -476,7 +529,7 @@ class AuthenticationTransport(
                 characters.addAll(
                     chars.map { c ->
                         accountCharacterSummaryProto {
-                            playerId = c.playerId
+                            playerId = c.playerId.toString()
                             fullName = c.fullName
                             raceId = c.raceId
                             classId = c.classId
@@ -700,7 +753,7 @@ class AuthenticationTransport(
                     chars.forEachIndexed { idx, c ->
                         if (idx > 0) append(",")
                         append("{")
-                        append("\"playerId\":${c.playerId},")
+                        append("\"playerId\":\"${escapeJson(c.playerId.toString())}\",")
                         append("\"fullName\":\"${escapeJson(c.fullName)}\",")
                         append("\"raceId\":${c.raceId},")
                         append("\"classId\":${c.classId},")
@@ -723,9 +776,9 @@ class AuthenticationTransport(
                     call.respondJsonError(HttpStatusCode.Unauthorized, "Valid session token required.")
                     return@post
                 }
-                val playerId = fields["playerId"]?.toIntOrNull()
+                val playerId = fields["playerId"]?.trim()?.let { raw -> runCatching { UUID.fromString(raw) }.getOrNull() }
                 if (playerId == null) {
-                    call.respondJsonError(HttpStatusCode.BadRequest, "Valid numeric playerId is required.")
+                    call.respondJsonError(HttpStatusCode.BadRequest, "Valid UUID playerId is required.")
                     return@post
                 }
                 accountService.enterRealm(session.sessionToken, session.accountId, playerId).fold(
@@ -734,7 +787,7 @@ class AuthenticationTransport(
                             append("{")
                             append("\"sessionToken\":\"${escapeJson(updated.sessionToken)}\",")
                             append("\"accountId\":${updated.accountId},")
-                            append("\"playerId\":${updated.playerId}")
+                            append("\"playerId\":${updated.playerId?.let { "\"${escapeJson(it.toString())}\"" } ?: "null"}")
                             append("}")
                         }
                         call.respondText(json, ContentType.Application.Json, HttpStatusCode.OK)
@@ -808,6 +861,7 @@ class AuthenticationTransport(
         const val EVENT_AUTH_REGISTER = "auth.register"
         const val EVENT_AUTH_REGISTER_RESPONSE = "auth.register_response"
         const val EVENT_AUTH_LOGIN = "auth.login"
+        const val EVENT_AUTH_RESUME_SESSION = "auth.resume_session"
         const val EVENT_AUTH_DEV_LOGIN = "auth.dev_login"
         const val EVENT_AUTH_LOGIN_RESPONSE = "auth.login_response"
         const val EVENT_AUTH_SELECT_CHARACTER = "auth.select_character"

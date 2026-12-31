@@ -5,6 +5,7 @@ import com.mudreimagined.shared.database.DataSourceProvider
 import java.sql.Connection
 import java.sql.Timestamp
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -153,7 +154,7 @@ class PostgresGangRepository(
 
     private val gangSchemaCache = ConcurrentHashMap<Int, String>()
 
-    private fun resolveForPlayer(playerId: Int): String =
+    private fun resolveForPlayer(playerId: UUID): String =
         realmSchemaResolver?.resolveSchemaForPlayer(playerId)
             ?: RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA
 
@@ -167,7 +168,7 @@ class PostgresGangRepository(
         leaderName: String,
         createdAtEpochMs: Long,
     ): Gang {
-        val leaderId = parseNumericPlayerId(leaderPlayerKey)
+        val leaderId = parsePlayerUuid(leaderPlayerKey)
         val schema = resolveForPlayer(leaderId)
         val createdTimestamp = Timestamp.from(Instant.ofEpochMilli(createdAtEpochMs))
 
@@ -177,7 +178,7 @@ class PostgresGangRepository(
                 val gangId = conn.prepareStatement(sqlInsertGang(schema)).use { stmt ->
                     stmt.setString(1, name)
                     stmt.setLong(2, INITIAL_EXPERIENCE)
-                    stmt.setInt(3, leaderId)
+                    stmt.setObject(3, leaderId)
                     stmt.setTimestamp(4, createdTimestamp)
                     stmt.executeQuery().use { rs ->
                         check(rs.next()) { "Failed to insert gang '$name'." }
@@ -187,7 +188,7 @@ class PostgresGangRepository(
 
                 conn.prepareStatement(sqlInsertMember(schema)).use { stmt ->
                     stmt.setInt(1, gangId)
-                    stmt.setInt(2, leaderId)
+                    stmt.setObject(2, leaderId)
                     stmt.setTimestamp(3, createdTimestamp)
                     stmt.setObject(4, null)
                     stmt.setString(5, GangRank.LEADER.name)
@@ -251,11 +252,11 @@ class PostgresGangRepository(
         }
 
     override fun findGangByMember(playerKey: String): Gang? {
-        val playerId = playerKey.toIntOrNull() ?: return null
+        val playerId = tryParsePlayerUuid(playerKey) ?: return null
         val schema = resolveForPlayer(playerId)
         return dataSourceProvider.getConnection().use { conn ->
             val gangId = conn.prepareStatement(sqlFindGangIdByMember(schema)).use { stmt ->
-                stmt.setInt(1, playerId)
+                stmt.setObject(1, playerId)
                 stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else null }
             } ?: return@use null
             loadGangById(conn, schema, gangId)
@@ -263,15 +264,15 @@ class PostgresGangRepository(
     }
 
     override fun addMember(gangId: Int, member: GangMember): Gang? {
-        val playerId = parseNumericPlayerId(member.playerKey)
+        val playerId = parsePlayerUuid(member.playerKey)
         val schema = resolveForPlayer(playerId)
-        val inviterId = member.invitedByPlayerKey?.toIntOrNull()
+        val inviterId = member.invitedByPlayerKey?.let { tryParsePlayerUuid(it) }
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sqlInsertMember(schema)).use { stmt ->
                 stmt.setInt(1, gangId)
-                stmt.setInt(2, playerId)
+                stmt.setObject(2, playerId)
                 stmt.setTimestamp(3, Timestamp.from(Instant.ofEpochMilli(member.joinedAtEpochMs)))
-                if (inviterId != null) stmt.setInt(4, inviterId) else stmt.setObject(4, null)
+                if (inviterId != null) stmt.setObject(4, inviterId) else stmt.setObject(4, null)
                 stmt.setString(5, member.rank.name)
                 stmt.executeUpdate()
             }
@@ -280,12 +281,12 @@ class PostgresGangRepository(
     }
 
     override fun removeMember(gangId: Int, playerKey: String): Gang? {
-        val playerId = parseNumericPlayerId(playerKey)
+        val playerId = parsePlayerUuid(playerKey)
         val schema = resolveForPlayer(playerId)
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sqlDeleteMember(schema)).use { stmt ->
                 stmt.setInt(1, gangId)
-                stmt.setInt(2, playerId)
+                stmt.setObject(2, playerId)
                 stmt.executeUpdate()
             }
             return loadGangById(conn, schema, gangId)
@@ -293,13 +294,13 @@ class PostgresGangRepository(
     }
 
     override fun updateMemberRank(gangId: Int, playerKey: String, newRank: GangRank): Gang? {
-        val playerId = parseNumericPlayerId(playerKey)
+        val playerId = parsePlayerUuid(playerKey)
         val schema = resolveForPlayer(playerId)
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sqlUpdateMemberRank(schema)).use { stmt ->
                 stmt.setString(1, newRank.name)
                 stmt.setInt(2, gangId)
-                stmt.setInt(3, playerId)
+                stmt.setObject(3, playerId)
                 stmt.executeUpdate()
             }
             return loadGangById(conn, schema, gangId)
@@ -307,11 +308,11 @@ class PostgresGangRepository(
     }
 
     override fun updateLeader(gangId: Int, newLeaderPlayerKey: String): Gang? {
-        val newLeaderId = parseNumericPlayerId(newLeaderPlayerKey)
+        val newLeaderId = parsePlayerUuid(newLeaderPlayerKey)
         val schema = resolveForPlayer(newLeaderId)
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sqlUpdateGangLeader(schema)).use { stmt ->
-                stmt.setInt(1, newLeaderId)
+                stmt.setObject(1, newLeaderId)
                 stmt.setInt(2, gangId)
                 stmt.executeUpdate()
             }
@@ -348,7 +349,7 @@ class PostgresGangRepository(
                 if (!rs.next()) return null
                 name = rs.getString("name")
                 experience = rs.getLong("experience")
-                leaderPlayerKey = rs.getInt("leader_player_id").toString()
+                leaderPlayerKey = rs.getObject("leader_player_id", UUID::class.java).toString()
                 createdAtMs = rs.getTimestamp("created_at")?.time ?: 0L
             }
         }
@@ -358,7 +359,7 @@ class PostgresGangRepository(
             stmt.setInt(1, gangId)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
-                    val memberPlayerId = rs.getInt("player_id")
+                    val memberPlayerId = rs.getObject("player_id", UUID::class.java)
                     val inviterObj = rs.getObject("invited_by_player_id")
                     val rank = GangRank.fromInput(rs.getString("rank")) ?: GangRank.MEMBER
                     members.add(
@@ -385,9 +386,12 @@ class PostgresGangRepository(
         )
     }
 
-    private fun parseNumericPlayerId(playerKey: String): Int =
-        requireNotNull(playerKey.toIntOrNull()) {
-            "PostgresGangRepository requires numeric persisted player IDs, received '$playerKey'."
+    private fun tryParsePlayerUuid(playerKey: String): UUID? =
+        runCatching { UUID.fromString(playerKey.trim()) }.getOrNull()
+
+    private fun parsePlayerUuid(playerKey: String): UUID =
+        requireNotNull(tryParsePlayerUuid(playerKey)) {
+            "PostgresGangRepository requires UUID persisted player IDs, received '$playerKey'."
         }
 
     companion object {

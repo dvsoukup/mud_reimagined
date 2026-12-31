@@ -1,6 +1,7 @@
 package com.mudreimagined.features.realm
 
 import com.mudreimagined.shared.database.DataSourceProvider
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -98,10 +99,10 @@ interface RealmCatalogRepository {
     fun findRealm(slugOrName: String): RealmDefinition?
 
     /** Permanently binds [playerId] (owned by [accountId]) to [realmId]. */
-    fun assignPlayerToRealm(playerId: Int, accountId: Int, realmId: Int): Result<RealmDefinition>
+    fun assignPlayerToRealm(playerId: UUID, accountId: Int, realmId: Int): Result<RealmDefinition>
 
     /** Returns the [RealmDefinition] assigned to [playerId], or `null` if unassigned. */
-    fun findPlayerRealm(playerId: Int): RealmDefinition?
+    fun findPlayerRealm(playerId: UUID): RealmDefinition?
 
     companion object {
         const val REALM_ID_SILVERMERE = 1
@@ -174,7 +175,7 @@ class InMemoryRealmCatalogRepository(
     realms: List<RealmDefinition> = RealmCatalogRepository.INITIAL_REALMS,
 ) : RealmCatalogRepository {
     private val realmsById: Map<Int, RealmDefinition> = realms.associateBy { it.id }
-    private val playerToRealmId = ConcurrentHashMap<Int, Int>()
+    private val playerToRealmId = ConcurrentHashMap<UUID, Int>()
 
     override fun allRealms(): List<RealmDefinition> =
         realmsById.values.filter { it.isActive }.sortedBy { it.id }
@@ -189,7 +190,7 @@ class InMemoryRealmCatalogRepository(
         }
     }
 
-    override fun assignPlayerToRealm(playerId: Int, accountId: Int, realmId: Int): Result<RealmDefinition> {
+    override fun assignPlayerToRealm(playerId: UUID, accountId: Int, realmId: Int): Result<RealmDefinition> {
         val realm = realmsById[realmId]
             ?: return Result.failure(IllegalArgumentException("Unknown realm ID: $realmId."))
         val existing = playerToRealmId.putIfAbsent(playerId, realmId)
@@ -201,7 +202,7 @@ class InMemoryRealmCatalogRepository(
         return Result.success(realm)
     }
 
-    override fun findPlayerRealm(playerId: Int): RealmDefinition? =
+    override fun findPlayerRealm(playerId: UUID): RealmDefinition? =
         playerToRealmId[playerId]?.let { realmsById[it] }
 }
 
@@ -215,7 +216,7 @@ class PostgresRealmCatalogRepository(
 
     @Volatile
     private var cachedRealms: Map<Int, RealmDefinition> = emptyMap()
-    private val cachedPlayerRealms = ConcurrentHashMap<Int, Int>()
+    private val cachedPlayerRealms = ConcurrentHashMap<UUID, Int>()
 
     private fun currentRealms(forceRefresh: Boolean = false): Map<Int, RealmDefinition> {
         if (!forceRefresh && cachedRealms.isNotEmpty()) {
@@ -242,7 +243,7 @@ class PostgresRealmCatalogRepository(
         return match(currentRealms()) ?: match(currentRealms(forceRefresh = true))
     }
 
-    override fun assignPlayerToRealm(playerId: Int, accountId: Int, realmId: Int): Result<RealmDefinition> {
+    override fun assignPlayerToRealm(playerId: UUID, accountId: Int, realmId: Int): Result<RealmDefinition> {
         val realm = getRealm(realmId)
             ?: return Result.failure(IllegalArgumentException("Unknown realm ID: $realmId."))
 
@@ -254,7 +255,7 @@ class PostgresRealmCatalogRepository(
             """.trimIndent()
             dataSourceProvider.getConnection().use { conn ->
                 conn.prepareStatement(sql).use { stmt ->
-                    stmt.setInt(1, playerId)
+                    stmt.setObject(1, playerId)
                     stmt.setInt(2, accountId)
                     stmt.setInt(3, realmId)
                     stmt.executeUpdate()
@@ -272,7 +273,7 @@ class PostgresRealmCatalogRepository(
         }
     }
 
-    override fun findPlayerRealm(playerId: Int): RealmDefinition? {
+    override fun findPlayerRealm(playerId: UUID): RealmDefinition? {
         // Player realm assignments are immutable once created, so a cached hit avoids a DB round-trip.
         cachedPlayerRealms[playerId]?.let { cachedId ->
             return getRealm(cachedId)
@@ -282,7 +283,7 @@ class PostgresRealmCatalogRepository(
             val sql = "SELECT realm_id FROM global.player_realms WHERE player_id = ?"
             dataSourceProvider.getConnection().use { conn ->
                 conn.prepareStatement(sql).use { stmt ->
-                    stmt.setInt(1, playerId)
+                    stmt.setObject(1, playerId)
                     stmt.executeQuery().use { rs ->
                         if (rs.next()) rs.getInt("realm_id") else null
                     }

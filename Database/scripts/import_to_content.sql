@@ -882,6 +882,18 @@ BEGIN
             description = EXCLUDED.description,
             name = EXCLUDED.name;
 
+        -- Sync normalized human-readable room attributes if V015 tables exist
+        IF to_regclass('content.rooms_attributes') IS NOT NULL
+           AND to_regclass('content.room_attribute_types') IS NOT NULL THEN
+            DELETE FROM content.rooms_attributes;
+            INSERT INTO content.rooms_attributes (room_id, attribute_code)
+            SELECT r.id, t.code
+            FROM content.rooms r
+            JOIN content.room_attribute_types t
+              ON (COALESCE(r.attributes, 0) & t.bit_mask) <> 0
+            ON CONFLICT (room_id, attribute_code) DO NOTHING;
+        END IF;
+
         -- Sync room_exits (exit_type_id = 8 crosses maps using param_1 as destination map_number)
         DELETE FROM content.room_exits;
         INSERT INTO content.room_exits (

@@ -50,6 +50,7 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -146,12 +147,13 @@ class SysopCommandServiceTest {
         override fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession =
             error("Not used")
 
-        override fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession> =
+        override fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession> =
             error("Not used")
 
         override fun leaveRealm(sessionToken: String) = Unit
         override fun disconnectSession(sessionToken: String) = Unit
         override fun findActiveRealmSession(accountId: Int): AccountSession? = null
+        override fun findActiveSessionByPlayerId(playerId: UUID): AccountSession? = null
         override fun findSessionByToken(sessionToken: String): AccountSession? = null
     }
 

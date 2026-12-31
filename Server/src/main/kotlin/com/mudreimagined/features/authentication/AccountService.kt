@@ -36,6 +36,12 @@ interface AccountService {
     ): Result<AccountSession>
 
     /**
+     * Creates an additional concurrent [AccountSession] for the same account as an active [parentSessionToken],
+     * enabling multi-character play across tabs without re-entering credentials.
+     */
+    fun createChildSession(parentSessionToken: String, ipAddress: String? = null): Result<AccountSession>
+
+    /**
      * Local development-only login that creates a session for an existing active account by [email]
      * without password or 2FA verification. Must only be invoked when the server explicitly enables
      * `DEV_AUTO_LOGIN_EMAIL` / `server.devAutoLoginEmail`.
@@ -74,7 +80,7 @@ interface AccountService {
      * Binds [sessionToken] to [playerId] so the character enters the live realm,
      * strictly enforcing at most one active realm character per account.
      */
-    fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession>
+    fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession>
 
     /**
      * Releases the active realm character bound to [sessionToken] while keeping the session open.
@@ -232,6 +238,21 @@ class DefaultAccountService(
         return Result.success(session)
     }
 
+    override fun createChildSession(parentSessionToken: String, ipAddress: String?): Result<AccountSession> {
+        val cleanToken = parentSessionToken.trim()
+        if (cleanToken.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Session token is required."))
+        }
+        val parent = accountRepository.findSessionByToken(cleanToken)
+            ?: return Result.failure(IllegalStateException("Parent session not found or expired."))
+        if (parent.disconnectedAt != null) {
+            return Result.failure(IllegalStateException("Parent session has been disconnected."))
+        }
+        val token = UUID.randomUUID().toString()
+        val child = accountRepository.createSession(parent.accountId, token, ipAddress)
+        return Result.success(child)
+    }
+
     override fun enableTwoFactor(accountId: Int): Result<TwoFactorSetup> {
         val account = accountRepository.findById(accountId)
             ?: return Result.failure(IllegalArgumentException("Account $accountId not found."))
@@ -259,19 +280,14 @@ class DefaultAccountService(
     override fun canCreateCharacter(accountId: Int): Boolean =
         accountRepository.countCharacters(accountId) < AccountService.MAX_CHARACTERS_PER_ACCOUNT
 
-    override fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession> {
-        val activeRealmSession = accountRepository.findActiveRealmSession(accountId)
-        if (activeRealmSession != null && activeRealmSession.sessionToken != sessionToken) {
-            if (activeRealmSession.playerId == playerId) {
-                // Allow seamless re-login into the same character already active in the realm (e.g., linkdead reconnect)
-                accountRepository.disconnectSession(activeRealmSession.sessionToken)
-            } else {
-                return Result.failure(
-                    IllegalStateException(
-                        "Account already has character ${activeRealmSession.playerId} logged into the realm.",
-                    ),
-                )
-            }
+    override fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession> {
+        val existingForPlayer = accountRepository.findActiveSessionByPlayerId(playerId)
+        if (existingForPlayer != null &&
+            existingForPlayer.accountId == accountId &&
+            existingForPlayer.sessionToken != sessionToken
+        ) {
+            // Seamlessly log back into the same character by disconnecting its stale/previous session
+            accountRepository.disconnectSession(existingForPlayer.sessionToken)
         }
         return accountRepository.enterRealm(sessionToken, accountId, playerId)
     }

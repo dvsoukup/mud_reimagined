@@ -162,6 +162,7 @@ public partial class ConversationPanel : PanelContainer, IDashboardCardControl
         _chatLog.AddThemeFontSizeOverride("normal_font_size", ChatFontSizePx);
         _chatLog.AddThemeFontSizeOverride("bold_font_size", ChatFontSizePx);
         _chatLog.AddThemeColorOverride("default_color", Color.FromHtml("#e6edf7"));
+        _chatLog.AddThemeStyleboxOverride("focus", new StyleBoxEmpty());
         _chatLog.AppendText($"[color={ObsidianGlassTokens.TextDimHex}]Realm channels connected. Gossips, telepaths, says, and yells appear here.[/color]\n");
         _chatLogInset = new PanelContainer
         {

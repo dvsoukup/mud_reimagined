@@ -50,6 +50,12 @@ public interface IAuthClient : IDisposable
     Task LoginAsync(string email, string password, string totpCode = "", string phoneCode = "", CancellationToken ct = default);
 
     /// <summary>
+    /// Creates an additional concurrent server session on this WebSocket for the same account
+    /// as an already-authenticated <paramref name="parentSessionToken"/>.
+    /// </summary>
+    Task ResumeSessionAsync(string parentSessionToken, CancellationToken ct = default);
+
+    /// <summary>
     /// Requests local development auto-login via <c>auth.dev_login</c>. Honored only when the server
     /// explicitly enables <c>server.devAutoLoginEmail</c> / <c>DEV_AUTO_LOGIN_EMAIL</c>; ignored otherwise.
     /// </summary>
@@ -87,6 +93,7 @@ public sealed class AuthClient : IAuthClient
     public const string EventAuthRegister = "auth.register";
     public const string EventAuthRegisterResponse = "auth.register_response";
     public const string EventAuthLogin = "auth.login";
+    public const string EventAuthResumeSession = "auth.resume_session";
     public const string EventAuthDevLogin = "auth.dev_login";
     public const string EventAuthLoginResponse = "auth.login_response";
     public const string EventAuthSelectCharacter = "auth.select_character";
@@ -179,6 +186,16 @@ public sealed class AuthClient : IAuthClient
             PhoneCode = (phoneCode ?? string.Empty).Trim(),
         };
         return _eventBus.PublishAsync(EventAuthLogin, req, cancellationToken: ct);
+    }
+
+    /// <inheritdoc />
+    public Task ResumeSessionAsync(string parentSessionToken, CancellationToken ct = default)
+    {
+        var req = new AuthLoginResponse
+        {
+            SessionToken = parentSessionToken?.Trim() ?? string.Empty,
+        };
+        return _eventBus.PublishAsync(EventAuthResumeSession, req, cancellationToken: ct);
     }
 
     /// <inheritdoc />
@@ -309,7 +326,7 @@ public sealed class AuthClient : IAuthClient
         {
             list.Add(new AccountCharacterSummaryProto
             {
-                PlayerId = item.TryGetProperty("playerId", out var pid) ? pid.GetInt32() : 0,
+                PlayerId = item.TryGetProperty("playerId", out var pid) ? pid.GetString() ?? string.Empty : string.Empty,
                 FullName = item.TryGetProperty("fullName", out var name) ? name.GetString() ?? string.Empty : string.Empty,
                 RaceId = item.TryGetProperty("raceId", out var rid) ? rid.GetInt32() : CharacterCreationLogic.RaceIdHuman,
                 ClassId = item.TryGetProperty("classId", out var cid) ? cid.GetInt32() : 1,

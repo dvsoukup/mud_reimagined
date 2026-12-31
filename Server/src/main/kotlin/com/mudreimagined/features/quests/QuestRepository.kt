@@ -6,6 +6,7 @@ import com.mudreimagined.shared.database.DataSourceProvider
 import java.sql.Connection
 import java.sql.Timestamp
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -309,7 +310,7 @@ class PostgresQuestRepository(
     private val realmSchemaResolver: RealmSchemaResolver? = null,
 ) : QuestRepository {
 
-    private fun resolveForPlayer(playerId: Int, explicitSchema: String? = null): String = when {
+    private fun resolveForPlayer(playerId: UUID, explicitSchema: String? = null): String = when {
         !explicitSchema.isNullOrBlank() ->
             realmSchemaResolver?.validateSchemaName(explicitSchema) ?: explicitSchema.trim()
         else -> realmSchemaResolver?.resolveSchemaForPlayer(playerId)
@@ -393,23 +394,23 @@ class PostgresQuestRepository(
     }
 
     override fun getPlayerQuests(playerId: String): List<PlayerQuestProgress> {
-        val numericPlayerId = parseNumericPlayerId(playerId) ?: return emptyList()
+        val playerUuid = parsePlayerUuid(playerId) ?: return emptyList()
         dataSourceProvider.getConnection().use { conn ->
-            return loadPlayerQuests(conn, numericPlayerId, questIdFilter = null)
+            return loadPlayerQuests(conn, playerUuid, questIdFilter = null)
         }
     }
 
     override fun getPlayerQuest(playerId: String, questId: Int): PlayerQuestProgress? {
-        val numericPlayerId = parseNumericPlayerId(playerId) ?: return null
+        val playerUuid = parsePlayerUuid(playerId) ?: return null
         dataSourceProvider.getConnection().use { conn ->
-            return loadPlayerQuests(conn, numericPlayerId, questIdFilter = questId).firstOrNull()
+            return loadPlayerQuests(conn, playerUuid, questIdFilter = questId).firstOrNull()
         }
     }
 
     override fun savePlayerQuest(progress: PlayerQuestProgress) {
-        val numericPlayerId = parseNumericPlayerId(progress.playerId)
-            ?: throw IllegalArgumentException("PostgresQuestRepository requires an integer playerId, got '${progress.playerId}'")
-        val schema = resolveForPlayer(numericPlayerId, progress.realmSchema)
+        val playerUuid = parsePlayerUuid(progress.playerId)
+            ?: throw IllegalArgumentException("PostgresQuestRepository requires a UUID playerId, got '${progress.playerId}'")
+        val schema = resolveForPlayer(playerUuid, progress.realmSchema)
 
         val upsertQuestSql = """
             INSERT INTO $schema.player_quests (player_id, quest_id, status, started_at, completed_at)
@@ -433,7 +434,7 @@ class PostgresQuestRepository(
             conn.autoCommit = false
             try {
                 conn.prepareStatement(upsertQuestSql).use { stmt ->
-                    stmt.setInt(1, numericPlayerId)
+                    stmt.setObject(1, playerUuid)
                     stmt.setInt(2, progress.questId)
                     stmt.setString(3, progress.status.name)
                     stmt.setTimestamp(4, Timestamp.from(Instant.ofEpochMilli(progress.startedAtEpochMs)))
@@ -447,7 +448,7 @@ class PostgresQuestRepository(
 
                 conn.prepareStatement(upsertObjSql).use { stmt ->
                     for (obj in progress.objectives.values) {
-                        stmt.setInt(1, numericPlayerId)
+                        stmt.setObject(1, playerUuid)
                         stmt.setInt(2, progress.questId)
                         stmt.setInt(3, obj.objectiveId)
                         stmt.setInt(4, obj.currentCount)
@@ -467,7 +468,8 @@ class PostgresQuestRepository(
         }
     }
 
-    private fun parseNumericPlayerId(playerId: String): Int? = playerId.toIntOrNull()
+    private fun parsePlayerUuid(playerId: String): UUID? =
+        runCatching { UUID.fromString(playerId.trim()) }.getOrNull()
 
     private fun loadQuestBySql(
         conn: Connection,
@@ -571,7 +573,7 @@ class PostgresQuestRepository(
 
     private fun loadPlayerQuests(
         conn: Connection,
-        playerId: Int,
+        playerId: UUID,
         questIdFilter: Int?,
     ): List<PlayerQuestProgress> {
         val schema = resolveForPlayer(playerId)
@@ -585,7 +587,7 @@ class PostgresQuestRepository(
 
         val result = mutableListOf<PlayerQuestProgress>()
         conn.prepareStatement(sql).use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             if (questIdFilter != null) {
                 stmt.setInt(2, questIdFilter)
             }
@@ -614,7 +616,7 @@ class PostgresQuestRepository(
     private fun loadPlayerObjectives(
         conn: Connection,
         schema: String,
-        playerId: Int,
+        playerId: UUID,
         questId: Int,
     ): Map<Int, PlayerObjectiveProgress> {
         val sql = """
@@ -624,7 +626,7 @@ class PostgresQuestRepository(
         """.trimIndent()
         val map = linkedMapOf<Int, PlayerObjectiveProgress>()
         conn.prepareStatement(sql).use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             stmt.setInt(2, questId)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {

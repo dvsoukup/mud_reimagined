@@ -43,7 +43,7 @@ message SelectCharacterRequest {
   bool lawful = 4;
   PrimaryStatsProto custom_stats = 5;
   CharacterAppearanceProto appearance = 6;
-  int32 existing_player_id = 7;
+  string existing_player_id = 7;
   string first_name = 8;
   string last_name = 9;
   int32 realm_id = 10;
@@ -67,7 +67,7 @@ message AuthLoginRequest {
 
 // Summary of a character belonging to an authenticated account.
 message AccountCharacterSummaryProto {
-  int32 player_id = 1;
+  string player_id = 1;
   string full_name = 2;
   int32 race_id = 3;
   int32 class_id = 4;

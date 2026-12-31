@@ -7,6 +7,7 @@ import com.mudreimagined.features.commands.CommandService
 import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.RoomFormatter
 import com.mudreimagined.features.commands.TerminalEmitter
+import com.mudreimagined.features.messages.MessageFormatter
 import com.mudreimagined.protocol.EnterWorldRequest
 import com.mudreimagined.protocol.MoveRequest
 import com.mudreimagined.protocol.SearchRoomsRequest
@@ -18,6 +19,7 @@ import io.ktor.http.ContentType
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.get
+import java.util.concurrent.ConcurrentHashMap
 
 class WorldNavigationTransport(
     private val navigationService: WorldNavigationService,
@@ -28,6 +30,12 @@ class WorldNavigationTransport(
     private val terminal: TerminalEmitter,
     private val commandService: CommandService? = null,
 ) {
+    private val announcedRealmEntrySessions = ConcurrentHashMap.newKeySet<String>()
+
+    fun clearSession(sessionId: String) {
+        announcedRealmEntrySessions.remove(sessionId)
+    }
+
     fun registerHandlers() {
         messageBus.registerHandler("world.enter") { context, envelope ->
             val request = EnterWorldRequest.parseFrom(envelope.payload)
@@ -40,11 +48,23 @@ class WorldNavigationTransport(
             player.combatTargetInstanceId = null
             player.combatTargetName = ""
             if (oldRoomId != player.roomId) {
-                context.unsubscribe("room:$oldRoomId")
+                context.unsubscribe("room:${player.realmId}:$oldRoomId")
                 publishPlayerRoomEvent(oldRoomId, "departed", player)
             }
-            context.subscribe("room:${player.roomId}")
+            context.subscribe("room:${player.realmId}:${player.roomId}")
             publishPlayerRoomEvent(player.roomId, "appeared", player)
+            if (announcedRealmEntrySessions.add(context.sessionId)) {
+                for (other in characterService.charactersInRealm(player.realmId)) {
+                    if (other.sessionId != player.sessionId) {
+                        terminal.sendLineToSession(
+                            other.sessionId,
+                            "${player.name} has entered the realm!",
+                            MudColorRole.DEFAULT,
+                            "system",
+                        )
+                    }
+                }
+            }
 
             val response = eventEnvelope {
                 type = "world.snapshot"
@@ -117,10 +137,26 @@ class WorldNavigationTransport(
                         terminal.sendLineToSession(player.sessionId, "*Combat Off*", MudColorRole.COMBAT_TOGGLE, "combat")
                     }
                     if (oldRoomId != player.roomId) {
-                        context.unsubscribe("room:$oldRoomId")
+                        context.unsubscribe("room:${player.realmId}:$oldRoomId")
                         publishPlayerRoomEvent(oldRoomId, "departed", player)
-                        context.subscribe("room:${player.roomId}")
+                        if (!player.isSneaking) {
+                            val leaveSegs = MessageFormatter.formatPlayerMoveSegments(player.name, request.direction, entering = false)
+                            for (other in characterService.charactersInRoom(oldRoomId, player.realmId)) {
+                                if (other.sessionId != player.sessionId) {
+                                    terminal.sendToSession(other.sessionId, leaveSegs, category = "room")
+                                }
+                            }
+                        }
+                        context.subscribe("room:${player.realmId}:${player.roomId}")
                         publishPlayerRoomEvent(player.roomId, "appeared", player)
+                        if (!player.isSneaking) {
+                            val enterSegs = MessageFormatter.formatPlayerMoveSegments(player.name, request.direction, entering = true)
+                            for (other in characterService.charactersInRoom(player.roomId, player.realmId)) {
+                                if (other.sessionId != player.sessionId) {
+                                    terminal.sendToSession(other.sessionId, enterSegs, category = "room")
+                                }
+                            }
+                        }
                     }
 
                     val response = eventEnvelope {
@@ -202,7 +238,7 @@ class WorldNavigationTransport(
                 type = "room.actor"
                 this.payload = payload.toByteString()
                 timestampEpochMs = System.currentTimeMillis()
-                scope = "room:$roomId"
+                scope = "room:${player.realmId}:$roomId"
             },
         )
     }

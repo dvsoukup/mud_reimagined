@@ -1,6 +1,7 @@
 package com.mudreimagined.features.authentication
 
 import java.time.Instant
+import java.util.UUID
 
 /**
  * Core player account entity backing email login, 2FA, and up to 20 characters.
@@ -42,7 +43,7 @@ data class TwoFactorSetup(
 data class AccountSession(
     val id: Int,
     val accountId: Int,
-    val playerId: Int?,
+    val playerId: UUID?,
     val sessionToken: String,
     val ipAddress: String?,
     val connectedAt: Instant,
@@ -54,7 +55,7 @@ data class AccountSession(
  * Lightweight character summary displayed on the account character selection screen.
  */
 data class AccountCharacterSummary(
-    val playerId: Int,
+    val playerId: UUID,
     val accountId: Int,
     val firstName: String,
     val lastName: String,

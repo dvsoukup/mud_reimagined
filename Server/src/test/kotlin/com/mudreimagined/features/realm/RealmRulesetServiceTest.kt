@@ -16,6 +16,7 @@ import com.mudreimagined.features.world.navigation.RoomData
 import com.mudreimagined.features.world.navigation.WorldRepository
 import com.mudreimagined.shared.bus.InMemoryMessageBus
 import com.mudreimagined.shared.config.RealmGameplayConfig
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -93,15 +94,16 @@ class RealmRulesetServiceTest {
 
     @Test
     fun `player realm assignment is immutable once assigned`() {
-        val assigned = realmRepo.assignPlayerToRealm(playerId = 42, accountId = 7, realmId = RealmCatalogRepository.REALM_ID_KHAZARAD)
+        val playerUuid = UUID.randomUUID()
+        val assigned = realmRepo.assignPlayerToRealm(playerId = playerUuid, accountId = 7, realmId = RealmCatalogRepository.REALM_ID_KHAZARAD)
         assertTrue(assigned.isSuccess)
-        assertEquals("Khazarad", realmRepo.findPlayerRealm(42)?.name)
+        assertEquals("Khazarad", realmRepo.findPlayerRealm(playerUuid)?.name)
 
         // Idempotent reassignment to same realm succeeds
-        assertTrue(realmRepo.assignPlayerToRealm(42, 7, RealmCatalogRepository.REALM_ID_KHAZARAD).isSuccess)
+        assertTrue(realmRepo.assignPlayerToRealm(playerUuid, 7, RealmCatalogRepository.REALM_ID_KHAZARAD).isSuccess)
 
         // Attempt to switch realm is rejected
-        val switchAttempt = realmRepo.assignPlayerToRealm(42, 7, RealmCatalogRepository.REALM_ID_RHUDUAR)
+        val switchAttempt = realmRepo.assignPlayerToRealm(playerUuid, 7, RealmCatalogRepository.REALM_ID_RHUDUAR)
         assertTrue(switchAttempt.isFailure)
     }
 
@@ -150,21 +152,20 @@ class RealmRulesetServiceTest {
     @Test
     fun `character creation validates first and last name profanity, binds realm permanently, and loads existing character`() {
         val fakePlayerRepo = object : PlayerRepository {
-            private val store = linkedMapOf<Int, PersistedPlayer>()
-            private var seq = 100
-            override fun findById(playerId: Int, realmId: Int?, realmSchema: String?): PersistedPlayer? = store[playerId]
+            private val store = linkedMapOf<UUID, PersistedPlayer>()
+            override fun findById(playerId: UUID, realmId: Int?, realmSchema: String?): PersistedPlayer? = store[playerId]
             override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> =
                 store.values.filter { it.accountId == accountId }
             override fun createPlayer(player: PersistedPlayer, realmId: Int?, realmSchema: String?): Result<PersistedPlayer> {
-                val saved = player.copy(id = ++seq)
+                val saved = player.copy(id = UUID.randomUUID())
                 store[saved.id] = saved
                 return Result.success(saved)
             }
-            override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String, realmSchema: String?) {}
-            override fun upsertCharacteristic(playerId: Int, key: String, value: String, realmSchema: String?) {}
-            override fun upsertStat(playerId: Int, statKey: String, baseValue: Int, realmSchema: String?) {}
-            override fun addKnownSpell(playerId: Int, spellId: Int, realmSchema: String?) {}
-            override fun setCurrency(playerId: Int, currencyType: String, amount: Long, realmSchema: String?) {}
+            override fun upsertSetting(playerId: UUID, key: String, value: String, valueType: String, realmSchema: String?) {}
+            override fun upsertCharacteristic(playerId: UUID, key: String, value: String, realmSchema: String?) {}
+            override fun upsertStat(playerId: UUID, statKey: String, baseValue: Int, realmSchema: String?) {}
+            override fun addKnownSpell(playerId: UUID, spellId: Int, realmSchema: String?) {}
+            override fun setCurrency(playerId: UUID, currencyType: String, amount: Long, realmSchema: String?) {}
         }
 
         val charService = DefaultCharacterService(
@@ -243,8 +244,9 @@ class RealmRulesetServiceTest {
         )
 
         // Player affixed to dynamic realm resolves to realm_valoria
-        dynamicRepo.assignPlayerToRealm(playerId = 777, accountId = 1, realmId = 4).getOrThrow()
-        assertEquals("realm_valoria", resolver.resolveSchemaForPlayer(777))
+        val valoriaPlayerId = UUID.randomUUID()
+        dynamicRepo.assignPlayerToRealm(playerId = valoriaPlayerId, accountId = 1, realmId = 4).getOrThrow()
+        assertEquals("realm_valoria", resolver.resolveSchemaForPlayer(valoriaPlayerId))
 
         // Rejects unsafe SQL injection schema identifiers
         assertFailsWith<IllegalArgumentException> {

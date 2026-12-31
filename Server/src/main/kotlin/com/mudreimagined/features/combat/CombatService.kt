@@ -19,6 +19,7 @@ import com.mudreimagined.features.monsters.MonsterInstance
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.monsters.MonsterSpecialProc
 import com.mudreimagined.features.skills.SkillService
+import com.mudreimagined.features.world.navigation.SafeRoomPolicy
 import com.mudreimagined.features.world.navigation.WorldRepository
 import com.mudreimagined.protocol.combatSwingEvent
 import com.mudreimagined.protocol.eventEnvelope
@@ -116,6 +117,16 @@ class CombatService(
     }
 
     /**
+     * Returns `true` if [player] is currently in active combat (either flagged `inCombat`
+     * or actively targeted by a living monster in their current room).
+     */
+    fun isPlayerInActiveCombat(player: PlayerCharacter): Boolean =
+        player.inCombat ||
+            monsterService.getMonstersInRoom(player.roomId).any { m ->
+                m.isAlive && m.lockedTargetSessionId == player.sessionId
+            }
+
+    /**
      * Engages a living monster in the player's current room using the requested [action].
      */
     suspend fun engageTarget(
@@ -125,6 +136,10 @@ class CombatService(
     ) {
         if (player.isUnconscious) {
             terminal.sendLineToSession(player.sessionId, "You are unconscious and cannot fight!", MudColorRole.COMBAT_HIT, "combat")
+            return
+        }
+        if (SafeRoomPolicy.isSafeRoom(worldRepository, player.roomId)) {
+            terminal.sendLineToSession(player.sessionId, "Combat is not permitted in this safe room.", MudColorRole.COMBAT_HIT, "combat")
             return
         }
 
@@ -206,6 +221,11 @@ class CombatService(
             terminal.sendLineToSession(player.sessionId, reason, MudColorRole.COMBAT_HIT, "combat")
             return RangedAttackResult(executed = false, failureReason = reason)
         }
+        if (SafeRoomPolicy.isSafeRoom(worldRepository, player.roomId)) {
+            val reason = "Combat is not permitted in this safe room."
+            terminal.sendLineToSession(player.sessionId, reason, MudColorRole.COMBAT_HIT, "combat")
+            return RangedAttackResult(executed = false, failureReason = reason)
+        }
 
         val weaponInstance = player.equippedWeapon()
         val weapon = weaponInstance?.template
@@ -220,6 +240,11 @@ class CombatService(
                 executed = false,
                 failureReason = "You cannot shoot in direction '$direction' from here.",
             )
+        if (SafeRoomPolicy.isSafeRoom(worldRepository, targetRoomId)) {
+            val reason = "You cannot attack into a safe room."
+            terminal.sendLineToSession(player.sessionId, reason, MudColorRole.COMBAT_HIT, "combat")
+            return RangedAttackResult(executed = false, roomDistance = roomDistance, failureReason = reason)
+        }
 
         val target = monsterService.findMonsterInRoom(targetRoomId, targetQuery)
         if (target == null || !target.isAlive) {
@@ -448,6 +473,22 @@ class CombatService(
 
         // 2. Per-room interleaved round execution
         for ((roomId, roomPlayers) in playersByRoom) {
+            if (SafeRoomPolicy.isSafeRoom(worldRepository, roomId)) {
+                for (p in roomPlayers) {
+                    if (p.inCombat) {
+                        p.inCombat = false
+                        p.combatTargetInstanceId = null
+                        p.combatTargetName = ""
+                        p.pendingAction = PendingCombatAction.NONE
+                        terminal.sendLineToSession(p.sessionId, "*Combat Off*", MudColorRole.COMBAT_TOGGLE, "combat")
+                        characterService.publishState(p)
+                    }
+                }
+                for (m in monsterService.getMonstersInRoom(roomId)) {
+                    m.lockedTargetSessionId = null
+                }
+                continue
+            }
             val playerPlans = LinkedHashMap<String, PlayerRoundPlan>()
             val monsterPlans = LinkedHashMap<String, MonsterRoundPlan>()
             val plannedCombatants = mutableListOf<PlannedCombatantRound>()
@@ -1093,9 +1134,13 @@ class CombatService(
         if (dir.isNotEmpty()) {
             val matchingExit = room.exits[dir]
                 ?: room.exits.entries.firstOrNull { it.key.equals(dir, ignoreCase = true) }?.value
-            if (matchingExit != null) return matchingExit.targetRoomId
+            if (matchingExit != null && !SafeRoomPolicy.isSafeRoom(worldRepository, matchingExit.targetRoomId)) {
+                return matchingExit.targetRoomId
+            }
         }
-        return room.exits.values.toList().random(rng).targetRoomId
+        val nonSafeExits = room.exits.values.filter { !SafeRoomPolicy.isSafeRoom(worldRepository, it.targetRoomId) }
+        if (nonSafeExits.isEmpty()) return null
+        return nonSafeExits.random(rng).targetRoomId
     }
 
     private suspend fun publishCombatSwing(

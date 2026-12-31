@@ -10,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -30,6 +31,7 @@ class CharacterServiceTest {
         private const val SECOND_SESSION_ID = "char-sess-2"
         private const val CUSTOM_CHARACTER_NAME = "Valen"
         private const val MAGE_CLASS_ID = 2
+        private const val PALADIN_CLASS_ID = 6
         private const val HUMAN_RACE_ID = 1
         private const val TWO_HANDED_AXE_ITEM_ID = 7
         private const val BUCKLER_ITEM_ID = 13
@@ -47,7 +49,7 @@ class CharacterServiceTest {
         private const val EVENT_TIMEOUT_MS = 2_000L
         private const val EXPECTED_INITIAL_RACE_COUNT = 11
         private const val TEST_ACCOUNT_ID = 42
-        private const val PERSISTED_PLAYER_ID = 700
+        private val PERSISTED_PLAYER_ID = UUID.fromString("00000000-0000-0000-0000-000000000700")
     }
 
     /**
@@ -56,7 +58,7 @@ class CharacterServiceTest {
     private class FakePlayerRepository(private val failOnCreate: Boolean = false) : PlayerRepository {
         val createdPlayers = mutableListOf<PersistedPlayer>()
 
-        override fun findById(playerId: Int, realmId: Int?, realmSchema: String?): PersistedPlayer? = createdPlayers.firstOrNull { it.id == playerId }
+        override fun findById(playerId: UUID, realmId: Int?, realmSchema: String?): PersistedPlayer? = createdPlayers.firstOrNull { it.id == playerId }
 
         override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> =
             createdPlayers.filter { it.accountId == accountId }
@@ -65,16 +67,45 @@ class CharacterServiceTest {
             if (failOnCreate) {
                 throw IllegalStateException("Simulated database outage")
             }
-            val saved = player.copy(id = PERSISTED_PLAYER_ID + createdPlayers.size)
+            val assignedId = if (createdPlayers.isEmpty()) PERSISTED_PLAYER_ID else UUID.randomUUID()
+            val saved = player.copy(id = assignedId)
             createdPlayers.add(saved)
             return Result.success(saved)
         }
 
-        override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String, realmSchema: String?) = Unit
-        override fun upsertCharacteristic(playerId: Int, key: String, value: String, realmSchema: String?) = Unit
-        override fun upsertStat(playerId: Int, statKey: String, baseValue: Int, realmSchema: String?) = Unit
-        override fun addKnownSpell(playerId: Int, spellId: Int, realmSchema: String?) = Unit
-        override fun setCurrency(playerId: Int, currencyType: String, amount: Long, realmSchema: String?) = Unit
+        override fun savePlayerRuntimeState(update: PlayerRuntimeStateUpdate, realmSchema: String?) {
+            val idx = createdPlayers.indexOfFirst { it.id == update.playerId }
+            if (idx < 0) return
+            val existing = createdPlayers[idx]
+            createdPlayers[idx] = existing.copy(
+                level = update.level,
+                experience = update.experience,
+                currentHp = update.currentHp,
+                hpRollSum = update.hpRollSum,
+                currentMana = update.currentMana,
+                maxMana = update.maxMana,
+                mapId = update.mapId,
+                roomId = update.roomId,
+                lives = update.lives,
+                characterPoints = update.characterPoints,
+                alignment = update.alignment,
+                kills = update.kills,
+                stats = update.stats,
+                knownSpellIds = update.knownSpellIds,
+                currencies = if (update.totalCopper > 0L) mapOf("copper" to update.totalCopper) else emptyMap(),
+                settings = existing.settings + mapOf(
+                    "last_room_id" to PlayerSetting("last_room_id", "${update.mapId}/${update.roomId}", "string"),
+                    "items_initialized" to PlayerSetting("items_initialized", "true", "boolean"),
+                ),
+                inventoryItems = update.inventoryItems,
+            )
+        }
+
+        override fun upsertSetting(playerId: UUID, key: String, value: String, valueType: String, realmSchema: String?) = Unit
+        override fun upsertCharacteristic(playerId: UUID, key: String, value: String, realmSchema: String?) = Unit
+        override fun upsertStat(playerId: UUID, statKey: String, baseValue: Int, realmSchema: String?) = Unit
+        override fun addKnownSpell(playerId: UUID, spellId: Int, realmSchema: String?) = Unit
+        override fun setCurrency(playerId: UUID, currencyType: String, amount: Long, realmSchema: String?) = Unit
     }
 
     /**
@@ -439,5 +470,52 @@ class CharacterServiceTest {
         val envelope = deferred.await()
         assertEquals(EXPECTED_CHARACTER_STATE_EVENT, envelope.type)
         assertEquals(expectedScope, envelope.scope)
+    }
+
+    /**
+     * Verifies that movement/teleport, HP/Mana, XP, kills, currency, and equipped/unequipped gear
+     * are persisted on state updates and restored faithfully when re-entering the realm.
+     */
+    @Test
+    fun `publishState persists room movement combat xp health and equipment across reload`() = runBlocking {
+        val fakeRepo = FakePlayerRepository()
+        val (service, _) = createService(playerRepository = fakeRepo)
+
+        val created = service.createOrReroll(
+            sessionId = FIRST_SESSION_ID,
+            name = "Aldric",
+            raceId = HUMAN_RACE_ID,
+            classId = PALADIN_CLASS_ID,
+            lawful = true,
+            accountId = 42,
+        )
+        val playerId = created.persistedPlayerId!!
+
+        // Simulate teleporting to another room, combat kills/XP/HP/Mana, gold, and unequipping weapon
+        created.roomId = "2/415"
+        created.experience = 1_250L
+        created.kills = 4
+        created.currentHp = (created.maxHp - 5).coerceAtLeast(1)
+        created.currentMana = (created.maxMana - 3).coerceAtLeast(0)
+        created.totalCopper = 987L
+
+        val initialEquippedWeapon = created.equipped["weapon"]
+        assertNotNull(initialEquippedWeapon)
+        val unequipRes = service.unequipItem(created, initialEquippedWeapon!!.template.name)
+        assertTrue(unequipRes.isSuccess)
+
+        service.publishState(created)
+        service.removeSession(FIRST_SESSION_ID)
+
+        // Reload the character on a fresh session and assert all state was persisted
+        val reloaded = service.loadExistingCharacter("session-relogin", accountId = 42, playerId = playerId).getOrThrow()
+        assertEquals("2/415", reloaded.roomId)
+        assertEquals(1_250L, reloaded.experience)
+        assertEquals(4, reloaded.kills)
+        assertEquals(created.currentHp, reloaded.currentHp)
+        assertEquals(created.currentMana, reloaded.currentMana)
+        assertEquals(987L, reloaded.totalCopper)
+        assertNull(reloaded.equipped["weapon"])
+        assertTrue(reloaded.inventory.any { it.template.id == initialEquippedWeapon.template.id })
     }
 }

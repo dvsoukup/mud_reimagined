@@ -90,10 +90,39 @@ public partial class DioramaWorldController : Node3D
     private DioramaCompassControl _compass = null!;
     private HBoxContainer _topMenuHost = null!;
 
+    // Multi-character live tab shell & per-session fields
+    private bool _isChildTab;
+    private bool _isTabActive = true;
+    private Control? _externalSessionHost;
+    private Control? _externalOverlayHost;
+    private VBoxContainer _sessionRoot = null!;
+    private Control _sessionStack = null!;
+    private Control _overlayThemeRoot = null!;
+    private readonly Dictionary<string, DioramaWorldController> _characterTabControllers = new(StringComparer.OrdinalIgnoreCase);
+    private DioramaWorldController? _activeTabController;
+
+    private event Action<DioramaWorldController, CharacterTabSession>? ChildEnteredRealm;
+    private event Action<DioramaWorldController, string>? ChildEnterFailed;
+    private event Action<string, int, int, int, int, int, string>? ChildVitalsUpdated;
+    private event Action<DioramaWorldController, string, AuthLoginResponse>? ChildLoggedOut;
+    private event Action<AlmanacSearchResponse>? ChildAlmanacResultsReceived;
+
+    private bool _childAwaitingResume;
+    private bool _childAwaitingEntry;
+    private AccountCharacterSummaryProto? _childPendingExisting;
+    private SelectCharacterRequest? _childPendingNewReq;
+    private string _childPendingRealmName = "Silvermere";
+    private int _childPendingRealmId = CharacterCreationLogic.RealmIdSilvermere;
+    private string _childPendingRoomId = DefaultStartRoomId;
+
     // 4 Dedicated MUD Panels + Top Developer Tools Bar (Debug-only) + P0 Overlays + Actor Hover Wheel
     private Control _workspaceRoot = null!;
+    private RealmCharacterTabBar _realmTabBar = null!;
+    private GlobalMenuHub _globalMenuHub = null!;
+    private GlobalUiPreferencesData _globalUiPrefs = new();
     private DashboardGridWorkspace _dashboardGrid = null!;
     private UiPreferencesData _uiPrefs = new();
+    private string _activeCharacterPrefsKey = "";
     private DeveloperToolsBar? _devToolsBar;
     private TopLeftMenuHub _menuHub = null!;
     private InventoryEquipmentPanel _inventoryPanel = null!;
@@ -128,18 +157,32 @@ public partial class DioramaWorldController : Node3D
     private float _time;
     private readonly ClickToFocusTracker _clickFocusTracker = new();
 
+    /// <summary>Configures this controller as a child character tab mounted inside the primary shell's stack.</summary>
+    private void ConfigureAsChildTab(Control sessionHost, Control overlayHost, IObsidianGlassTheme sharedTheme, string serverUrl)
+    {
+        _isChildTab = true;
+        _isTabActive = false;
+        _externalSessionHost = sessionHost;
+        _externalOverlayHost = overlayHost;
+        _uiTheme = sharedTheme;
+        ServerWebSocketUrl = serverUrl;
+    }
+
     public override void _Ready()
     {
-        ConfigureInitialWindowSize();
-        ApplyWindowIcon();
+        if (!_isChildTab)
+        {
+            ConfigureInitialWindowSize();
+            ApplyWindowIcon();
 
-        bool isDebugBuild =
+            bool isDebugBuild =
 #if DEBUG
-            OS.IsDebugBuild();
+                OS.IsDebugBuild();
 #else
-            false;
+                false;
 #endif
-        ServerWebSocketUrl = ServerEndpointResolver.ResolveFromEnvironment(ServerWebSocketUrl, isDebugBuild);
+            ServerWebSocketUrl = ServerEndpointResolver.ResolveFromEnvironment(ServerWebSocketUrl, isDebugBuild);
+        }
 
         _services = ServiceCompositionRoot.Build();
         _webSocket = _services.GetRequiredService<IWebSocketClient>();
@@ -147,7 +190,10 @@ public partial class DioramaWorldController : Node3D
         _gameClient = _services.GetRequiredService<IGameClient>();
         _authClient = _services.GetRequiredService<IAuthClient>();
         _art = _services.GetRequiredService<IArtAssetRegistry>();
-        _uiTheme = _services.GetRequiredService<IObsidianGlassTheme>();
+        if (!_isChildTab)
+        {
+            _uiTheme = _services.GetRequiredService<IObsidianGlassTheme>();
+        }
         _renderer = new DioramaRoomRenderer(_art);
 
         PreloadArt();
@@ -170,10 +216,19 @@ public partial class DioramaWorldController : Node3D
         _gameClient.CombatSwingReceived += swing => _swingQueue.Enqueue(swing);
         _webSocket.Disconnected += reason => _statusQueue.Enqueue($"[color=#f87171]Disconnected: {reason}[/color]");
 
-        // Show only the Login gate on launch; hide world/terminal/character panes until Enter Realm.
-        _authOverlay.Open(AuthOverlayTab.Login, requireAuthentication: true);
-
-        _ = ConnectAndEnterWorldAsync();
+        if (!_isChildTab)
+        {
+            // Show only the Login gate on launch; hide world/terminal/character panes until Enter Realm.
+            _authOverlay.Open(AuthOverlayTab.Login, requireAuthentication: true);
+            _ = ConnectAndEnterWorldAsync();
+        }
+        else
+        {
+            _authClient.LoginResponseReceived += OnChildResumeResponse;
+            _authClient.AuthErrorReceived += OnChildAuthError;
+            _authClient.CharacterEnteredRealm += OnChildCharacterEnteredRealm;
+            SetTabActive(false);
+        }
     }
 
     private static void ConfigureInitialWindowSize()
@@ -258,57 +313,94 @@ public partial class DioramaWorldController : Node3D
 
     private void BuildMultiPaneLayout()
     {
-        // Restore persisted theme & dashboard card layout preferences before building panes
-        _uiPrefs = UiPreferencesStore.Load();
-        if (UiThemeCatalog.TryParsePreset(_uiPrefs.Theme, out var savedPreset))
+        _uiPrefs = new UiPreferencesData();
+        _activeCharacterPrefsKey = "";
+
+        if (!_isChildTab)
         {
-            _uiTheme.SetTheme(savedPreset);
+            // Login, Character Selection, and Character Creation always use the Obsidian Glass theme.
+            // Per-character UI preferences are loaded only once a character enters the realm.
+            _uiTheme.SetTheme(UiThemePreset.ObsidianGlass);
+
+            var canvas = new CanvasLayer();
+            AddChild(canvas);
+
+            // Stage canvas background (tracked for live theme switching)
+            var bgRect = new ColorRect
+            {
+                AnchorRight = 1,
+                AnchorBottom = 1,
+                Color = _uiTheme.ActivePalette.StageBg,
+            };
+            _uiTheme.RegisterStageBackground(bgRect);
+            canvas.AddChild(bgRect);
+
+            // Floating outer margin container (~12px padding around all panes)
+            var outerMargin = new MarginContainer
+            {
+                AnchorRight = 1,
+                AnchorBottom = 1,
+                Visible = false,
+            };
+            _uiTheme.RegisterThemedRoot(outerMargin);
+            _workspaceRoot = outerMargin;
+            outerMargin.AddThemeConstantOverride("margin_left", ObsidianGlassTokens.PaneGutterPx);
+            outerMargin.AddThemeConstantOverride("margin_right", ObsidianGlassTokens.PaneGutterPx);
+            outerMargin.AddThemeConstantOverride("margin_top", ObsidianGlassTokens.PaneGutterPx);
+            outerMargin.AddThemeConstantOverride("margin_bottom", ObsidianGlassTokens.PaneGutterPx);
+            canvas.AddChild(outerMargin);
+
+            // Root vertical layout: Realm/Character Tab Bar + Active Character Session Stack
+            var rootVBox = new VBoxContainer
+            {
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            };
+            rootVBox.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
+            outerMargin.AddChild(rootVBox);
+
+            // Two-tier Realm & Character Tab Bar (with top-right Global icon-only menu button)
+            _globalUiPrefs = UiPreferencesStore.LoadGlobal();
+            _realmTabBar = new RealmCharacterTabBar(_uiTheme);
+            _realmTabBar.ApplyDisplayOptions(_globalUiPrefs.CharacterTabs);
+            _realmTabBar.CharacterTabSelected += OnCharacterTabSelected;
+            _realmTabBar.AddCharacterRequested += OnAddCharacterTabRequested;
+            _realmTabBar.GlobalMenuToggled += () =>
+            {
+                _activeTabController?.CloseMenusForGlobalToggle();
+                _globalMenuHub?.ToggleExpanded();
+            };
+            rootVBox.AddChild(_realmTabBar);
+
+            // Stack hosting one live per-character session view per logged-in tab, mounted inside the Character Card
+            _sessionStack = new Control
+            {
+                Name = "CharacterSessionStack",
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            };
+            _sessionStack.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            _realmTabBar.CharacterContentHost.AddChild(_sessionStack);
         }
 
-        var canvas = new CanvasLayer();
-        AddChild(canvas);
-
-        // Stage canvas background (tracked for live theme switching)
-        var bgRect = new ColorRect
+        // Per-character root container (Settings/Logout Bar + 10x10 Snap-to-Grid Dashboard)
+        _sessionRoot = new VBoxContainer
         {
-            AnchorRight = 1,
-            AnchorBottom = 1,
-            Color = _uiTheme.ActivePalette.StageBg,
-        };
-        _uiTheme.RegisterStageBackground(bgRect);
-        canvas.AddChild(bgRect);
-
-        // Floating outer margin container (~12px padding around all panes)
-        var outerMargin = new MarginContainer
-        {
-            AnchorRight = 1,
-            AnchorBottom = 1,
-            Visible = false,
-        };
-        _uiTheme.RegisterThemedRoot(outerMargin);
-        _workspaceRoot = outerMargin;
-        outerMargin.AddThemeConstantOverride("margin_left", ObsidianGlassTokens.PaneGutterPx);
-        outerMargin.AddThemeConstantOverride("margin_right", ObsidianGlassTokens.PaneGutterPx);
-        outerMargin.AddThemeConstantOverride("margin_top", ObsidianGlassTokens.PaneGutterPx);
-        outerMargin.AddThemeConstantOverride("margin_bottom", ObsidianGlassTokens.PaneGutterPx);
-        canvas.AddChild(outerMargin);
-
-        // Root vertical layout: Top Menu Action Bar + 10x10 Snap-to-Grid Customizable Dashboard
-        var rootVBox = new VBoxContainer
-        {
+            Name = _isChildTab ? "ChildCharacterSessionRoot" : "PrimaryCharacterSessionRoot",
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
         };
-        rootVBox.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
-        outerMargin.AddChild(rootVBox);
+        _sessionRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        _sessionRoot.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
+        (_isChildTab ? _externalSessionHost! : _sessionStack).AddChild(_sessionRoot);
 
-        // Top action strip hosting the expandable Menu, Dev Tools, and Logout buttons
+        // Per-character action strip hosting the expandable Settings, Dev Tools, and Logout buttons
         _topMenuHost = new HBoxContainer
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
         };
         _topMenuHost.AddThemeConstantOverride("separation", 6);
-        rootVBox.AddChild(_topMenuHost);
+        _sessionRoot.AddChild(_topMenuHost);
 
         // Interactive 10x10 Snap-to-Grid Workspace hosting all 5 resizable & repositionable cards
         _dashboardGrid = new DashboardGridWorkspace(_uiTheme)
@@ -317,7 +409,7 @@ public partial class DioramaWorldController : Node3D
         };
         _dashboardGrid.SetLayout(UiPreferencesStore.ExtractValidLayoutOrDefault(_uiPrefs), notify: false);
         _dashboardGrid.LayoutChanged += OnDashboardLayoutChanged;
-        rootVBox.AddChild(_dashboardGrid);
+        _sessionRoot.AddChild(_dashboardGrid);
 
         // =====================================================================
         // CARD 1: 2.5D World Scenery Viewport
@@ -462,35 +554,45 @@ public partial class DioramaWorldController : Node3D
         _conversationPanel.ChatSubmitted += OnChatSubmitted;
         _dashboardGrid.RegisterCard(DashboardGridLayoutLogic.ConversationsCardId, _conversationPanel, _conversationPanel.DragHandleControl);
 
-        // P0 Floating Overlay Layer: Expandable Top-Left Menu Hub (F-038) + Expandable Dev Tools,
-        // Inventory/Equipment (F-014), Shop Vendor (F-015), and Account/Character Creation Overlay (F-004/F-005)
-        var overlayLayer = new CanvasLayer { Layer = 10 };
-        AddChild(overlayLayer);
-
-        var overlayThemeRoot = new Control
+        // P0 Floating Overlay Layer: Expandable Top-Left Settings Hub (F-038) + Expandable Dev Tools,
+        // Inventory/Equipment (F-014), Shop Vendor (F-015), Global Menu Hub, and Auth Overlay (F-004/F-005)
+        if (!_isChildTab)
         {
-            MouseFilter = Control.MouseFilterEnum.Ignore,
-        };
-        _uiTheme.RegisterThemedRoot(overlayThemeRoot);
-        overlayThemeRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        overlayLayer.AddChild(overlayThemeRoot);
+            var overlayLayer = new CanvasLayer { Layer = 10 };
+            AddChild(overlayLayer);
+
+            _overlayThemeRoot = new Control
+            {
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            _uiTheme.RegisterThemedRoot(_overlayThemeRoot);
+            _overlayThemeRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            overlayLayer.AddChild(_overlayThemeRoot);
+        }
+        else
+        {
+            _overlayThemeRoot = _externalOverlayHost!;
+        }
 
         _menuHub = new TopLeftMenuHub { Visible = false };
         _menuHub.MountTopButtonBarInto(_topMenuHost);
         _menuHub.CustomizeUiTab.SetLayoutLocked(_uiPrefs.LayoutLocked);
         _menuHub.CommandRequested += OnTerminalCommandSubmitted;
-        _menuHub.OnAlmanacSearchRequested += req =>
-        {
-            if (_webSocket.IsConnected)
-                _ = _gameClient.SearchAlmanacAsync(req);
-        };
         _menuHub.AutomationProfileChanged += profile => _automationProfile = profile;
         _menuHub.LogoutRequested += OnLogoutToCharacterSelectRequested;
         _authClient.LeftRealmReceived += OnLeftRealmCompleted;
         _menuHub.ThemeSelected += OnUiThemeSelected;
         _menuHub.ResetLayoutRequested += () => _dashboardGrid.ResetToDefaultLayout();
         _menuHub.LayoutLockChanged += OnLayoutLockChanged;
-        overlayThemeRoot.AddChild(_menuHub);
+        if (!_isChildTab)
+        {
+            _menuHub.HubExpandedChanged += expanded =>
+            {
+                if (expanded && _globalMenuHub is not null && _globalMenuHub.IsExpanded)
+                    _globalMenuHub.SetExpanded(false);
+            };
+        }
+        _overlayThemeRoot.AddChild(_menuHub);
 
 #if DEBUG
         if (OS.IsDebugBuild())
@@ -504,25 +606,48 @@ public partial class DioramaWorldController : Node3D
 
         _inventoryPanel = new InventoryEquipmentPanel(_uiTheme) { Visible = false };
         _inventoryPanel.CommandRequested += OnTerminalCommandSubmitted;
-        overlayThemeRoot.AddChild(_inventoryPanel);
+        _overlayThemeRoot.AddChild(_inventoryPanel);
 
         _shopPanel = new ShopVendorPanel(_uiTheme) { Visible = false };
         _shopPanel.CommandRequested += OnTerminalCommandSubmitted;
-        overlayThemeRoot.AddChild(_shopPanel);
+        _overlayThemeRoot.AddChild(_shopPanel);
 
-        _authOverlay = new AuthOverlayPanel(_uiTheme) { Visible = false };
-        _authOverlay.BindAuthClient(_authClient);
-        _authOverlay.OnCharacterEnteredRealmWithRoom += (charName, targetRoomId) =>
+        if (!_isChildTab)
         {
-            _workspaceRoot.Visible = true;
-            _menuHub.Visible = true;
-            _terminalPanel.AppendBbcodeLine($"[color=#4ade80]Entered realm as {MudColorPalette.EscapeBbcode(charName)}.[/color]");
-            if (_webSocket.IsConnected)
+            // Top-right account-wide Global Menu Hub (Atlas + UI tab for Character Tabs customization)
+            _globalMenuHub = new GlobalMenuHub(_uiTheme) { Visible = false };
+            _globalMenuHub.SetAnchorButton(_realmTabBar.GlobalMenuButton);
+            _globalMenuHub.UiTab.SetDisplayOptions(_globalUiPrefs.CharacterTabs);
+            _globalMenuHub.OnAlmanacSearchRequested += req =>
             {
-                _ = _navClient.EnterWorldAsync(string.IsNullOrWhiteSpace(targetRoomId) ? DefaultStartRoomId : targetRoomId);
-            }
-        };
-        overlayThemeRoot.AddChild(_authOverlay);
+                var target = _activeTabController ?? this;
+                if (target._webSocket.IsConnected)
+                    _ = target._gameClient.SearchAlmanacAsync(req);
+            };
+            _globalMenuHub.TabDisplayOptionsChanged += OnCharacterTabDisplayOptionsChanged;
+            _globalMenuHub.ExpandedChanged += expanded => _realmTabBar.SetGlobalMenuOpen(expanded);
+            _overlayThemeRoot.AddChild(_globalMenuHub);
+
+            _authOverlay = new AuthOverlayPanel(_uiTheme) { Visible = false };
+            _authOverlay.BindAuthClient(_authClient);
+            _authOverlay.OnCharacterEnteredRealmSession += session =>
+            {
+                _localPlayerName = session.Name.Trim();
+                _characterTabControllers[session.CharacterKey] = this;
+                _realmTabBar.UpsertCharacterSession(session, activate: true);
+                _workspaceRoot.Visible = true;
+                _globalMenuHub.Visible = true;
+                ActivateCharacterTab(session.CharacterKey);
+                _terminalPanel.AppendBbcodeLine($"[color=#4ade80]Entered {MudColorPalette.EscapeBbcode(session.RealmName)} as {MudColorPalette.EscapeBbcode(session.Name)}.[/color]");
+                if (_webSocket.IsConnected)
+                {
+                    _ = _navClient.EnterWorldAsync(string.IsNullOrWhiteSpace(session.RoomId) ? DefaultStartRoomId : session.RoomId);
+                }
+            };
+            _authOverlay.OnAdditionalExistingCharacterRequested += OnAdditionalExistingCharacterRequested;
+            _authOverlay.OnAdditionalNewCharacterRequested += OnAdditionalNewCharacterRequested;
+            _overlayThemeRoot.AddChild(_authOverlay);
+        }
     }
 
     private void BuildWorldOverlayHud(Control worldPane)
@@ -665,10 +790,303 @@ public partial class DioramaWorldController : Node3D
             _activeTargetName = "";
             _inventoryPanel.Visible = false;
             _shopPanel.Visible = false;
-            _workspaceRoot.Visible = false;
-            _menuHub.Visible = false;
-            _authOverlay.ReturnToCharacterSelect(sendLeaveRealm: false);
+
+            string departingKey = _activeCharacterPrefsKey;
+            if (_isChildTab)
+            {
+                SetTabActive(false);
+                ChildLoggedOut?.Invoke(this, departingKey, response);
+                return;
+            }
+
+            HandleTabLoggedOut(this, departingKey, response);
         }).CallDeferred();
+    }
+
+    private void HandleTabLoggedOut(DioramaWorldController controller, string departingKey, AuthLoginResponse response)
+    {
+        if (!string.IsNullOrEmpty(departingKey))
+        {
+            _characterTabControllers.Remove(departingKey);
+        }
+
+        if (controller._isChildTab)
+        {
+            controller.DisposeChildTab();
+        }
+        else
+        {
+            controller.SetTabActive(false);
+            controller._activeCharacterPrefsKey = "";
+        }
+
+        var nextSession = !string.IsNullOrEmpty(departingKey)
+            ? _realmTabBar.RemoveCharacterSession(departingKey)
+            : null;
+
+        if (nextSession is not null && _characterTabControllers.ContainsKey(nextSession.CharacterKey))
+        {
+            ActivateCharacterTab(nextSession.CharacterKey);
+            return;
+        }
+
+        _activeTabController = null;
+        _workspaceRoot.Visible = false;
+        _menuHub.Visible = false;
+        _globalMenuHub.SetExpanded(false);
+        _globalMenuHub.Visible = false;
+        _activeCharacterPrefsKey = "";
+        // Always return to Obsidian Glass for Character Select, Creation, and Login screens
+        _uiTheme.SetTheme(UiThemePreset.ObsidianGlass);
+        _authOverlay.ReturnToCharacterSelect(sendLeaveRealm: false);
+    }
+
+    private void CloseMenusForGlobalToggle()
+    {
+        if (_menuHub is not null && _menuHub.IsExpanded) _menuHub.SetExpanded(false);
+        if (_menuHub is not null && _menuHub.IsDevToolsExpanded) _menuHub.SetDevToolsExpanded(false);
+    }
+
+    private void SetTabActive(bool active)
+    {
+        _isTabActive = active;
+        if (_sessionRoot is not null && IsInstanceValid(_sessionRoot))
+        {
+            _sessionRoot.Visible = active;
+        }
+        if (_menuHub is not null && IsInstanceValid(_menuHub))
+        {
+            if (!active)
+            {
+                _menuHub.SetExpanded(false);
+                _menuHub.SetDevToolsExpanded(false);
+            }
+            _menuHub.Visible = active;
+        }
+        if (!active)
+        {
+            if (_inventoryPanel is not null && IsInstanceValid(_inventoryPanel)) _inventoryPanel.Visible = false;
+            if (_shopPanel is not null && IsInstanceValid(_shopPanel)) _shopPanel.Visible = false;
+        }
+        if (_worldViewport is not null && IsInstanceValid(_worldViewport))
+        {
+            bool shouldRender = active && (_worldFrame?.Visible ?? true);
+            _worldViewport.RenderTargetUpdateMode = shouldRender
+                ? SubViewport.UpdateMode.Always
+                : SubViewport.UpdateMode.Disabled;
+        }
+    }
+
+    private void ActivateCharacterTab(string characterKey)
+    {
+        if (!_characterTabControllers.TryGetValue(characterKey, out var target))
+        {
+            return;
+        }
+
+        _activeTabController = target;
+        // Hide primary session if it is not the target
+        if (target != this)
+        {
+            SetTabActive(false);
+        }
+
+        foreach (var (key, ctrl) in _characterTabControllers)
+        {
+            bool isTarget = string.Equals(key, characterKey, StringComparison.OrdinalIgnoreCase);
+            ctrl.SetTabActive(isTarget);
+        }
+
+        target.ApplyCharacterUiPreferences(characterKey);
+        _workspaceRoot.Visible = true;
+        _globalMenuHub.Visible = true;
+    }
+
+    private void OnCharacterTabSelected(CharacterTabSession session)
+    {
+        if (session is null) return;
+        // Pure client-side tab switch — zero reconnecting, zero server round-trips.
+        ActivateCharacterTab(session.CharacterKey);
+    }
+
+    private void OnAddCharacterTabRequested()
+    {
+        _activeTabController?.CloseMenusForGlobalToggle();
+        _globalMenuHub?.SetExpanded(false);
+        if (_characterTabControllers.Count > 0)
+        {
+            _authOverlay.OpenForAdditionalCharacter(_characterTabControllers.Keys);
+        }
+        else
+        {
+            _authOverlay.Open(AuthOverlayTab.CharacterCreation, requireAuthentication: false);
+        }
+    }
+
+    private void OnAdditionalExistingCharacterRequested(AccountCharacterSummaryProto chosen)
+    {
+        if (_characterTabControllers.ContainsKey(chosen.FullName))
+        {
+            _authOverlay.CloseAfterAdditionalCharacterEntered();
+            _realmTabBar.Logic.SelectCharacter(chosen.FullName);
+            ActivateCharacterTab(chosen.FullName);
+            return;
+        }
+
+        string token = _authOverlay.SessionToken;
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            _authOverlay.ShowAdditionalCharacterError("Account session token unavailable. Please sign in again.");
+            return;
+        }
+
+        var child = CreateChildTabController();
+        child._childPendingExisting = chosen;
+        child._childPendingRealmId = chosen.RealmId > 0 ? chosen.RealmId : CharacterCreationLogic.RealmIdSilvermere;
+        child._childPendingRealmName = string.IsNullOrWhiteSpace(chosen.RealmName) ? "Silvermere" : chosen.RealmName;
+        child._childPendingRoomId = chosen.MapId > 0 && chosen.RoomId > 0 ? $"{chosen.MapId}/{chosen.RoomId}" : DefaultStartRoomId;
+        _ = child.ConnectAndResumeForChildAsync(token);
+    }
+
+    private void OnAdditionalNewCharacterRequested(SelectCharacterRequest request, string realmName)
+    {
+        string token = _authOverlay.SessionToken;
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            _authOverlay.ShowAdditionalCharacterError("Account session token unavailable. Please sign in again.");
+            return;
+        }
+
+        var child = CreateChildTabController();
+        child._childPendingNewReq = request;
+        child._childPendingRealmId = request.RealmId > 0 ? request.RealmId : CharacterCreationLogic.RealmIdSilvermere;
+        child._childPendingRealmName = string.IsNullOrWhiteSpace(realmName) ? "Silvermere" : realmName;
+        child._childPendingRoomId = "1/1382";
+        _ = child.ConnectAndResumeForChildAsync(token);
+    }
+
+    private DioramaWorldController CreateChildTabController()
+    {
+        var child = new DioramaWorldController();
+        child.ConfigureAsChildTab(_sessionStack, _overlayThemeRoot, _uiTheme, ServerWebSocketUrl);
+        child.ChildEnteredRealm += (c, session) =>
+        {
+            Callable.From(() =>
+            {
+                _authOverlay.CloseAfterAdditionalCharacterEntered();
+                c._localPlayerName = session.Name.Trim();
+                _characterTabControllers[session.CharacterKey] = c;
+                _realmTabBar.UpsertCharacterSession(session, activate: true);
+                ActivateCharacterTab(session.CharacterKey);
+                c._terminalPanel.AppendBbcodeLine($"[color=#4ade80]Entered {MudColorPalette.EscapeBbcode(session.RealmName)} as {MudColorPalette.EscapeBbcode(session.Name)}.[/color]");
+                if (c._webSocket.IsConnected)
+                {
+                    _ = c._navClient.EnterWorldAsync(string.IsNullOrWhiteSpace(session.RoomId) ? DefaultStartRoomId : session.RoomId);
+                }
+            }).CallDeferred();
+        };
+        child.ChildEnterFailed += (c, err) =>
+        {
+            Callable.From(() =>
+            {
+                _authOverlay.ShowAdditionalCharacterError(err);
+                c.DisposeChildTab();
+            }).CallDeferred();
+        };
+        child.ChildVitalsUpdated += (key, hp, maxHp, mp, maxMp, level, cls) =>
+        {
+            _realmTabBar.UpdateCharacterVitals(key, hp, maxHp, mp, maxMp, level, cls);
+        };
+        child.ChildLoggedOut += HandleTabLoggedOut;
+        child.ChildAlmanacResultsReceived += res => _globalMenuHub?.ApplyAlmanacSearchResults(res);
+
+        AddChild(child);
+        return child;
+    }
+
+    private async Task ConnectAndResumeForChildAsync(string parentSessionToken)
+    {
+        try
+        {
+            _childAwaitingResume = true;
+            _childAwaitingEntry = false;
+            await _webSocket.ConnectAsync(new Uri(ServerWebSocketUrl));
+            await _authClient.ResumeSessionAsync(parentSessionToken);
+        }
+        catch (Exception ex)
+        {
+            _childAwaitingResume = false;
+            ChildEnterFailed?.Invoke(this, $"Could not connect new character tab: {ex.Message}");
+        }
+    }
+
+    private void OnChildResumeResponse(AuthLoginResponse response)
+    {
+        if (!_childAwaitingResume) return;
+        _childAwaitingResume = false;
+        if (!response.Success)
+        {
+            ChildEnterFailed?.Invoke(this, string.IsNullOrWhiteSpace(response.ErrorMessage) ? "Failed to resume account session." : response.ErrorMessage);
+            return;
+        }
+
+        _childAwaitingEntry = true;
+        if (_childPendingExisting is not null)
+        {
+            _ = _authClient.SelectExistingCharacterAsync(_childPendingExisting);
+        }
+        else if (_childPendingNewReq is not null)
+        {
+            _ = _authClient.SelectCharacterAsync(_childPendingNewReq);
+        }
+    }
+
+    private void OnChildAuthError(AuthLoginResponse response)
+    {
+        if (!_childAwaitingResume && !_childAwaitingEntry) return;
+        _childAwaitingResume = false;
+        _childAwaitingEntry = false;
+        ChildEnterFailed?.Invoke(this, string.IsNullOrWhiteSpace(response.ErrorMessage) ? "Failed to enter realm." : response.ErrorMessage);
+    }
+
+    private void OnChildCharacterEnteredRealm(CharacterStateEvent evt)
+    {
+        if (!_childAwaitingEntry) return;
+        _childAwaitingEntry = false;
+
+        string charName = evt.Name?.Trim() ?? "Hero";
+        _localPlayerName = charName;
+        var session = new CharacterTabSession
+        {
+            CharacterKey = charName,
+            Name = charName,
+            RealmId = _childPendingRealmId,
+            RealmName = _childPendingRealmName,
+            ClassName = evt.ClassName ?? "",
+            Level = Math.Max(1, evt.Level),
+            CurrentHp = evt.CurrentHp,
+            MaxHp = Math.Max(1, evt.MaxHp),
+            CurrentMp = evt.CurrentMana,
+            MaxMp = Math.Max(0, evt.MaxMana),
+            RoomId = _childPendingRoomId,
+        };
+        ChildEnteredRealm?.Invoke(this, session);
+    }
+
+    private void DisposeChildTab()
+    {
+        if (_sessionRoot is not null && IsInstanceValid(_sessionRoot)) _sessionRoot.QueueFree();
+        if (_menuHub is not null && IsInstanceValid(_menuHub)) _menuHub.QueueFree();
+        if (_inventoryPanel is not null && IsInstanceValid(_inventoryPanel)) _inventoryPanel.QueueFree();
+        if (_shopPanel is not null && IsInstanceValid(_shopPanel)) _shopPanel.QueueFree();
+        QueueFree();
+    }
+
+    private void OnCharacterTabDisplayOptionsChanged(CharacterTabDisplayOptions options)
+    {
+        _globalUiPrefs.CharacterTabs = options.Clone();
+        _realmTabBar.ApplyDisplayOptions(_globalUiPrefs.CharacterTabs);
+        UiPreferencesStore.SaveGlobal(_globalUiPrefs);
     }
 
     private void OnTerminalCommandSubmitted(string rawCommand)
@@ -746,7 +1164,7 @@ public partial class DioramaWorldController : Node3D
         _playerPos = new Vector3(0, AvatarGroundY, 0);
         _glideProgress = 1f;
 
-        _renderer.RenderSnapshot(_worldRoot, snapshot, center);
+        _renderer.RenderSnapshot(_worldRoot, snapshot, center, _localPlayerName);
         ApplyBiomeMood(center);
         UpdateHudForRoom(snapshot, center);
         _mapPanel.UpdateSnapshot(snapshot);
@@ -787,7 +1205,15 @@ public partial class DioramaWorldController : Node3D
         if (actor.Action.Equals("appeared", StringComparison.OrdinalIgnoreCase))
         {
             _renderer.SpawnLiveActor(_worldRoot, _currentRoom, actor);
-            if (actor.ActorType.Equals("monster", StringComparison.OrdinalIgnoreCase) &&
+            if (actor.ActorType.Equals("player", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(actor.Name) &&
+                    !_currentRoom.PlayerNames.Any(n => n.Equals(actor.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _currentRoom.PlayerNames.Add(actor.Name);
+                }
+            }
+            else if (actor.ActorType.Equals("monster", StringComparison.OrdinalIgnoreCase) &&
                 !_currentRoom.Entities.Any(e => e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase)))
             {
                 _currentRoom.Entities.Add(new RoomEntityProto
@@ -808,6 +1234,16 @@ public partial class DioramaWorldController : Node3D
                  actor.Action.Equals("died", StringComparison.OrdinalIgnoreCase))
         {
             _renderer.RemoveLiveActor(actor.InstanceId, actor.Name);
+            if (actor.ActorType.Equals("player", StringComparison.OrdinalIgnoreCase))
+            {
+                for (int i = _currentRoom.PlayerNames.Count - 1; i >= 0; i--)
+                {
+                    if (_currentRoom.PlayerNames[i].Equals(actor.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _currentRoom.PlayerNames.RemoveAt(i);
+                    }
+                }
+            }
             var removedProto = _currentRoom.Entities.FirstOrDefault(e =>
                 (!string.IsNullOrEmpty(actor.InstanceId) && e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase)) ||
                 e.Name.Equals(actor.Name, StringComparison.OrdinalIgnoreCase));
@@ -950,23 +1386,46 @@ public partial class DioramaWorldController : Node3D
         _searchResultsBar.AddChild(closeBtn);
     }
 
+    private void ApplyCharacterUiPreferences(string characterName)
+    {
+        _activeCharacterPrefsKey = characterName?.Trim() ?? "";
+        _uiPrefs = UiPreferencesStore.LoadForCharacter(_activeCharacterPrefsKey);
+        var targetPreset = UiThemeCatalog.TryParsePreset(_uiPrefs.Theme, out var parsed)
+            ? parsed
+            : UiThemePreset.ObsidianGlass;
+
+        _uiTheme.SetTheme(targetPreset);
+        _dashboardGrid.IsLocked = _uiPrefs.LayoutLocked;
+        _menuHub.CustomizeUiTab.SetLayoutLocked(_uiPrefs.LayoutLocked);
+        _dashboardGrid.SetLayout(UiPreferencesStore.ExtractValidLayoutOrDefault(_uiPrefs), notify: false);
+    }
+
     private void OnUiThemeSelected(UiThemePreset preset)
     {
         _uiPrefs.Theme = preset.ToString();
-        UiPreferencesStore.Save(_uiPrefs);
+        if (!string.IsNullOrEmpty(_activeCharacterPrefsKey))
+        {
+            UiPreferencesStore.SaveForCharacter(_activeCharacterPrefsKey, _uiPrefs);
+        }
     }
 
     private void OnLayoutLockChanged(bool locked)
     {
         _dashboardGrid.IsLocked = locked;
         _uiPrefs.LayoutLocked = locked;
-        UiPreferencesStore.Save(_uiPrefs);
+        if (!string.IsNullOrEmpty(_activeCharacterPrefsKey))
+        {
+            UiPreferencesStore.SaveForCharacter(_activeCharacterPrefsKey, _uiPrefs);
+        }
     }
 
     private void OnDashboardLayoutChanged(IReadOnlyDictionary<string, DashboardCardRect> layout)
     {
         _uiPrefs.Cards = UiPreferencesStore.ToDtos(layout);
-        UiPreferencesStore.Save(_uiPrefs);
+        if (!string.IsNullOrEmpty(_activeCharacterPrefsKey))
+        {
+            UiPreferencesStore.SaveForCharacter(_activeCharacterPrefsKey, _uiPrefs);
+        }
     }
 
     private void ToggleWorldView()
@@ -985,6 +1444,7 @@ public partial class DioramaWorldController : Node3D
 
     private bool IsPointerOverOverlayUi(Vector2 globalPos) =>
         (_menuHub is not null && _menuHub.IsPointInsideInteractiveUi(globalPos)) ||
+        (_globalMenuHub is not null && _globalMenuHub.IsPointInsideInteractiveUi(globalPos)) ||
         (_inventoryPanel is not null && _inventoryPanel.Visible && _inventoryPanel.GetGlobalRect().HasPoint(globalPos)) ||
         (_shopPanel is not null && _shopPanel.Visible && _shopPanel.GetGlobalRect().HasPoint(globalPos)) ||
         (_authOverlay is not null && _authOverlay.Visible && _authOverlay.GetGlobalRect().HasPoint(globalPos));
@@ -992,6 +1452,7 @@ public partial class DioramaWorldController : Node3D
     private bool AnyTextInputHasFocus() =>
         (_devToolsBar is not null && _devToolsBar.HasInputFocus) ||
         (_menuHub is not null && _menuHub.HasAnyInputFocus()) ||
+        (_globalMenuHub is not null && _globalMenuHub.HasAnyInputFocus()) ||
         (_jumpInput is not null && _jumpInput.HasFocus()) ||
         (_terminalPanel is not null && _terminalPanel.HasInputFocus) ||
         (_conversationPanel is not null && _conversationPanel.HasInputFocus);
@@ -999,6 +1460,7 @@ public partial class DioramaWorldController : Node3D
     private bool IsAnyPopupMenuVisible() =>
         (_devToolsBar is not null && _devToolsBar.IsAnyMenuPopupVisible) ||
         (_menuHub is not null && _menuHub.IsAnyPopupVisible()) ||
+        (_globalMenuHub is not null && _globalMenuHub.IsAnyPopupVisible()) ||
         (_conversationPanel is not null && _conversationPanel.IsChannelPopupVisible);
 
     private void HandleAutoFocusPointerEvent(InputEvent @event)
@@ -1063,6 +1525,11 @@ public partial class DioramaWorldController : Node3D
 
     public override void _Input(InputEvent @event)
     {
+        if (!_isTabActive)
+        {
+            return;
+        }
+
         HandleAutoFocusPointerEvent(@event);
 
         if (@event is InputEventKey key)
@@ -1073,6 +1540,7 @@ public partial class DioramaWorldController : Node3D
                 {
                     _devToolsBar?.ReleaseInputFocus();
                     _menuHub?.ReleaseAllInputFocus();
+                    _globalMenuHub?.ReleaseAllInputFocus();
                     _jumpInput?.ReleaseFocus();
                     _terminalPanel?.ReleaseInputFocus();
                     _conversationPanel?.ReleaseInputFocus();
@@ -1095,7 +1563,7 @@ public partial class DioramaWorldController : Node3D
                     case Key.Space:  TryStep("U", silentIfNoExit: false); break;
                     case Key.Shift:  TryStep("D", silentIfNoExit: false); break;
                     case Key.X:
-                        if (_webSocket.IsConnected && _workspaceRoot.Visible)
+                        if (_webSocket.IsConnected && _isTabActive && (_isChildTab || _workspaceRoot.Visible))
                         {
                             _ = _gameClient.SendCommandAsync("x");
                         }
@@ -1180,8 +1648,13 @@ public partial class DioramaWorldController : Node3D
 
         while (_charStateQueue.TryDequeue(out var charState))
         {
+            bool localNameChanged = string.IsNullOrEmpty(_localPlayerName) && !string.IsNullOrWhiteSpace(charState.Name);
             _lastCharState = charState;
             _localPlayerName = charState.Name;
+            if (localNameChanged)
+            {
+                _renderer.RemoveLiveActor("", _localPlayerName);
+            }
             _statsPanel.ApplyState(charState);
             _menuHub.ApplyCharacterState(charState);
             _inventoryPanel.ApplyCharacterState(charState);
@@ -1190,6 +1663,28 @@ public partial class DioramaWorldController : Node3D
             _conversationPanel.SetLocalPlayerName(charState.Name);
             _playerAvatar.UpdateIdentity(charState.Name, charState.Level);
             _playerAvatar.SetHealth(charState.CurrentHp, charState.MaxHp, animateTrail: true);
+            if (_isChildTab)
+            {
+                ChildVitalsUpdated?.Invoke(
+                    charState.Name,
+                    charState.CurrentHp,
+                    charState.MaxHp,
+                    charState.CurrentMana,
+                    charState.MaxMana,
+                    charState.Level,
+                    charState.ClassName);
+            }
+            else
+            {
+                _realmTabBar.UpdateCharacterVitals(
+                    charState.Name,
+                    charState.CurrentHp,
+                    charState.MaxHp,
+                    charState.CurrentMana,
+                    charState.MaxMana,
+                    charState.Level,
+                    charState.ClassName);
+            }
             _activeTargetInstanceId = charState.InCombat ? charState.CombatTargetInstanceId : "";
             _activeTargetName = charState.InCombat ? charState.CombatTargetName : "";
             RefreshTargetHighlights();
@@ -1199,7 +1694,12 @@ public partial class DioramaWorldController : Node3D
             _statsPanel.ApplyPartyState(partyEvt);
 
         while (_almanacQueue.TryDequeue(out var almanacRes))
-            _menuHub.ApplyAlmanacSearchResults(almanacRes);
+        {
+            if (_isChildTab)
+                ChildAlmanacResultsReceived?.Invoke(almanacRes);
+            else
+                _globalMenuHub.ApplyAlmanacSearchResults(almanacRes);
+        }
 
         while (_globalMapQueue.TryDequeue(out var globalMap))
         {

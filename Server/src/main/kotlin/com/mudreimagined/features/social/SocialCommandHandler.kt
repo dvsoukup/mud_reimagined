@@ -9,6 +9,7 @@ import com.mudreimagined.features.social.gang.GangService
 import com.mudreimagined.features.social.party.PartyRank
 import com.mudreimagined.features.social.party.PartyService
 import com.mudreimagined.features.social.who.WhoAndXpRateService
+import com.mudreimagined.features.social.who.WhoFormatter
 
 /**
  * Clean command handler for all Wave 3 Social features — Parties (F-029), Gangs (F-031),
@@ -386,21 +387,7 @@ class SocialCommandHandler(
         } else {
             whoAndXpRateService.getRealmWhoList()
         }
-        val heading = if (isMapLocal) {
-            "=== Adventurers on Current Map (${entries.size}) ==="
-        } else {
-            "=== Adventurers in the Realm (${entries.size}) ==="
-        }
-        terminal.sendLineToSession(player.sessionId, heading, MudColorRole.ROOM_NAME, SYSTEM_CATEGORY)
-        for (entry in entries) {
-            val gangTag = entry.gangName?.let { " <$it>" } ?: ""
-            terminal.sendLineToSession(
-                player.sessionId,
-                "  ${entry.name}$gangTag — Lv ${entry.level} ${entry.raceName} ${entry.className} (${entry.title}) [${entry.roomName}]",
-                MudColorRole.ALSO_HERE_PLAYER,
-                SYSTEM_CATEGORY,
-            )
-        }
+        WhoFormatter.emitWhoList(terminal, player.sessionId, entries, SYSTEM_CATEGORY)
     }
 
     /**

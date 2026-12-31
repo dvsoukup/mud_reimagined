@@ -13,6 +13,79 @@ public sealed class UiPreferencesData
     public List<DashboardCardRectDto>? Cards { get; set; }
 }
 
+/// <summary>
+/// Configurable display options for the Realm &amp; Character tab bar.
+/// Supports Condensed (no HP/MP bars) vs Expanded (HP/MP bars visible) presets
+/// plus granular toggles for Name, Level, Class, HP/MP bars, and HP/MP numbers.
+/// </summary>
+public sealed class CharacterTabDisplayOptions
+{
+    public bool ExpandedMode { get; set; } = true;
+    public bool ShowName { get; set; } = true;
+    public bool ShowLevel { get; set; } = true;
+    public bool ShowClass { get; set; } = false;
+    public bool ShowHpMpBars { get; set; } = true;
+    public bool ShowHpMpNumbers { get; set; } = true;
+
+    public CharacterTabDisplayOptions Clone() => new()
+    {
+        ExpandedMode = ExpandedMode,
+        ShowName = ShowName,
+        ShowLevel = ShowLevel,
+        ShowClass = ShowClass,
+        ShowHpMpBars = ShowHpMpBars,
+        ShowHpMpNumbers = ShowHpMpNumbers,
+    };
+
+    public void ApplyPreset(bool expanded)
+    {
+        ExpandedMode = expanded;
+        ShowHpMpBars = expanded;
+        ShowHpMpNumbers = expanded;
+        if (!ShowName && !ShowLevel && !ShowClass)
+        {
+            ShowName = true;
+        }
+    }
+
+    public static CharacterTabDisplayOptions CreateExpanded() => new()
+    {
+        ExpandedMode = true,
+        ShowName = true,
+        ShowLevel = true,
+        ShowClass = false,
+        ShowHpMpBars = true,
+        ShowHpMpNumbers = true,
+    };
+
+    public static CharacterTabDisplayOptions CreateCondensed() => new()
+    {
+        ExpandedMode = false,
+        ShowName = true,
+        ShowLevel = false,
+        ShowClass = false,
+        ShowHpMpBars = false,
+        ShowHpMpNumbers = false,
+    };
+}
+
+/// <summary>
+/// Account-wide / global UI preferences independent of any individual character.
+/// </summary>
+public sealed class GlobalUiPreferencesData
+{
+    public CharacterTabDisplayOptions CharacterTabs { get; set; } = CharacterTabDisplayOptions.CreateExpanded();
+}
+
+/// <summary>
+/// Root container storing global UI preferences and per-character UI preferences keyed by character name.
+/// </summary>
+public sealed class UiPreferencesFile
+{
+    public GlobalUiPreferencesData Global { get; set; } = new();
+    public Dictionary<string, UiPreferencesData> Characters { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
 public sealed class DashboardCardRectDto
 {
     public string CardId { get; set; } = "";
@@ -23,7 +96,7 @@ public sealed class DashboardCardRectDto
 }
 
 /// <summary>
-/// Persists and restores user UI theme and customizable card grid layout preferences as JSON.
+/// Persists and restores per-character UI theme and customizable card grid layout preferences as JSON.
 /// </summary>
 public static class UiPreferencesStore
 {
@@ -36,6 +109,46 @@ public static class UiPreferencesStore
     };
 
     public static string ResolveDefaultFilePath() => ProjectSettings.GlobalizePath(DefaultGodotPath);
+
+    /// <summary>Loads account-wide / global UI preferences (such as character tab display options).</summary>
+    public static GlobalUiPreferencesData LoadGlobal(string? filePath = null)
+    {
+        var file = LoadAll(filePath);
+        return file.Global ?? new GlobalUiPreferencesData();
+    }
+
+    /// <summary>Saves account-wide / global UI preferences without altering per-character settings.</summary>
+    public static void SaveGlobal(GlobalUiPreferencesData data, string? filePath = null)
+    {
+        var file = LoadAll(filePath);
+        file.Global = data ?? new GlobalUiPreferencesData();
+        SaveAll(file, filePath);
+    }
+
+    /// <summary>Loads the saved UI preferences for a specific character (defaulting to Obsidian Glass &amp; default layout).</summary>
+    public static UiPreferencesData LoadForCharacter(string characterKey, string? filePath = null)
+    {
+        string normalizedKey = NormalizeKey(characterKey);
+        if (string.IsNullOrEmpty(normalizedKey)) return new UiPreferencesData();
+
+        var file = LoadAll(filePath);
+        if (file.Characters.TryGetValue(normalizedKey, out var prefs) && prefs is not null)
+        {
+            return prefs;
+        }
+        return new UiPreferencesData();
+    }
+
+    /// <summary>Saves the UI preferences for a specific character without altering other characters' settings.</summary>
+    public static void SaveForCharacter(string characterKey, UiPreferencesData data, string? filePath = null)
+    {
+        string normalizedKey = NormalizeKey(characterKey);
+        if (string.IsNullOrEmpty(normalizedKey)) return;
+
+        var file = LoadAll(filePath);
+        file.Characters[normalizedKey] = data;
+        SaveAll(file, filePath);
+    }
 
     public static UiPreferencesData Load(string? filePath = null)
     {
@@ -73,6 +186,55 @@ public static class UiPreferencesStore
             // Ignore disk errors in sandboxed/read-only environments.
         }
     }
+
+    private static UiPreferencesFile LoadAll(string? filePath)
+    {
+        string path = filePath ?? ResolveDefaultFilePath();
+        try
+        {
+            if (File.Exists(path))
+            {
+                string json = File.ReadAllText(path);
+                var parsed = JsonSerializer.Deserialize<UiPreferencesFile>(json, JsonOptions);
+                if (parsed is not null && (parsed.Characters is not null || parsed.Global is not null))
+                {
+                    return new UiPreferencesFile
+                    {
+                        Global = parsed.Global ?? new GlobalUiPreferencesData(),
+                        Characters = parsed.Characters is not null
+                            ? new Dictionary<string, UiPreferencesData>(parsed.Characters, StringComparer.OrdinalIgnoreCase)
+                            : new Dictionary<string, UiPreferencesData>(StringComparer.OrdinalIgnoreCase),
+                    };
+                }
+            }
+        }
+        catch
+        {
+            // Ignore malformed or legacy single-profile files; fresh per-character map will be created.
+        }
+        return new UiPreferencesFile();
+    }
+
+    private static void SaveAll(UiPreferencesFile file, string? filePath)
+    {
+        string path = filePath ?? ResolveDefaultFilePath();
+        try
+        {
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            File.WriteAllText(path, JsonSerializer.Serialize(file, JsonOptions));
+        }
+        catch
+        {
+            // Ignore disk errors in sandboxed/read-only environments.
+        }
+    }
+
+    private static string NormalizeKey(string? characterKey) =>
+        string.IsNullOrWhiteSpace(characterKey) ? "" : characterKey.Trim();
 
     public static Dictionary<string, DashboardCardRect> ExtractValidLayoutOrDefault(UiPreferencesData data)
     {

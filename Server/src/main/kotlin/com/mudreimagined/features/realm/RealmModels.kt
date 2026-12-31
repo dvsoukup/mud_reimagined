@@ -1,5 +1,7 @@
 package com.mudreimagined.features.realm
 
+import java.util.UUID
+
 /**
  * Configuration options controlling fresh realm generation (F-036.1).
  *
@@ -155,7 +157,7 @@ data class RealmGenerationReport(
  * Records a player diverted to the nearest valid graveyard during a live content update (F-036.3).
  */
 data class PlayerDiversion(
-    val playerId: Int,
+    val playerId: UUID,
     val playerName: String,
     val previousMapId: Int,
     val previousRoomId: Int,
@@ -177,7 +179,7 @@ enum class ItemReconciliationAction {
  * Records a single item reconciliation adjustment made during a live content update (F-036.3).
  */
 data class ItemReconciliationEntry(
-    val playerId: Int?,
+    val playerId: UUID?,
     val itemStateId: Int,
     val itemTypeId: Int,
     val itemName: String,

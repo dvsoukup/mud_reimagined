@@ -4,6 +4,7 @@ import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.magic.ActiveSpellEffect
 import com.mudreimagined.features.magic.MagerySchool
 import com.mudreimagined.features.realm.RealmCatalogRepository
+import java.util.UUID
 import com.mudreimagined.features.realm.RealmSchemaResolver
 import java.util.concurrent.ConcurrentHashMap
 
@@ -168,7 +169,7 @@ class PlayerCharacter(
     var deathRoomId: String = "1/1382",
     var appearance: CharacterAppearance = CharacterAppearance(),
     var accountId: Int? = null,
-    var persistedPlayerId: Int? = null,
+    var persistedPlayerId: UUID? = null,
     var realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
     var realmName: String = DEFAULT_REALM_NAME,
     var realmSchema: String = RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA,

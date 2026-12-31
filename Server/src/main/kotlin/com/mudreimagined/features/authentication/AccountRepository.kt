@@ -5,6 +5,7 @@ import org.postgresql.util.PSQLException
 import java.sql.ResultSet
 import java.sql.Types
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -29,10 +30,11 @@ interface AccountRepository {
     fun countCharacters(accountId: Int): Int
     fun listCharacters(accountId: Int): List<AccountCharacterSummary>
     fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession
-    fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession>
+    fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession>
     fun leaveRealm(sessionToken: String)
     fun disconnectSession(sessionToken: String)
     fun findActiveRealmSession(accountId: Int): AccountSession?
+    fun findActiveSessionByPlayerId(playerId: UUID): AccountSession?
     fun findSessionByToken(sessionToken: String): AccountSession?
 }
 
@@ -208,7 +210,7 @@ class PostgresAccountRepository(
                         while (rs.next()) {
                             result.add(
                                 AccountCharacterSummary(
-                                    playerId = rs.getInt("id"),
+                                    playerId = rs.getObject("id", UUID::class.java),
                                     accountId = rs.getInt("account_id"),
                                     firstName = rs.getString("first_name") ?: "",
                                     lastName = rs.getString("last_name") ?: "",
@@ -248,7 +250,7 @@ class PostgresAccountRepository(
         }
     }
 
-    override fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession> {
+    override fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession> {
         val sql = """
             UPDATE global.account_sessions
             SET player_id = ?, last_activity_at = now()
@@ -258,7 +260,7 @@ class PostgresAccountRepository(
         return try {
             dataSourceProvider.getConnection().use { conn ->
                 conn.prepareStatement(sql).use { stmt ->
-                    stmt.setInt(1, playerId)
+                    stmt.setObject(1, playerId)
                     stmt.setString(2, sessionToken)
                     stmt.setInt(3, accountId)
                     stmt.executeQuery().use { rs ->
@@ -273,7 +275,7 @@ class PostgresAccountRepository(
         } catch (ex: PSQLException) {
             when (ex.sqlState) {
                 SQL_STATE_UNIQUE_VIOLATION -> Result.failure(
-                    IllegalStateException("Account already has a character logged into the realm."),
+                    IllegalStateException("Character $playerId is already logged into the realm."),
                 )
                 SQL_STATE_FOREIGN_KEY_VIOLATION -> Result.failure(
                     IllegalArgumentException("Character $playerId does not belong to account $accountId."),
@@ -327,6 +329,23 @@ class PostgresAccountRepository(
         }
     }
 
+    override fun findActiveSessionByPlayerId(playerId: UUID): AccountSession? {
+        val sql = """
+            SELECT id, account_id, player_id, session_token, ip_address, connected_at, last_activity_at, disconnected_at
+            FROM global.account_sessions
+            WHERE player_id = ? AND disconnected_at IS NULL
+            LIMIT 1
+        """.trimIndent()
+        dataSourceProvider.getConnection().use { conn ->
+            conn.prepareStatement(sql).use { stmt ->
+                stmt.setObject(1, playerId)
+                stmt.executeQuery().use { rs ->
+                    return if (rs.next()) mapSession(rs) else null
+                }
+            }
+        }
+    }
+
     override fun findSessionByToken(sessionToken: String): AccountSession? {
         val sql = """
             SELECT id, account_id, player_id, session_token, ip_address, connected_at, last_activity_at, disconnected_at
@@ -366,7 +385,7 @@ class PostgresAccountRepository(
     }
 
     private fun mapSession(rs: ResultSet): AccountSession {
-        val pid = rs.getObject("player_id") as? Int
+        val pid = rs.getObject("player_id", UUID::class.java)
         return AccountSession(
             id = rs.getInt("id"),
             accountId = rs.getInt("account_id"),
@@ -503,21 +522,20 @@ class InMemoryAccountRepository : AccountRepository {
         return session
     }
 
-    override fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession> {
+    override fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession> {
         synchronized(sessionsByToken) {
             val session = sessionsByToken[sessionToken]
             if (session == null || session.accountId != accountId || session.disconnectedAt != null) {
                 return Result.failure(IllegalStateException("Active session not found for account."))
             }
-            val activeOther = sessionsByToken.values.firstOrNull {
-                it.accountId == accountId &&
-                    it.disconnectedAt == null &&
-                    it.playerId != null &&
+            val activeSamePlayer = sessionsByToken.values.firstOrNull {
+                it.disconnectedAt == null &&
+                    it.playerId == playerId &&
                     it.sessionToken != sessionToken
             }
-            if (activeOther != null) {
+            if (activeSamePlayer != null) {
                 return Result.failure(
-                    IllegalStateException("Account already has a character logged into the realm."),
+                    IllegalStateException("Character $playerId is already logged into the realm."),
                 )
             }
             val ownedCharacters = charactersByAccountId[accountId]
@@ -556,6 +574,11 @@ class InMemoryAccountRepository : AccountRepository {
     override fun findActiveRealmSession(accountId: Int): AccountSession? =
         sessionsByToken.values.firstOrNull {
             it.accountId == accountId && it.disconnectedAt == null && it.playerId != null
+        }
+
+    override fun findActiveSessionByPlayerId(playerId: UUID): AccountSession? =
+        sessionsByToken.values.firstOrNull {
+            it.playerId == playerId && it.disconnectedAt == null
         }
 
     override fun findSessionByToken(sessionToken: String): AccountSession? =

@@ -34,6 +34,10 @@ data class WhoEntry(
     val mapNumber: Int,
     val roomName: String,
     val biome: String,
+    val evilPoints: Int = 0,
+    val isLawful: Boolean = false,
+    val inCombat: Boolean = false,
+    val isLinkdead: Boolean = false,
 )
 
 /**
@@ -188,6 +192,10 @@ class WhoAndXpRateService(
             mapNumber = mapNumber,
             roomName = room?.name ?: player.roomId,
             biome = room?.biome ?: DEFAULT_BIOME,
+            evilPoints = player.evilPoints,
+            isLawful = player.isLawful,
+            inCombat = player.inCombat,
+            isLinkdead = player.isLinkdead,
         )
     }
 

@@ -14,6 +14,7 @@ import com.mudreimagined.features.messages.InMemoryMessageCatalogRepository
 import com.mudreimagined.features.messages.MessageCatalogRepository
 import com.mudreimagined.features.messages.MessageFormatter
 import com.mudreimagined.features.reputation.ReputationService
+import com.mudreimagined.features.world.navigation.SafeRoomPolicy
 import com.mudreimagined.features.world.navigation.WorldRepository
 import com.mudreimagined.protocol.combatSwingEvent
 import com.mudreimagined.protocol.eventEnvelope
@@ -103,6 +104,7 @@ class MonsterAiService(
         rng: Random = Random,
     ): List<MonsterInstance> {
         if (player.isDead) return emptyList()
+        if (SafeRoomPolicy.isSafeRoom(worldRepository, roomId)) return emptyList()
         val monsters = monsterService.getMonstersInRoom(roomId)
         if (monsters.isEmpty()) return emptyList()
 
@@ -187,6 +189,7 @@ class MonsterAiService(
     ): List<MonsterInstance> {
         if (player.isSneaking || fromRoomId == toRoomId) return emptyList()
         val destRoom = worldRepository.getRoom(toRoomId) ?: return emptyList()
+        if (SafeRoomPolicy.isSafeRoom(destRoom)) return emptyList()
         val chasers = monsterService.getMonstersInRoom(fromRoomId).filter { m ->
             m.isAlive &&
                 !m.isStationary &&
@@ -243,7 +246,8 @@ class MonsterAiService(
             val currentRoom = worldRepository.getRoom(monster.roomId) ?: continue
             val homeMap = worldRepository.getRoom(monster.homeRoomId)?.mapNumber ?: currentRoom.mapNumber
             val validExits = currentRoom.exits.entries.filter { (_, ex) ->
-                ex.targetMapNumber == homeMap && worldRepository.getRoom(ex.targetRoomId) != null
+                val targetRoom = worldRepository.getRoom(ex.targetRoomId)
+                ex.targetMapNumber == homeMap && targetRoom != null && !SafeRoomPolicy.isSafeRoom(targetRoom)
             }
             if (validExits.isEmpty()) continue
 
@@ -528,8 +532,8 @@ class MonsterAiService(
                 scope = "room:$fromRoomId"
             },
         )
-        val leaveMsg = MessageFormatter.formatMonsterMove(messageCatalog, monster.templateId, monster.name, direction, entering = false)
-        terminal.sendToRoom(fromRoomId, listOf(leaveMsg to MudColorRole.DEFAULT), category = "room")
+        val leaveSegments = MessageFormatter.formatMonsterMoveSegments(messageCatalog, monster.templateId, monster.name, direction, entering = false)
+        terminal.sendToRoom(fromRoomId, leaveSegments, category = "room")
 
         val appearPayload = roomActorEvent {
             roomId = toRoomId
@@ -553,8 +557,7 @@ class MonsterAiService(
                 scope = "room:$toRoomId"
             },
         )
-        val enterMsg = MessageFormatter.formatMonsterMove(messageCatalog, monster.templateId, monster.name, direction, entering = true)
-        val role = if (monster.hostile) MudColorRole.MONSTER_HOSTILE else MudColorRole.MONSTER_PEACEFUL
-        terminal.sendToRoom(toRoomId, listOf(enterMsg to role), category = "room")
+        val enterSegments = MessageFormatter.formatMonsterMoveSegments(messageCatalog, monster.templateId, monster.name, direction, entering = true)
+        terminal.sendToRoom(toRoomId, enterSegments, category = "room")
     }
 }

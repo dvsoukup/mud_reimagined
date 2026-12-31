@@ -43,7 +43,7 @@ val gameEngineModule = module {
     single { RealmLogoutService(get(), get()) }
     single { MonsterService(get(), get(), get(), get()) }
     single { MonsterAiService(get(), get(), get(), get(), get(), get(), get(), get()) }
-    single { SpellService(get(), get(), get(), get(), get(), get()) }
+    single { SpellService(get(), get(), get(), get(), get(), get(), getOrNull()) }
     single<CorpseRepository> { InMemoryCorpseRepository() }
     single { InterleavedRoundScheduler() }
     single { CorpseService(get(), get(), get(), get(), realmRulesetService = getOrNull()) }

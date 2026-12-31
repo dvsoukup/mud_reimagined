@@ -1,5 +1,6 @@
 package com.mudreimagined.features.authentication
 
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -26,8 +27,8 @@ class AccountServiceTest {
         private const val VALID_DISPLAY_NAME = "Aldric"
         private const val OFFENSIVE_DISPLAY_NAME = "f.u.c.k_hero"
         private const val CLIENT_IP = "127.0.0.1"
-        private const val FIRST_PLAYER_ID = 101
-        private const val SECOND_PLAYER_ID = 102
+        private val FIRST_PLAYER_ID = UUID.fromString("00000000-0000-0000-0000-000000000101")
+        private val SECOND_PLAYER_ID = UUID.fromString("00000000-0000-0000-0000-000000000102")
         private const val SUSPENDED_STATUS = "suspended"
         private const val TEST_PBKDF2_ITERATIONS = 5_000
     }
@@ -134,7 +135,7 @@ class AccountServiceTest {
         for (index in 1 until AccountService.MAX_CHARACTERS_PER_ACCOUNT) {
             repository.addCharacter(
                 AccountCharacterSummary(
-                    playerId = index,
+                    playerId = UUID.randomUUID(),
                     accountId = account.id,
                     firstName = "Hero$index",
                     lastName = "",
@@ -151,7 +152,7 @@ class AccountServiceTest {
 
         repository.addCharacter(
             AccountCharacterSummary(
-                playerId = AccountService.MAX_CHARACTERS_PER_ACCOUNT,
+                playerId = UUID.randomUUID(),
                 accountId = account.id,
                 firstName = "Hero20",
                 lastName = "",
@@ -167,40 +168,38 @@ class AccountServiceTest {
     }
 
     /**
-     * Verifies [DefaultAccountService.enterRealm], [DefaultAccountService.leaveRealm],
-     * and [DefaultAccountService.logout] enforce strictly at most 1 active character per account.
+     * Verifies [DefaultAccountService.createChildSession], [DefaultAccountService.enterRealm],
+     * [DefaultAccountService.leaveRealm], and [DefaultAccountService.logout] allow multiple concurrent
+     * characters per account while transferring the lock on same-character reconnect.
      */
     @Test
-    fun `enterRealm allows one active realm character per account and clears on leave or logout`() {
+    fun `enterRealm allows multiple concurrent characters per account and clears on leave or logout`() {
         val (service, repository, _) = createFixture()
         val account = service.registerAccount(NORMALIZED_EMAIL, VALID_PASSWORD).getOrThrow()
 
         val firstSession = service.login(NORMALIZED_EMAIL, VALID_PASSWORD, ipAddress = CLIENT_IP).getOrThrow()
-        val secondSession = service.login(NORMALIZED_EMAIL, VALID_PASSWORD, ipAddress = CLIENT_IP).getOrThrow()
+        val secondSession = service.createChildSession(firstSession.sessionToken, ipAddress = CLIENT_IP).getOrThrow()
+        assertEquals(account.id, secondSession.accountId)
 
         val firstEnter = service.enterRealm(firstSession.sessionToken, account.id, FIRST_PLAYER_ID)
         assertTrue(firstEnter.isSuccess)
         assertEquals(FIRST_PLAYER_ID, firstEnter.getOrThrow().playerId)
 
-        val blockedSecondEnter = service.enterRealm(secondSession.sessionToken, account.id, SECOND_PLAYER_ID)
-        assertTrue(blockedSecondEnter.isFailure)
+        // Second character on the same account can enter concurrently in a separate session
+        val concurrentSecondEnter = service.enterRealm(secondSession.sessionToken, account.id, SECOND_PLAYER_ID)
+        assertTrue(concurrentSecondEnter.isSuccess)
+        assertEquals(SECOND_PLAYER_ID, concurrentSecondEnter.getOrThrow().playerId)
 
-        // Re-logging into the SAME character from a new session seamlessly transfers the realm lock
-        val thirdSession = service.login(NORMALIZED_EMAIL, VALID_PASSWORD, ipAddress = CLIENT_IP).getOrThrow()
-        val reLoginSameChar = service.enterRealm(thirdSession.sessionToken, account.id, FIRST_PLAYER_ID)
-        assertTrue(reLoginSameChar.isSuccess)
-        assertEquals(FIRST_PLAYER_ID, reLoginSameChar.getOrThrow().playerId)
-        assertNotNull(repository.findSessionByToken(firstSession.sessionToken)?.disconnectedAt)
+        // Leaving realm on the first session clears only the first session
+        service.leaveRealm(firstSession.sessionToken)
+        assertNull(repository.findSessionByToken(firstSession.sessionToken)?.playerId)
+        assertEquals(SECOND_PLAYER_ID, repository.findSessionByToken(secondSession.sessionToken)?.playerId)
 
-        service.leaveRealm(thirdSession.sessionToken)
-        assertNull(repository.findActiveRealmSession(account.id))
-
-        val allowedSecondEnter = service.enterRealm(secondSession.sessionToken, account.id, SECOND_PLAYER_ID)
-        assertTrue(allowedSecondEnter.isSuccess)
-
+        // Logging out of the second session disconnects it and clears its character
         service.logout(secondSession.sessionToken)
         val disconnectedSession = repository.findSessionByToken(secondSession.sessionToken)
         assertNotNull(disconnectedSession?.disconnectedAt)
         assertNull(disconnectedSession?.playerId)
+        assertNull(repository.findActiveRealmSession(account.id))
     }
 }

@@ -96,6 +96,7 @@ class DefaultStateSnapshotService(
             for (player in activePlayers) {
                 val playerId = player.persistedPlayerId ?: continue
                 val schema = player.realmSchema
+                characterService.persistPlayerState(player)
                 playerRepository.setCurrency(playerId, CURRENCY_COPPER, player.totalCopper, realmSchema = schema)
                 playerRepository.upsertSetting(playerId, SETTING_LAST_ROOM_ID, player.roomId, SETTING_TYPE_STRING, realmSchema = schema)
                 playerRepository.upsertSetting(playerId, SETTING_LAST_SNAPSHOT_MS, now.toString(), SETTING_TYPE_LONG, realmSchema = schema)

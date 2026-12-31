@@ -534,6 +534,7 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
 
         theme.SetColor("font_color", "Label", _palette.TextMain);
         theme.SetColor("default_color", "RichTextLabel", _palette.TextMain);
+        theme.SetStylebox("focus", "RichTextLabel", new StyleBoxEmpty());
         theme.SetColor("font_color", "CheckBox", _palette.TextMain);
         theme.SetColor("font_hover_color", "CheckBox", _palette.TextMain);
         theme.SetColor("font_pressed_color", "CheckBox", _palette.AccentPrimary);

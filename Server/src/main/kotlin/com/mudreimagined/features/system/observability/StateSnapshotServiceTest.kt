@@ -8,6 +8,7 @@ import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.magic.InMemorySpellCatalogRepository
 import com.mudreimagined.shared.bus.InMemoryMessageBus
 import com.mudreimagined.shared.config.RealmGameplayConfig
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -21,7 +22,7 @@ class StateSnapshotServiceTest {
 
     companion object {
         private const val SAMPLE_EPOCH_MS = 1_700_000_123_000L
-        private const val PERSISTED_PLAYER_ID = 42
+        private val PERSISTED_PLAYER_ID = UUID.fromString("00000000-0000-0000-0000-000000000042")
         private const val PLAYER_COPPER = 987L
         private const val PLAYER_ROOM_ID = "1/1400"
     }
@@ -32,24 +33,24 @@ class StateSnapshotServiceTest {
     private class FakePlayerRepository(
         private val shouldFail: Boolean = false,
     ) : PlayerRepository {
-        val savedCurrencies = mutableListOf<Triple<Int, String, Long>>()
-        val savedSettings = mutableListOf<Triple<Int, String, String>>()
+        val savedCurrencies = mutableListOf<Triple<UUID, String, Long>>()
+        val savedSettings = mutableListOf<Triple<UUID, String, String>>()
 
-        override fun findById(playerId: Int, realmId: Int?, realmSchema: String?): PersistedPlayer? = null
+        override fun findById(playerId: UUID, realmId: Int?, realmSchema: String?): PersistedPlayer? = null
         override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> = emptyList()
         override fun createPlayer(player: PersistedPlayer, realmId: Int?, realmSchema: String?): Result<PersistedPlayer> =
             Result.failure(UnsupportedOperationException("Not used in snapshot test"))
 
-        override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String, realmSchema: String?) {
+        override fun upsertSetting(playerId: UUID, key: String, value: String, valueType: String, realmSchema: String?) {
             if (shouldFail) throw IllegalStateException("Simulated database unavailable")
             savedSettings.add(Triple(playerId, key, value))
         }
 
-        override fun upsertCharacteristic(playerId: Int, key: String, value: String, realmSchema: String?) = Unit
-        override fun upsertStat(playerId: Int, statKey: String, baseValue: Int, realmSchema: String?) = Unit
-        override fun addKnownSpell(playerId: Int, spellId: Int, realmSchema: String?) = Unit
+        override fun upsertCharacteristic(playerId: UUID, key: String, value: String, realmSchema: String?) = Unit
+        override fun upsertStat(playerId: UUID, statKey: String, baseValue: Int, realmSchema: String?) = Unit
+        override fun addKnownSpell(playerId: UUID, spellId: Int, realmSchema: String?) = Unit
 
-        override fun setCurrency(playerId: Int, currencyType: String, amount: Long, realmSchema: String?) {
+        override fun setCurrency(playerId: UUID, currencyType: String, amount: Long, realmSchema: String?) {
             if (shouldFail) throw IllegalStateException("Simulated database unavailable")
             savedCurrencies.add(Triple(playerId, currencyType, amount))
         }

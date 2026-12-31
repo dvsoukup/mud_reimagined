@@ -4,6 +4,7 @@ import com.mudreimagined.features.realm.RealmSchemaResolver
 import com.mudreimagined.shared.database.DataSourceProvider
 import org.postgresql.util.PSQLException
 import java.sql.Connection
+import java.util.UUID
 
 data class PlayerSetting(
     val key: String,
@@ -17,8 +18,36 @@ data class GrantedAbility(
     val abilityValue: Int,
 )
 
+data class PersistedInventoryItem(
+    val itemTemplateId: Int,
+    val usesLeft: Int,
+    val wornSlot: String? = null,
+)
+
+data class PlayerRuntimeStateUpdate(
+    val playerId: UUID,
+    val level: Int,
+    val experience: Long,
+    val currentHp: Int,
+    val hpRollSum: Int,
+    val currentMana: Int,
+    val maxMana: Int,
+    val mapId: Int,
+    val roomId: Int,
+    val lives: Int,
+    val characterPoints: Int,
+    val alignment: Float,
+    val kills: Int,
+    val pvpDeaths: Int,
+    val pvpScore: Int,
+    val totalCopper: Long,
+    val stats: Map<String, Int>,
+    val knownSpellIds: Set<Int>,
+    val inventoryItems: List<PersistedInventoryItem>,
+)
+
 data class PersistedPlayer(
-    val id: Int,
+    val id: UUID,
     val accountId: Int,
     val firstName: String,
     val lastName: String,
@@ -49,19 +78,21 @@ data class PersistedPlayer(
     val knownSpellIds: Set<Int>,
     val grantedAbilities: List<GrantedAbility>,
     val currencies: Map<String, Long>,
-    val ignoredPlayerIds: Set<Int>,
+    val ignoredPlayerIds: Set<UUID>,
     val realmSchema: String? = null,
+    val inventoryItems: List<PersistedInventoryItem> = emptyList(),
 )
 
 interface PlayerRepository {
-    fun findById(playerId: Int, realmId: Int? = null, realmSchema: String? = null): PersistedPlayer?
+    fun findById(playerId: UUID, realmId: Int? = null, realmSchema: String? = null): PersistedPlayer?
     fun findByAccountId(accountId: Int, realmId: Int? = null, realmSchema: String? = null): List<PersistedPlayer>
     fun createPlayer(player: PersistedPlayer, realmId: Int? = null, realmSchema: String? = null): Result<PersistedPlayer>
-    fun upsertSetting(playerId: Int, key: String, value: String, valueType: String = "string", realmSchema: String? = null)
-    fun upsertCharacteristic(playerId: Int, key: String, value: String, realmSchema: String? = null)
-    fun upsertStat(playerId: Int, statKey: String, baseValue: Int, realmSchema: String? = null)
-    fun addKnownSpell(playerId: Int, spellId: Int, realmSchema: String? = null)
-    fun setCurrency(playerId: Int, currencyType: String, amount: Long, realmSchema: String? = null)
+    fun savePlayerRuntimeState(update: PlayerRuntimeStateUpdate, realmSchema: String? = null) {}
+    fun upsertSetting(playerId: UUID, key: String, value: String, valueType: String = "string", realmSchema: String? = null)
+    fun upsertCharacteristic(playerId: UUID, key: String, value: String, realmSchema: String? = null)
+    fun upsertStat(playerId: UUID, statKey: String, baseValue: Int, realmSchema: String? = null)
+    fun addKnownSpell(playerId: UUID, spellId: Int, realmSchema: String? = null)
+    fun setCurrency(playerId: UUID, currencyType: String, amount: Long, realmSchema: String? = null)
 }
 
 class PostgresPlayerRepository(
@@ -77,7 +108,7 @@ class PostgresPlayerRepository(
                 }
             }
 
-    private fun resolveForPlayer(playerId: Int, explicitSchema: String? = null): String = when {
+    private fun resolveForPlayer(playerId: UUID, explicitSchema: String? = null): String = when {
         !explicitSchema.isNullOrBlank() -> validateExplicitSchema(explicitSchema)
         else -> realmSchemaResolver?.resolveSchemaForPlayer(playerId)
             ?: RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA
@@ -90,7 +121,7 @@ class PostgresPlayerRepository(
         else -> RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA
     }
 
-    override fun findById(playerId: Int, realmId: Int?, realmSchema: String?): PersistedPlayer? {
+    override fun findById(playerId: UUID, realmId: Int?, realmSchema: String?): PersistedPlayer? {
         val schema = when {
             !realmSchema.isNullOrBlank() -> validateExplicitSchema(realmSchema)
             realmId != null -> resolveForRealm(realmId)
@@ -110,11 +141,11 @@ class PostgresPlayerRepository(
         val players = mutableListOf<PersistedPlayer>()
         dataSourceProvider.getConnection().use { conn ->
             for (schema in schemas) {
-                val ids = mutableListOf<Int>()
+                val ids = mutableListOf<UUID>()
                 conn.prepareStatement("SELECT id FROM $schema.players WHERE account_id = ? ORDER BY id").use { stmt ->
                     stmt.setInt(1, accountId)
                     stmt.executeQuery().use { rs ->
-                        while (rs.next()) ids.add(rs.getInt("id"))
+                        while (rs.next()) ids.add(rs.getObject("id", UUID::class.java))
                     }
                 }
                 players.addAll(ids.mapNotNull { loadPlayer(conn, schema, it) })
@@ -168,7 +199,7 @@ class PostgresPlayerRepository(
                         stmt.setBoolean(24, player.sysPowers)
                         stmt.executeQuery().use { rs ->
                             rs.next()
-                            rs.getInt("id")
+                            rs.getObject("id", UUID::class.java)
                         }
                     }
 
@@ -177,7 +208,7 @@ class PostgresPlayerRepository(
                             "INSERT INTO $schema.player_stats (player_id, stat_key, base_value) VALUES (?, ?, ?)"
                         ).use { stmt ->
                             for ((k, v) in player.stats) {
-                                stmt.setInt(1, newId)
+                                stmt.setObject(1, newId)
                                 stmt.setString(2, k)
                                 stmt.setInt(3, v)
                                 stmt.addBatch()
@@ -191,7 +222,7 @@ class PostgresPlayerRepository(
                             "INSERT INTO $schema.player_characteristics (player_id, characteristic_key, characteristic_value) VALUES (?, ?, ?)"
                         ).use { stmt ->
                             for ((k, v) in player.characteristics) {
-                                stmt.setInt(1, newId)
+                                stmt.setObject(1, newId)
                                 stmt.setString(2, k)
                                 stmt.setString(3, v)
                                 stmt.addBatch()
@@ -205,7 +236,7 @@ class PostgresPlayerRepository(
                             "INSERT INTO $schema.player_settings (player_id, setting_key, setting_value, value_type) VALUES (?, ?, ?, ?)"
                         ).use { stmt ->
                             for (setting in player.settings.values) {
-                                stmt.setInt(1, newId)
+                                stmt.setObject(1, newId)
                                 stmt.setString(2, setting.key)
                                 stmt.setString(3, setting.value)
                                 stmt.setString(4, setting.valueType)
@@ -220,7 +251,7 @@ class PostgresPlayerRepository(
                             "INSERT INTO $schema.player_spells (player_id, spell_id) VALUES (?, ?) ON CONFLICT DO NOTHING"
                         ).use { stmt ->
                             for (spellId in player.knownSpellIds) {
-                                stmt.setInt(1, newId)
+                                stmt.setObject(1, newId)
                                 stmt.setInt(2, spellId)
                                 stmt.addBatch()
                             }
@@ -233,7 +264,7 @@ class PostgresPlayerRepository(
                             "INSERT INTO $schema.player_granted_abilities (player_id, ability_id, ability_value) VALUES (?, ?, ?)"
                         ).use { stmt ->
                             for (ab in player.grantedAbilities) {
-                                stmt.setInt(1, newId)
+                                stmt.setObject(1, newId)
                                 stmt.setInt(2, ab.abilityId)
                                 stmt.setInt(3, ab.abilityValue)
                                 stmt.addBatch()
@@ -248,7 +279,7 @@ class PostgresPlayerRepository(
                         ).use { stmt ->
                             for ((currency, amount) in player.currencies) {
                                 if (amount > 0L) {
-                                    stmt.setInt(1, newId)
+                                    stmt.setObject(1, newId)
                                     stmt.setString(2, currency)
                                     stmt.setLong(3, amount)
                                     stmt.addBatch()
@@ -276,7 +307,192 @@ class PostgresPlayerRepository(
         }
     }
 
-    override fun upsertSetting(playerId: Int, key: String, value: String, valueType: String, realmSchema: String?) {
+    override fun savePlayerRuntimeState(update: PlayerRuntimeStateUpdate, realmSchema: String?) {
+        val schema = resolveForPlayer(update.playerId, realmSchema)
+        dataSourceProvider.getConnection().use { conn ->
+            val prevAutoCommit = conn.autoCommit
+            conn.autoCommit = false
+            try {
+                // 1. Core player state (room, level, XP, HP/Mana, lives, CP, alignment, kills)
+                val updateCoreSql = """
+                    UPDATE $schema.players
+                    SET level = ?,
+                        experience = ?,
+                        current_hp = ?,
+                        hp_roll_sum = ?,
+                        current_mana = ?,
+                        max_mana = ?,
+                        map_id = ?,
+                        room_id = ?,
+                        lives = ?,
+                        character_points = ?,
+                        alignment = ?,
+                        kills = ?,
+                        pvp_deaths = ?,
+                        pvp_score = ?,
+                        updated_at = now()
+                    WHERE id = ?
+                """.trimIndent()
+                conn.prepareStatement(updateCoreSql).use { stmt ->
+                    stmt.setInt(1, update.level)
+                    stmt.setLong(2, update.experience)
+                    stmt.setInt(3, update.currentHp)
+                    stmt.setInt(4, update.hpRollSum)
+                    stmt.setInt(5, update.currentMana)
+                    stmt.setInt(6, update.maxMana)
+                    stmt.setInt(7, update.mapId)
+                    stmt.setInt(8, update.roomId)
+                    stmt.setInt(9, update.lives)
+                    stmt.setInt(10, update.characterPoints)
+                    stmt.setFloat(11, update.alignment)
+                    stmt.setInt(12, update.kills)
+                    stmt.setInt(13, update.pvpDeaths)
+                    stmt.setInt(14, update.pvpScore)
+                    stmt.setObject(15, update.playerId)
+                    stmt.executeUpdate()
+                }
+
+                // 2. Carried copper currency
+                if (update.totalCopper <= 0L) {
+                    conn.prepareStatement(
+                        "DELETE FROM $schema.player_currencies WHERE player_id = ? AND currency_type = 'copper'"
+                    ).use { stmt ->
+                        stmt.setObject(1, update.playerId)
+                        stmt.executeUpdate()
+                    }
+                } else {
+                    conn.prepareStatement(
+                        """
+                        INSERT INTO $schema.player_currencies (player_id, currency_type, amount)
+                        VALUES (?, 'copper', ?)
+                        ON CONFLICT (player_id, currency_type)
+                        DO UPDATE SET amount = EXCLUDED.amount
+                        """.trimIndent()
+                    ).use { stmt ->
+                        stmt.setObject(1, update.playerId)
+                        stmt.setLong(2, update.totalCopper)
+                        stmt.executeUpdate()
+                    }
+                }
+
+                // 3. Base stats
+                if (update.stats.isNotEmpty()) {
+                    conn.prepareStatement(
+                        """
+                        INSERT INTO $schema.player_stats (player_id, stat_key, base_value)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT (player_id, stat_key)
+                        DO UPDATE SET base_value = EXCLUDED.base_value
+                        """.trimIndent()
+                    ).use { stmt ->
+                        for ((k, v) in update.stats) {
+                            stmt.setObject(1, update.playerId)
+                            stmt.setString(2, k)
+                            stmt.setInt(3, v)
+                            stmt.addBatch()
+                        }
+                        stmt.executeBatch()
+                    }
+                }
+
+                // 4. Known spells
+                if (update.knownSpellIds.isNotEmpty()) {
+                    conn.prepareStatement(
+                        "INSERT INTO $schema.player_spells (player_id, spell_id) VALUES (?, ?) ON CONFLICT DO NOTHING"
+                    ).use { stmt ->
+                        for (spellId in update.knownSpellIds) {
+                            stmt.setObject(1, update.playerId)
+                            stmt.setInt(2, spellId)
+                            stmt.addBatch()
+                        }
+                        stmt.executeBatch()
+                    }
+                }
+
+                // 5. Inventory & worn equipment (replace player's owned items + worn slots atomically)
+                conn.prepareStatement("DELETE FROM $schema.player_worn_items WHERE player_id = ?").use { stmt ->
+                    stmt.setObject(1, update.playerId)
+                    stmt.executeUpdate()
+                }
+                conn.prepareStatement(
+                    "DELETE FROM $schema.items WHERE location_type = 'PLAYER_INVENTORY'::global.item_location_type AND location_id = ?"
+                ).use { stmt ->
+                    stmt.setString(1, update.playerId.toString())
+                    stmt.executeUpdate()
+                }
+
+                if (update.inventoryItems.isNotEmpty()) {
+                    val insertItemSql = """
+                        INSERT INTO $schema.items (
+                            item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
+                        )
+                        VALUES (?, ?, 'PLAYER_INVENTORY'::global.item_location_type, ?, ?, false)
+                        RETURNING id
+                    """.trimIndent()
+                    val insertWornSql =
+                        "INSERT INTO $schema.player_worn_items (player_id, item_id, wear_slot) VALUES (?, ?, ?)"
+
+                    conn.prepareStatement(insertItemSql).use { itemStmt ->
+                        conn.prepareStatement(insertWornSql).use { wornStmt ->
+                            var hasWorn = false
+                            for (item in update.inventoryItems) {
+                                itemStmt.setInt(1, item.itemTemplateId)
+                                itemStmt.setInt(2, item.usesLeft)
+                                itemStmt.setString(3, update.playerId.toString())
+                                itemStmt.setObject(4, update.playerId)
+                                val insertedItemId = itemStmt.executeQuery().use { rs ->
+                                    rs.next()
+                                    rs.getInt("id")
+                                }
+                                if (!item.wornSlot.isNullOrBlank()) {
+                                    wornStmt.setObject(1, update.playerId)
+                                    wornStmt.setInt(2, insertedItemId)
+                                    wornStmt.setString(3, item.wornSlot)
+                                    wornStmt.addBatch()
+                                    hasWorn = true
+                                }
+                            }
+                            if (hasWorn) {
+                                wornStmt.executeBatch()
+                            }
+                        }
+                    }
+                }
+
+                // 6. Persist last_room_id and items_initialized markers
+                val settingSql = """
+                    INSERT INTO $schema.player_settings (player_id, setting_key, setting_value, value_type)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT (player_id, setting_key)
+                    DO UPDATE SET setting_value = EXCLUDED.setting_value, value_type = EXCLUDED.value_type
+                """.trimIndent()
+                conn.prepareStatement(settingSql).use { stmt ->
+                    stmt.setObject(1, update.playerId)
+                    stmt.setString(2, "last_room_id")
+                    stmt.setString(3, "${update.mapId}/${update.roomId}")
+                    stmt.setString(4, "string")
+                    stmt.addBatch()
+
+                    stmt.setObject(1, update.playerId)
+                    stmt.setString(2, "items_initialized")
+                    stmt.setString(3, "true")
+                    stmt.setString(4, "boolean")
+                    stmt.addBatch()
+
+                    stmt.executeBatch()
+                }
+
+                conn.commit()
+            } catch (ex: Exception) {
+                conn.rollback()
+                throw ex
+            } finally {
+                conn.autoCommit = prevAutoCommit
+            }
+        }
+    }
+
+    override fun upsertSetting(playerId: UUID, key: String, value: String, valueType: String, realmSchema: String?) {
         val schema = resolveForPlayer(playerId, realmSchema)
         val sql = """
             INSERT INTO $schema.player_settings (player_id, setting_key, setting_value, value_type)
@@ -286,7 +502,7 @@ class PostgresPlayerRepository(
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, playerId)
+                stmt.setObject(1, playerId)
                 stmt.setString(2, key)
                 stmt.setString(3, value)
                 stmt.setString(4, valueType)
@@ -295,7 +511,7 @@ class PostgresPlayerRepository(
         }
     }
 
-    override fun upsertCharacteristic(playerId: Int, key: String, value: String, realmSchema: String?) {
+    override fun upsertCharacteristic(playerId: UUID, key: String, value: String, realmSchema: String?) {
         val schema = resolveForPlayer(playerId, realmSchema)
         val sql = """
             INSERT INTO $schema.player_characteristics (player_id, characteristic_key, characteristic_value)
@@ -305,7 +521,7 @@ class PostgresPlayerRepository(
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, playerId)
+                stmt.setObject(1, playerId)
                 stmt.setString(2, key)
                 stmt.setString(3, value)
                 stmt.executeUpdate()
@@ -313,7 +529,7 @@ class PostgresPlayerRepository(
         }
     }
 
-    override fun upsertStat(playerId: Int, statKey: String, baseValue: Int, realmSchema: String?) {
+    override fun upsertStat(playerId: UUID, statKey: String, baseValue: Int, realmSchema: String?) {
         val schema = resolveForPlayer(playerId, realmSchema)
         val sql = """
             INSERT INTO $schema.player_stats (player_id, stat_key, base_value)
@@ -323,7 +539,7 @@ class PostgresPlayerRepository(
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, playerId)
+                stmt.setObject(1, playerId)
                 stmt.setString(2, statKey)
                 stmt.setInt(3, baseValue)
                 stmt.executeUpdate()
@@ -331,26 +547,26 @@ class PostgresPlayerRepository(
         }
     }
 
-    override fun addKnownSpell(playerId: Int, spellId: Int, realmSchema: String?) {
+    override fun addKnownSpell(playerId: UUID, spellId: Int, realmSchema: String?) {
         val schema = resolveForPlayer(playerId, realmSchema)
         val sql = "INSERT INTO $schema.player_spells (player_id, spell_id) VALUES (?, ?) ON CONFLICT DO NOTHING"
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, playerId)
+                stmt.setObject(1, playerId)
                 stmt.setInt(2, spellId)
                 stmt.executeUpdate()
             }
         }
     }
 
-    override fun setCurrency(playerId: Int, currencyType: String, amount: Long, realmSchema: String?) {
+    override fun setCurrency(playerId: UUID, currencyType: String, amount: Long, realmSchema: String?) {
         val schema = resolveForPlayer(playerId, realmSchema)
         dataSourceProvider.getConnection().use { conn ->
             if (amount <= 0L) {
                 conn.prepareStatement(
                     "DELETE FROM $schema.player_currencies WHERE player_id = ? AND currency_type = ?"
                 ).use { stmt ->
-                    stmt.setInt(1, playerId)
+                    stmt.setObject(1, playerId)
                     stmt.setString(2, currencyType)
                     stmt.executeUpdate()
                 }
@@ -363,7 +579,7 @@ class PostgresPlayerRepository(
                     DO UPDATE SET amount = EXCLUDED.amount
                     """.trimIndent()
                 ).use { stmt ->
-                    stmt.setInt(1, playerId)
+                    stmt.setObject(1, playerId)
                     stmt.setString(2, currencyType)
                     stmt.setLong(3, amount)
                     stmt.executeUpdate()
@@ -372,7 +588,7 @@ class PostgresPlayerRepository(
         }
     }
 
-    private fun loadPlayer(conn: Connection, schema: String, playerId: Int): PersistedPlayer? {
+    private fun loadPlayer(conn: Connection, schema: String, playerId: UUID): PersistedPlayer? {
         val coreSql = """
             SELECT id, account_id, first_name, last_name, race_id, class_id,
                    level, experience, current_hp, hp_roll_sum, current_mana, max_mana,
@@ -384,11 +600,11 @@ class PostgresPlayerRepository(
 
         var core: PersistedPlayer? = null
         conn.prepareStatement(coreSql).use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             stmt.executeQuery().use { rs ->
                 if (!rs.next()) return null
                 core = PersistedPlayer(
-                    id = rs.getInt("id"),
+                    id = rs.getObject("id", UUID::class.java),
                     accountId = rs.getInt("account_id"),
                     firstName = rs.getString("first_name") ?: "",
                     lastName = rs.getString("last_name") ?: "",
@@ -426,7 +642,7 @@ class PostgresPlayerRepository(
 
         val stats = linkedMapOf<String, Int>()
         conn.prepareStatement("SELECT stat_key, base_value FROM $schema.player_stats WHERE player_id = ?").use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) stats[rs.getString("stat_key")] = rs.getInt("base_value")
             }
@@ -436,7 +652,7 @@ class PostgresPlayerRepository(
         conn.prepareStatement(
             "SELECT characteristic_key, characteristic_value FROM $schema.player_characteristics WHERE player_id = ?"
         ).use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     characteristics[rs.getString("characteristic_key")] = rs.getString("characteristic_value")
@@ -448,7 +664,7 @@ class PostgresPlayerRepository(
         conn.prepareStatement(
             "SELECT setting_key, setting_value, value_type FROM $schema.player_settings WHERE player_id = ?"
         ).use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     val key = rs.getString("setting_key")
@@ -463,7 +679,7 @@ class PostgresPlayerRepository(
 
         val spells = linkedSetOf<Int>()
         conn.prepareStatement("SELECT spell_id FROM $schema.player_spells WHERE player_id = ? ORDER BY spell_id").use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) spells.add(rs.getInt("spell_id"))
             }
@@ -473,7 +689,7 @@ class PostgresPlayerRepository(
         conn.prepareStatement(
             "SELECT id, ability_id, ability_value FROM $schema.player_granted_abilities WHERE player_id = ? ORDER BY id"
         ).use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     abilities.add(
@@ -491,19 +707,46 @@ class PostgresPlayerRepository(
         conn.prepareStatement(
             "SELECT currency_type, amount FROM $schema.player_currencies WHERE player_id = ?"
         ).use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) currencies[rs.getString("currency_type")] = rs.getLong("amount")
             }
         }
 
-        val ignores = linkedSetOf<Int>()
+        val ignores = linkedSetOf<UUID>()
         conn.prepareStatement(
             "SELECT ignored_player_id FROM $schema.player_ignores WHERE player_id = ?"
         ).use { stmt ->
-            stmt.setInt(1, playerId)
+            stmt.setObject(1, playerId)
             stmt.executeQuery().use { rs ->
-                while (rs.next()) ignores.add(rs.getInt("ignored_player_id"))
+                while (rs.next()) ignores.add(rs.getObject("ignored_player_id", UUID::class.java))
+            }
+        }
+
+        val inventoryItems = mutableListOf<PersistedInventoryItem>()
+        conn.prepareStatement(
+            """
+            SELECT i.item_type_id, i.uses_left, w.wear_slot
+            FROM $schema.items i
+            LEFT JOIN $schema.player_worn_items w
+              ON w.item_id = i.id AND w.player_id = ?
+            WHERE i.location_type = 'PLAYER_INVENTORY'::global.item_location_type
+              AND i.location_id = ?
+            ORDER BY i.id
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, playerId)
+            stmt.setString(2, playerId.toString())
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    inventoryItems.add(
+                        PersistedInventoryItem(
+                            itemTemplateId = rs.getInt("item_type_id"),
+                            usesLeft = rs.getInt("uses_left"),
+                            wornSlot = rs.getString("wear_slot"),
+                        )
+                    )
+                }
             }
         }
 
@@ -516,6 +759,7 @@ class PostgresPlayerRepository(
             currencies = currencies,
             ignoredPlayerIds = ignores,
             realmSchema = schema,
+            inventoryItems = inventoryItems,
         )
     }
 }

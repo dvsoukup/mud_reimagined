@@ -110,6 +110,7 @@ public partial class MudTerminalPanel : PanelContainer, IDashboardCardControl
         _log.AddThemeFontSizeOverride("normal_font_size", TerminalFontSizePx);
         _log.AddThemeFontSizeOverride("bold_font_size", TerminalFontSizePx);
         _log.AddThemeColorOverride("default_color", Color.FromHtml("#e6edf7"));
+        _log.AddThemeStyleboxOverride("focus", new StyleBoxEmpty());
 
         _logInset = new PanelContainer
         {

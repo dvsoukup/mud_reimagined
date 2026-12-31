@@ -363,7 +363,7 @@ public sealed class CharacterCreationLogicTests
         {
             new MudReimagined.Protocol.AccountCharacterSummaryProto
             {
-                PlayerId = 10,
+                PlayerId = "00000000-0000-0000-0000-000000000010",
                 FullName = "vesper",
                 RaceId = CharacterCreationLogic.RaceIdElf,
                 ClassId = 2,
@@ -373,7 +373,7 @@ public sealed class CharacterCreationLogicTests
             },
             new MudReimagined.Protocol.AccountCharacterSummaryProto
             {
-                PlayerId = 11,
+                PlayerId = "00000000-0000-0000-0000-000000000011",
                 FullName = "holfgar",
                 RaceId = CharacterCreationLogic.RaceIdHuman,
                 ClassId = 1,
@@ -383,7 +383,7 @@ public sealed class CharacterCreationLogicTests
             },
             new MudReimagined.Protocol.AccountCharacterSummaryProto
             {
-                PlayerId = 12,
+                PlayerId = "00000000-0000-0000-0000-000000000012",
                 FullName = "lyra",
                 RaceId = CharacterCreationLogic.RaceIdHuman,
                 ClassId = 1,

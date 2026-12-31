@@ -1,5 +1,6 @@
 package com.mudreimagined.features.messages
 
+import com.mudreimagined.features.commands.MudColorRole
 import kotlin.random.Random
 
 /**
@@ -241,6 +242,87 @@ object MessageFormatter {
             return formatTemplate(normalized, monsterName, dirPhrase)
         }
         return if (entering) "$monsterName arrives from $dirPhrase." else "$monsterName leaves to $dirPhrase."
+    }
+
+    /**
+     * Formats a player room entrance or exit as styled terminal segments with the player's name
+     * in red ([MudColorRole.MOVEMENT_NAME]) and the movement text in darker green
+     * ([MudColorRole.MOVEMENT_TEXT]).
+     */
+    fun formatPlayerMoveSegments(
+        playerName: String,
+        direction: String,
+        entering: Boolean,
+    ): List<Pair<String, String>> {
+        val dirPhrase = formatDirectionPhrase(direction, entering = entering).lowercase()
+        val actionText = if (entering) {
+            " moves into the room from $dirPhrase."
+        } else {
+            " moves out of the room to $dirPhrase."
+        }
+        return listOf(
+            playerName to MudColorRole.MOVEMENT_NAME,
+            actionText to MudColorRole.MOVEMENT_TEXT,
+        )
+    }
+
+    /**
+     * Formats an NPC/monster room entrance or exit as styled terminal segments with the mob's name
+     * in yellow ([MudColorRole.MOVEMENT_MOB_NAME]) and the surrounding text in darker green
+     * ([MudColorRole.MOVEMENT_TEXT]).
+     */
+    fun formatMonsterMoveSegments(
+        catalog: MessageCatalogRepository,
+        monsterId: Int,
+        monsterName: String,
+        direction: String,
+        entering: Boolean,
+    ): List<Pair<String, String>> {
+        val msgId = catalog.getMonsterBinding(monsterId)?.moveMsgId
+        val entry = msgId?.let { catalog.getMonsterMessage(it) }
+        val raw = if (entering) entry?.enterRoomText.orEmpty() else entry?.leaveRoomText.orEmpty()
+        val fullText = if (normalizeTemplate(raw).isNotEmpty()) {
+            formatMonsterMove(catalog, monsterId, monsterName, direction, entering)
+        } else {
+            val dirPhrase = formatDirectionPhrase(direction, entering = entering).lowercase()
+            val prefix = indefiniteArticlePrefix(monsterName)
+            if (entering) {
+                "${prefix}$monsterName moves into the room from $dirPhrase."
+            } else {
+                "${prefix}$monsterName moves out of the room to $dirPhrase."
+            }
+        }
+        return splitNameHighlight(fullText, monsterName, MudColorRole.MOVEMENT_MOB_NAME, MudColorRole.MOVEMENT_TEXT)
+    }
+
+    private fun indefiniteArticlePrefix(name: String): String {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return ""
+        val first = trimmed.first()
+        // Proper nouns (e.g., "Sheriff Lionheart", "Mayor Godfrey") do not take an article
+        if (first.isUpperCase()) return ""
+        return if (first.lowercaseChar() in setOf('a', 'e', 'i', 'o', 'u')) "An " else "A "
+    }
+
+    private fun splitNameHighlight(
+        text: String,
+        name: String,
+        nameRole: String,
+        restRole: String,
+    ): List<Pair<String, String>> {
+        if (name.isEmpty()) return listOf(text to restRole)
+        val idx = text.indexOf(name)
+        if (idx < 0) return listOf(text to restRole)
+        val segments = mutableListOf<Pair<String, String>>()
+        if (idx > 0) {
+            segments += text.substring(0, idx) to restRole
+        }
+        segments += name to nameRole
+        val afterIdx = idx + name.length
+        if (afterIdx < text.length) {
+            segments += text.substring(afterIdx) to restRole
+        }
+        return segments
     }
 
     /**

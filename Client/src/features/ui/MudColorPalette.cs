@@ -29,8 +29,14 @@ public static class MudColorPalette
         "spell_fail" => "#38bdf8",       // Cyan
         "death" => "#ef4444",            // BrightRed
         "unconscious" => "#ffffff",      // White (rendered bold red bg note)
-        "movement_name" => "#f87171",    // BrightRed
-        "movement_text" => "#4ade80",    // Green
+        "movement_name" => "#f87171",    // Red (player name)
+        "movement_mob_name" => "#facc15",// Yellow (mob/NPC name)
+        "movement_text" => "#22c55e",    // Darker Green
+        "who_rep_good" => "#ffffff",     // Bold White
+        "who_rep_outlaw" => "#f87171",   // Red
+        "who_rep_criminal" => "#facc15", // Yellow
+        "who_rep_fiend" => "#ef4444",    // Bold Red
+        "who_rep_seedy" => "#94a3b8",    // Gray
         "stat_label" => "#4ade80",       // Green
         "stat_value" => "#38bdf8",       // Cyan
         "stat_modified" => "#f87171",    // BrightRed (*modified stat)
@@ -55,7 +61,11 @@ public static class MudColorPalette
         {
             string hex = HexForRole(seg.Role);
             string safe = EscapeBbcode(seg.Text);
-            if (seg.Role == "room_name" || seg.Role == "combat_toggle" || seg.Role == "death")
+            if (seg.Role == "room_name" ||
+                seg.Role == "combat_toggle" ||
+                seg.Role == "death" ||
+                seg.Role == "who_rep_good" ||
+                seg.Role == "who_rep_fiend")
             {
                 sb.Append($"[color={hex}][b]{safe}[/b][/color]");
             }

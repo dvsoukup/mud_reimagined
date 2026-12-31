@@ -20,6 +20,7 @@ import com.mudreimagined.features.items.RoomGroundRepository
 import com.mudreimagined.features.items.WearSlot
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.magic.SpellService
+import com.mudreimagined.features.messages.MessageFormatter
 import com.mudreimagined.features.monsters.MonsterAiService
 import com.mudreimagined.features.monsters.MonsterService
 import com.mudreimagined.features.progression.TrainerService
@@ -27,8 +28,10 @@ import com.mudreimagined.features.quests.QuestCommandHandler
 import com.mudreimagined.features.skills.LockpickService
 import com.mudreimagined.features.skills.SkillService
 import com.mudreimagined.features.social.SocialCommandHandler
+import com.mudreimagined.features.social.who.WhoFormatter
 import com.mudreimagined.features.world.navigation.MoveOutcome
 import com.mudreimagined.features.world.navigation.RoomSecretsService
+import com.mudreimagined.features.world.navigation.SafeRoomPolicy
 import com.mudreimagined.features.world.navigation.WorldNavigationService
 import com.mudreimagined.features.world.navigation.WorldRepository
 import com.mudreimagined.features.world.tick.MovementCooldownTracker
@@ -645,7 +648,7 @@ class CommandService(
             terminal.sendLineToSession(sessionId, "Looking $lower, you see ${adjRoom.name}:", MudColorRole.ROOM_NAME, "room")
             terminal.sendLineToSession(sessionId, RoomFormatter.buildDescription(adjRoom), MudColorRole.DEFAULT, "room")
             val adjMobs = monsterService.getMonstersInRoom(adjRoom.id)
-            val adjPlayers = characterService.charactersInRoom(adjRoom.id).filter { !it.isSneaking }
+            val adjPlayers = characterService.charactersInRoom(adjRoom.id, player.realmId).filter { !it.isSneaking }
             if (adjMobs.isNotEmpty() || adjPlayers.isNotEmpty()) {
                 val names = adjPlayers.map { it.name } + adjMobs.map { it.name }
                 terminal.sendLineToSession(sessionId, "You spot there: ${names.joinToString(", ")}.", MudColorRole.ALSO_HERE_LABEL, "room")
@@ -670,7 +673,7 @@ class CommandService(
         }
 
         // 4. Look at another player in the room
-        val otherPlayer = characterService.charactersInRoom(player.roomId)
+        val otherPlayer = characterService.charactersInRoom(player.roomId, player.realmId)
             .firstOrNull { it.name.startsWith(target, ignoreCase = true) && !it.isSneaking }
         if (otherPlayer != null) {
             handleLookPlayer(sessionId, otherPlayer)
@@ -808,9 +811,9 @@ class CommandService(
 
     private suspend fun handleAid(player: PlayerCharacter, targetQuery: String) {
         val target = if (targetQuery.isBlank()) {
-            characterService.charactersInRoom(player.roomId).firstOrNull { it.isUnconscious }
+            characterService.charactersInRoom(player.roomId, player.realmId).firstOrNull { it.isUnconscious }
         } else {
-            characterService.charactersInRoom(player.roomId).firstOrNull { it.name.startsWith(targetQuery, ignoreCase = true) }
+            characterService.charactersInRoom(player.roomId, player.realmId).firstOrNull { it.name.startsWith(targetQuery, ignoreCase = true) }
         }
         if (target == null) {
             terminal.sendLineToSession(player.sessionId, "There is no wounded adventurer here who needs aid.", MudColorRole.DEFAULT, "system")
@@ -877,7 +880,7 @@ class CommandService(
         }
         val targetName = tokens.last()
         val itemQuery = tokens.dropLast(1).joinToString(" ")
-        val recipient = characterService.charactersInRoom(player.roomId)
+        val recipient = characterService.charactersInRoom(player.roomId, player.realmId)
             .firstOrNull { it.sessionId != player.sessionId && it.name.startsWith(targetName, ignoreCase = true) }
         if (recipient == null) {
             terminal.sendLineToSession(player.sessionId, "You don't see '$targetName' here.", MudColorRole.DEFAULT, "loot")
@@ -1202,7 +1205,7 @@ class CommandService(
     private suspend fun handleSocial(player: PlayerCharacter, verb: String, targetQuery: String) {
         val tmpl = MudDescriptionHelper.SOCIALS[verb] ?: return
         val targetName = if (targetQuery.isNotBlank()) {
-            characterService.charactersInRoom(player.roomId).firstOrNull { it.name.startsWith(targetQuery, ignoreCase = true) }?.name
+            characterService.charactersInRoom(player.roomId, player.realmId).firstOrNull { it.name.startsWith(targetQuery, ignoreCase = true) }?.name
                 ?: monsterService.findMonsterInRoom(player.roomId, targetQuery)?.name
                 ?: targetQuery
         } else {
@@ -1214,7 +1217,7 @@ class CommandService(
             .replace("{actor}", player.name)
 
         terminal.sendLineToSession(player.sessionId, selfLine, MudColorRole.EXITS, "system")
-        for (other in characterService.charactersInRoom(player.roomId)) {
+        for (other in characterService.charactersInRoom(player.roomId, player.realmId)) {
             if (other.sessionId != player.sessionId) {
                 terminal.sendLineToSession(other.sessionId, roomLine, MudColorRole.EXITS, "system")
             }
@@ -1222,20 +1225,23 @@ class CommandService(
     }
 
     private suspend fun handleWho(sessionId: String) {
-        val online = characterService.allCharacters()
-        terminal.sendLineToSession(sessionId, "=== Adventurers Online (${online.size}) ===", MudColorRole.ROOM_NAME, "system")
-        for (p in online) {
-            terminal.sendLineToSession(
-                sessionId,
-                "  ${p.name} — Level ${p.level} ${p.race.name} ${p.charClass.name} (${p.title()})",
-                MudColorRole.ALSO_HERE_PLAYER,
-                "system",
-            )
+        val viewerRealmId = characterService.getCharacter(sessionId)?.realmId
+        val online = if (viewerRealmId != null) {
+            characterService.charactersInRealm(viewerRealmId)
+        } else {
+            characterService.allCharacters()
         }
+        WhoFormatter.emitWhoList(terminal, sessionId, WhoFormatter.entriesFromCharacters(online), "system")
     }
 
     private suspend fun handleTopTen(sessionId: String) {
-        val ranked = characterService.allCharacters().sortedWith(compareByDescending<PlayerCharacter> { it.level }.thenByDescending { it.experience }).take(10)
+        val viewerRealmId = characterService.getCharacter(sessionId)?.realmId
+        val candidates = if (viewerRealmId != null) {
+            characterService.charactersInRealm(viewerRealmId)
+        } else {
+            characterService.allCharacters()
+        }
+        val ranked = candidates.sortedWith(compareByDescending<PlayerCharacter> { it.level }.thenByDescending { it.experience }).take(10)
         terminal.sendLineToSession(sessionId, "=== Top Adventurers in the Realm ===", MudColorRole.ROOM_NAME, "system")
         ranked.forEachIndexed { idx, p ->
             terminal.sendLineToSession(
@@ -1266,6 +1272,14 @@ class CommandService(
             terminal.sendLineToSession(player.sessionId, "The passage to the $dir is locked! (Try 'pick $dir')", MudColorRole.COMBAT_HIT, "room")
             return
         }
+        val currentRoom = worldRepository.getRoom(player.roomId)
+        val normalizedDir = dir.trim().uppercase()
+        val destRoomId = currentRoom?.exits?.get(normalizedDir)?.targetRoomId
+            ?: roomSecretsService?.findUnlockedExit(player.sessionId, player.roomId, normalizedDir)?.targetRoomId
+        if (destRoomId != null && SafeRoomPolicy.isSafeRoom(worldRepository, destRoomId) && combatService.isPlayerInActiveCombat(player)) {
+            terminal.sendLineToSession(player.sessionId, "You may not enter that room while in combat.", MudColorRole.COMBAT_HIT, "combat")
+            return
+        }
         if (combatService.tryDepartingFreeSwing(player)) {
             return
         }
@@ -1293,10 +1307,26 @@ class CommandService(
                     terminal.sendLineToSession(player.sessionId, "*Combat Off*", MudColorRole.COMBAT_TOGGLE, "combat")
                 }
                 if (oldRoomId != newRoomId) {
-                    context.unsubscribe("room:$oldRoomId")
+                    context.unsubscribe("room:${player.realmId}:$oldRoomId")
                     publishPlayerRoomEvent(oldRoomId, "departed", player)
-                    context.subscribe("room:$newRoomId")
+                    if (!player.isSneaking) {
+                        val leaveSegs = MessageFormatter.formatPlayerMoveSegments(player.name, dir, entering = false)
+                        for (other in characterService.charactersInRoom(oldRoomId, player.realmId)) {
+                            if (other.sessionId != player.sessionId) {
+                                terminal.sendToSession(other.sessionId, leaveSegs, category = "room")
+                            }
+                        }
+                    }
+                    context.subscribe("room:${player.realmId}:$newRoomId")
                     publishPlayerRoomEvent(newRoomId, "appeared", player)
+                    if (!player.isSneaking) {
+                        val enterSegs = MessageFormatter.formatPlayerMoveSegments(player.name, dir, entering = true)
+                        for (other in characterService.charactersInRoom(newRoomId, player.realmId)) {
+                            if (other.sessionId != player.sessionId) {
+                                terminal.sendToSession(other.sessionId, enterSegs, category = "room")
+                            }
+                        }
+                    }
                 }
                 context.reply(
                     eventEnvelope {
@@ -1845,7 +1875,7 @@ class CommandService(
                 type = "room.actor"
                 this.payload = payload.toByteString()
                 timestampEpochMs = System.currentTimeMillis()
-                scope = "room:$roomId"
+                scope = "room:${player.realmId}:$roomId"
             },
         )
     }

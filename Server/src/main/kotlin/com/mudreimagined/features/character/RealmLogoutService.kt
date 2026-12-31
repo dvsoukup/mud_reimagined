@@ -93,7 +93,7 @@ class RealmLogoutService(
             MudColorRole.MOVEMENT_TEXT,
             "system",
         )
-        for (other in characterService.charactersInRoom(player.roomId)) {
+        for (other in characterService.charactersInRoom(player.roomId, player.realmId)) {
             if (other.sessionId != player.sessionId) {
                 terminal.sendLineToSession(
                     other.sessionId,
@@ -136,13 +136,13 @@ class RealmLogoutService(
                     MudColorRole.MOVEMENT_TEXT,
                     "system",
                 )
-                for (other in characterService.charactersInRoom(player.roomId)) {
+                for (other in characterService.charactersInRealm(player.realmId)) {
                     if (other.sessionId != player.sessionId) {
                         terminal.sendLineToSession(
                             other.sessionId,
-                            "${player.name} fades from the realm.",
-                            MudColorRole.MOVEMENT_TEXT,
-                            "room",
+                            "${player.name} has left the realm!",
+                            MudColorRole.DEFAULT,
+                            "system",
                         )
                     }
                 }
