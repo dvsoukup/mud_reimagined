@@ -59,6 +59,7 @@ public partial class AuthOverlayPanel : Control
     private AuthOverlayTab _activeTab = AuthOverlayTab.Login;
     private Label? _headerBadge;
     private Button? _closeButton;
+    private Button? _accountLogoutButton;
     private Label _statusBanner = null!;
     private bool _awaitingRealmEntry;
     private bool _requireAuthentication;
@@ -205,7 +206,7 @@ public partial class AuthOverlayPanel : Control
     /// Returns the authenticated player from the live realm back to the Character Select screen,
     /// notifying the server to release the active character lock and refresh the roster.
     /// </summary>
-    public void ReturnToCharacterSelect()
+    public void ReturnToCharacterSelect(bool sendLeaveRealm = true)
     {
         _awaitingRealmEntry = false;
         _requireAuthentication = true;
@@ -214,7 +215,7 @@ public partial class AuthOverlayPanel : Control
         UpdateTabAccessState();
         SwitchTab(AuthOverlayTab.CharacterSelect);
         SetStatus("Returned to character selection. Choose a hero or create a new character.", isError: false);
-        if (_authClient is not null)
+        if (sendLeaveRealm && _authClient is not null)
         {
             _ = _authClient.LeaveRealmAsync();
         }
@@ -244,6 +245,16 @@ public partial class AuthOverlayPanel : Control
         foreach (var (tabKey, button) in _tabButtons)
         {
             _theme.StyleButton(button, primary: tabKey == tab);
+        }
+
+        if (_headerBadge is not null)
+        {
+            _headerBadge.Visible = tab != AuthOverlayTab.CharacterSelect;
+        }
+
+        if (_accountLogoutButton is not null)
+        {
+            _accountLogoutButton.Visible = tab == AuthOverlayTab.CharacterSelect;
         }
 
         if (tab == AuthOverlayTab.QrSignIn)
@@ -405,6 +416,30 @@ public partial class AuthOverlayPanel : Control
         };
         _qrPollTimer.Timeout += OnQrPollTimerTimeout;
         AddChild(_qrPollTimer);
+
+        // Top-right Account Logout button (visible on Character Select screen)
+        _accountLogoutButton = new Button
+        {
+            Name = "AccountLogoutButton",
+            Text = "Logout",
+            Icon = ObsidianGlassStyleFactory.CreateExitIconTexture(),
+            CustomMinimumSize = new Vector2(96, 34),
+            AnchorLeft = 1f,
+            AnchorRight = 1f,
+            AnchorTop = 0f,
+            AnchorBottom = 0f,
+            GrowHorizontal = GrowDirection.Begin,
+            OffsetLeft = -112,
+            OffsetTop = 16,
+            OffsetRight = -16,
+            OffsetBottom = 50,
+            TooltipText = "Log out of account and return to Login",
+            Visible = false,
+        };
+        _accountLogoutButton.AddThemeFontSizeOverride("font_size", FontSizeCaptionPx);
+        _theme.StyleButton(_accountLogoutButton, primary: false);
+        _accountLogoutButton.Pressed += LogoutToAccountLogin;
+        AddChild(_accountLogoutButton);
 
         PopulateRaceAndClassPickers();
         RebuildRealmButtonsUi();
@@ -650,7 +685,7 @@ public partial class AuthOverlayPanel : Control
         vbox.AddThemeConstantOverride("separation", SectionSeparationPx);
 
         var topRow = new HBoxContainer();
-        topRow.AddChild(CreateSectionTitle("Account Characters"));
+        topRow.AddChild(CreateSectionTitle("Characters"));
 
         _rosterCountLabel = new Label
         {
@@ -1422,10 +1457,6 @@ public partial class AuthOverlayPanel : Control
         _loginPhoneCodeInput.Text = string.Empty;
         _isAuthenticated = true;
         _sessionToken = response.SessionToken;
-        if (_headerBadge is not null)
-        {
-            _headerBadge.Text = $"Account #{response.AccountId}";
-        }
 
         UpdateTabAccessState();
         SetCharacters(response.Characters);
@@ -1667,6 +1698,42 @@ public partial class AuthOverlayPanel : Control
         RefreshDerivedStatsPreview();
     }
 
+    /// <summary>
+    /// Logs out of the current account session on the client and returns to the account Login screen.
+    /// </summary>
+    public void LogoutToAccountLogin()
+    {
+        StopQrPolling();
+        _activeQrToken = string.Empty;
+        _awaitingRealmEntry = false;
+        _isAuthenticated = false;
+        _sessionToken = string.Empty;
+        _totpRequired = false;
+        _phone2FaRequired = false;
+
+        if (_phone2FaSection is not null)
+        {
+            _phone2FaSection.Visible = false;
+        }
+
+        if (_loginPasswordInput is not null) _loginPasswordInput.Text = string.Empty;
+        if (_loginTotpInput is not null) _loginTotpInput.Text = string.Empty;
+        if (_loginPhoneCodeInput is not null) _loginPhoneCodeInput.Text = string.Empty;
+
+        _characters.Clear();
+        _selectedCharacterIndex = -1;
+        RebuildCharacterRosterUi();
+
+        if (_headerBadge is not null)
+        {
+            _headerBadge.Text = "Account & Character Gate";
+        }
+
+        UpdateTabAccessState();
+        SwitchTab(AuthOverlayTab.Login);
+        SetStatus("Logged out. Sign in to your account to continue.", isError: false);
+    }
+
     private void RebuildCharacterRosterUi()
     {
         if (_characterListContainer is null || _rosterCountLabel is null) return;
@@ -1676,7 +1743,7 @@ public partial class AuthOverlayPanel : Control
             child.QueueFree();
         }
 
-        _rosterCountLabel.Text = $"{_characters.Count} / {CharacterCreationLogic.MaxCharactersPerAccount} Characters";
+        _rosterCountLabel.Text = $"{_characters.Count} / {CharacterCreationLogic.MaxCharactersPerAccount}";
         _createNewCharButton.Disabled = _characters.Count >= CharacterCreationLogic.MaxCharactersPerAccount;
         _enterRealmButton.Disabled = _characters.Count == 0;
 
@@ -1693,28 +1760,67 @@ public partial class AuthOverlayPanel : Control
             return;
         }
 
-        for (int i = 0; i < _characters.Count; i++)
+        var realmGroups = _logic.PartitionCharactersByRealm(_characters);
+        for (int g = 0; g < realmGroups.Count; g++)
         {
-            int idx = i;
-            var ch = _characters[i];
-            string raceName = _logic.GetRace(ch.RaceId)?.Name ?? $"Race #{ch.RaceId}";
-            string className = _logic.GetClass(ch.ClassId)?.Name ?? $"Class #{ch.ClassId}";
-            string realmName = string.IsNullOrWhiteSpace(ch.RealmName) ? "Silvermere" : ch.RealmName;
+            var group = realmGroups[g];
 
-            var rowBtn = new Button
+            var groupMargin = new MarginContainer
             {
-                Text = $"{ch.FullName}   —   Level {ch.Level} {raceName} {className}   [{realmName}]",
-                Alignment = HorizontalAlignment.Left,
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
-            rowBtn.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
-            _theme.StyleButton(rowBtn, primary: idx == _selectedCharacterIndex);
-            rowBtn.Pressed += () =>
+            groupMargin.AddThemeConstantOverride("margin_top", g == 0 ? 0 : RowSeparationPx);
+
+            var groupVBox = new VBoxContainer
             {
-                _selectedCharacterIndex = idx;
-                RebuildCharacterRosterUi();
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
-            _characterListContainer.AddChild(rowBtn);
+            groupVBox.AddThemeConstantOverride("separation", CompactSeparationPx);
+            groupMargin.AddChild(groupVBox);
+
+            var realmHeader = new Label
+            {
+                Text = $"{group.RealmName}:",
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            };
+            realmHeader.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+            realmHeader.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
+            groupVBox.AddChild(realmHeader);
+
+            var indentedListMargin = new MarginContainer
+            {
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            };
+            indentedListMargin.AddThemeConstantOverride("margin_left", 18);
+
+            var indentedVBox = new VBoxContainer
+            {
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            };
+            indentedVBox.AddThemeConstantOverride("separation", CompactSeparationPx);
+            indentedListMargin.AddChild(indentedVBox);
+            groupVBox.AddChild(indentedListMargin);
+
+            foreach (var entry in group.Characters)
+            {
+                int idx = entry.Index;
+                var rowBtn = new Button
+                {
+                    Text = entry.DisplayText,
+                    Alignment = HorizontalAlignment.Left,
+                    SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                };
+                rowBtn.AddThemeFontSizeOverride("font_size", FontSizeBodyPx);
+                _theme.StyleButton(rowBtn, primary: idx == _selectedCharacterIndex);
+                rowBtn.Pressed += () =>
+                {
+                    _selectedCharacterIndex = idx;
+                    RebuildCharacterRosterUi();
+                };
+                indentedVBox.AddChild(rowBtn);
+            }
+
+            _characterListContainer.AddChild(groupMargin);
         }
     }
 

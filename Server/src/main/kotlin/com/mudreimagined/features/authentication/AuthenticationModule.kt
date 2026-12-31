@@ -12,5 +12,16 @@ val authenticationModule = module {
     single<AccountRepository> { PostgresAccountRepository(get()) }
     single<AccountService> { DefaultAccountService(get(), get(), get(), get(), get()) }
     single<QrLoginService> { DefaultQrLoginService(get()) }
-    single { AuthenticationTransport(get(), get(), get(), get(), get(), getOrNull(), getOrNull<ServerConfig>()?.devAutoLoginEmail) }
+    single {
+        AuthenticationTransport(
+            accountService = get(),
+            qrLoginService = get(),
+            characterService = get(),
+            characterCatalog = get(),
+            messageBus = get(),
+            realmCatalog = getOrNull(),
+            devAutoLoginEmail = getOrNull<ServerConfig>()?.devAutoLoginEmail,
+            realmLogoutService = getOrNull(),
+        )
+    }
 }

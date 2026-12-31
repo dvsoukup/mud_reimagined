@@ -160,13 +160,33 @@ public sealed class CustomizeUiHubTab : IHubTab
             MouseDefaultCursorShape = Control.CursorShape.PointingHand,
         };
 
+        // Live GPU material texture preview locked to this theme's palette & shader material
+        var previewBackdrop = new ObsidianGlassBackdrop(palette, customCornerRadiusPx: palette.ControlCornerRadiusPx)
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+        };
+        card.AddChild(previewBackdrop);
+
+        var cardMargin = new MarginContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        cardMargin.AddThemeConstantOverride("margin_left", 9);
+        cardMargin.AddThemeConstantOverride("margin_right", 9);
+        cardMargin.AddThemeConstantOverride("margin_top", 8);
+        cardMargin.AddThemeConstantOverride("margin_bottom", 8);
+        card.AddChild(cardMargin);
+
         var cardVBox = new VBoxContainer
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
         cardVBox.AddThemeConstantOverride("separation", 4);
-        card.AddChild(cardVBox);
+        cardMargin.AddChild(cardVBox);
 
         var topRow = new HBoxContainer
         {
@@ -264,27 +284,24 @@ public sealed class CustomizeUiHubTab : IHubTab
 
             tuple.Card.AddThemeStyleboxOverride("panel", new StyleBoxFlat
             {
-                BgColor = isSelected ? active.TabActiveBg : active.InputBg,
-                BorderColor = isSelected ? active.AccentPrimary : active.PaneBorder,
+                DrawCenter = false,
+                BorderColor = isSelected ? active.AccentPrimary : presetPalette.PaneBorder,
                 BorderWidthTop = isSelected ? 2 : 1,
                 BorderWidthBottom = isSelected ? 2 : 1,
                 BorderWidthLeft = isSelected ? 2 : 1,
                 BorderWidthRight = isSelected ? 2 : 1,
-                CornerRadiusTopLeft = active.ControlCornerRadiusPx,
-                CornerRadiusTopRight = active.ControlCornerRadiusPx,
-                CornerRadiusBottomLeft = active.ControlCornerRadiusPx,
-                CornerRadiusBottomRight = active.ControlCornerRadiusPx,
-                ContentMarginLeft = 8,
-                ContentMarginRight = 8,
-                ContentMarginTop = 7,
-                ContentMarginBottom = 7,
+                CornerRadiusTopLeft = presetPalette.ControlCornerRadiusPx,
+                CornerRadiusTopRight = presetPalette.ControlCornerRadiusPx,
+                CornerRadiusBottomLeft = presetPalette.ControlCornerRadiusPx,
+                CornerRadiusBottomRight = presetPalette.ControlCornerRadiusPx,
                 AntiAliasing = true,
             });
 
-            tuple.NameLabel.AddThemeColorOverride("font_color", active.TextMain);
-            tuple.DescLabel.AddThemeColorOverride("font_color", active.TextDim);
+            // Use each card's own theme text colors so light parchment & dark cards are always legible
+            tuple.NameLabel.AddThemeColorOverride("font_color", presetPalette.TextMain);
+            tuple.DescLabel.AddThemeColorOverride("font_color", presetPalette.TextDim);
             tuple.StatusLabel.Text = isSelected ? "✓ Active" : presetPalette.Badge;
-            tuple.StatusLabel.AddThemeColorOverride("font_color", isSelected ? active.AccentPrimary : active.TextDim);
+            tuple.StatusLabel.AddThemeColorOverride("font_color", isSelected ? presetPalette.AccentPrimary : presetPalette.TextDim);
         }
     }
 }

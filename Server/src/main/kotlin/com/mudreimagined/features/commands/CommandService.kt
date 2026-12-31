@@ -6,6 +6,7 @@ import com.mudreimagined.features.character.CharacterFormulas
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.character.PendingCombatAction
 import com.mudreimagined.features.character.PlayerCharacter
+import com.mudreimagined.features.character.RealmLogoutService
 import com.mudreimagined.features.character.PrimaryStats
 import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.combat.CombatService
@@ -68,6 +69,7 @@ class CommandService(
     private val socialCommandHandler: SocialCommandHandler? = null,
     private val sysopCommandService: SysopCommandService? = null,
     private val movementCooldownTracker: MovementCooldownTracker? = null,
+    private val realmLogoutService: RealmLogoutService? = null,
 ) {
     private val drainingSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     companion object {
@@ -500,6 +502,13 @@ class CommandService(
             }
             "suicide" -> {
                 combatService.handlePlayerDeath(player)
+            }
+            "exit", "x", "quit", "logout" -> {
+                if (realmLogoutService != null) {
+                    realmLogoutService.requestLogout(player)
+                } else {
+                    terminal.sendLineToSession(sessionId, "Logout service is not available.", MudColorRole.COMBAT_HIT, "system")
+                }
             }
 
             // =================================================================
@@ -1261,6 +1270,14 @@ class CommandService(
             return
         }
 
+        if (player.isLoggingOut) {
+            if (realmLogoutService != null) {
+                realmLogoutService.cancelLogout(player, "You stand up, cancelling your exit from the realm.")
+            } else if (player.cancelLogout()) {
+                terminal.sendLineToSession(player.sessionId, "You stand up, cancelling your exit from the realm.", MudColorRole.DEFAULT, "system")
+                characterService.publishState(player)
+            }
+        }
         val oldRoomId = player.roomId
         when (val outcome = worldNavigationService.move(context.sessionId, dir)) {
             is MoveOutcome.Success -> {
@@ -1272,6 +1289,7 @@ class CommandService(
                     player.inCombat = false
                     player.combatTargetInstanceId = null
                     player.combatTargetName = ""
+                    player.recordCombatActivity()
                     terminal.sendLineToSession(player.sessionId, "*Combat Off*", MudColorRole.COMBAT_TOGGLE, "combat")
                 }
                 if (oldRoomId != newRoomId) {

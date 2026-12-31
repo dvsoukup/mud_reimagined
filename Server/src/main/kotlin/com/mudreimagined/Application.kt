@@ -6,8 +6,11 @@ import com.mudreimagined.features.almanac.almanacModule
 import com.mudreimagined.features.authentication.AuthenticationTransport
 import com.mudreimagined.features.authentication.authenticationModule
 import com.mudreimagined.features.character.CharacterService
+import com.mudreimagined.features.character.RealmLogoutService
 import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.commands.GameTransport
+import com.mudreimagined.features.commands.MudColorRole
+import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.commands.gameEngineModule
 import com.mudreimagined.features.economy.economyModule
 import com.mudreimagined.features.progression.progressionModule
@@ -104,6 +107,8 @@ fun Application.module() {
     val realmTransport by inject<RealmTransport>()
     val worldNavigationService by inject<WorldNavigationService>()
     val characterService by inject<CharacterService>()
+    val realmLogoutService by inject<RealmLogoutService>()
+    val terminalEmitter by inject<TerminalEmitter>()
     val chatService by inject<ChatService>()
     val partyService by inject<PartyService>()
     val whoAndXpRateService by inject<WhoAndXpRateService>()
@@ -119,18 +124,61 @@ fun Application.module() {
     worldMapTransport.registerHandlers()
     gameTransport.registerHandlers()
 
+    realmLogoutService.onLogoutCompleted = { player ->
+        worldNavigationService.clearSession(player.sessionId)
+        partyService.clearSession(player.sessionId)
+        chatService.clearSession(player.sessionId)
+        whoAndXpRateService.clearSession(player.sessionId)
+        authenticationTransport.completeLogoutForSession(player.sessionId)
+    }
+    authenticationTransport.onCharacterReconnected = { oldSessionId, newSessionId, player ->
+        if (oldSessionId != newSessionId) {
+            worldNavigationService.clearSession(oldSessionId)
+            chatService.clearSession(oldSessionId)
+            whoAndXpRateService.clearSession(oldSessionId)
+        }
+        worldNavigationService.enterWorld(newSessionId, player.roomId)
+        terminalEmitter.sendLineToSession(
+            newSessionId,
+            "Reconnected to ${player.name} in the realm.",
+            MudColorRole.MOVEMENT_TEXT,
+            "system",
+        )
+    }
+
     webSocketTransport.onSessionConnected { sessionId ->
         metricsRegistry.incrementActiveSessions()
         whoAndXpRateService.recordSessionStart(sessionId)
     }
     webSocketTransport.onSessionDisconnected { sessionId ->
         metricsRegistry.decrementActiveSessions()
-        authenticationTransport.clearSocketSession(sessionId)
-        worldNavigationService.clearSession(sessionId)
-        kotlinx.coroutines.runBlocking { partyService.clearSession(sessionId) }
-        chatService.clearSession(sessionId)
-        whoAndXpRateService.clearSession(sessionId)
-        characterService.removeSession(sessionId)
+        val liveCharacter = characterService.getCharacter(sessionId)
+        if (liveCharacter != null && liveCharacter.persistedPlayerId != null) {
+            // Closing the game client without completing the 10s kneel-to-exit leaves the character
+            // linkdead in the realm (vulnerable to monsters/combat) until the player re-logs in.
+            liveCharacter.isLinkdead = true
+            liveCharacter.linkdeadSinceEpochMs = System.currentTimeMillis()
+            authenticationTransport.detachSocketOnly(sessionId)
+            kotlinx.coroutines.runBlocking {
+                for (other in characterService.charactersInRoom(liveCharacter.roomId)) {
+                    if (other.sessionId != sessionId) {
+                        terminalEmitter.sendLineToSession(
+                            other.sessionId,
+                            "${liveCharacter.name} goes linkdead.",
+                            MudColorRole.MOVEMENT_TEXT,
+                            "room",
+                        )
+                    }
+                }
+            }
+        } else {
+            authenticationTransport.clearSocketSession(sessionId)
+            worldNavigationService.clearSession(sessionId)
+            kotlinx.coroutines.runBlocking { partyService.clearSession(sessionId) }
+            chatService.clearSession(sessionId)
+            whoAndXpRateService.clearSession(sessionId)
+            characterService.removeSession(sessionId)
+        }
     }
     webSocketTransport.onMessageProcessed {
         metricsRegistry.incrementMessagesProcessed()

@@ -6,6 +6,7 @@ import com.mudreimagined.features.character.DefaultCharacterService
 import com.mudreimagined.features.character.InMemoryCharacterCatalogRepository
 import com.mudreimagined.features.character.PlayerRepository
 import com.mudreimagined.features.character.PostgresPlayerRepository
+import com.mudreimagined.features.character.RealmLogoutService
 import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.combat.CombatService
 import com.mudreimagined.features.combat.CorpseRepository
@@ -39,6 +40,7 @@ val gameEngineModule = module {
 
     single { TerminalEmitter(get()) }
     single<CharacterService> { DefaultCharacterService(get(), get(), get(), get(), get(), get(), getOrNull()) }
+    single { RealmLogoutService(get(), get()) }
     single { MonsterService(get(), get(), get(), get()) }
     single { MonsterAiService(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { SpellService(get(), get(), get(), get(), get(), get()) }
@@ -107,6 +109,7 @@ val gameEngineModule = module {
             socialCommandHandler = getOrNull(),
             sysopCommandService = getOrNull(),
             movementCooldownTracker = getOrNull(),
+            realmLogoutService = getOrNull(),
         )
     }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }
@@ -126,6 +129,7 @@ val gameEngineModule = module {
             corpseService = getOrNull(),
             monsterAiService = getOrNull(),
             onCommandQueueTick = { get<CommandService>().processAllPendingQueues() },
+            realmLogoutService = getOrNull(),
         )
     }
 }

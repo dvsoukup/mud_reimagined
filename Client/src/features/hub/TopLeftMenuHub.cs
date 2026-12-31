@@ -385,7 +385,7 @@ public partial class TopLeftMenuHub : Control
         {
             Name = "TopLeftLogoutButton",
             Text = "Logout",
-            Icon = CreateExitIconTexture(),
+            Icon = ObsidianGlassStyleFactory.CreateExitIconTexture(),
             CustomMinimumSize = new Vector2(96, MenuButtonHeightPx),
             MouseFilter = MouseFilterEnum.Stop,
             TooltipText = "Leave realm and return to Character Select",
@@ -398,35 +398,6 @@ public partial class TopLeftMenuHub : Control
             LogoutRequested?.Invoke();
         };
         _topButtonBar.AddChild(_logoutButton);
-    }
-
-    /// <summary>
-    /// Renders a crisp 16x16 exit-door-with-arrow icon so the Logout button always displays a clean
-    /// exit glyph regardless of platform font coverage.
-    /// </summary>
-    private static ImageTexture CreateExitIconTexture()
-    {
-        const int size = 16;
-        var img = Image.CreateEmpty(size, size, false, Image.Format.Rgba8);
-        var fg = ObsidianGlassTokens.TextMain;
-
-        void Px(int x, int y)
-        {
-            if (x >= 0 && x < size && y >= 0 && y < size) img.SetPixel(x, y, fg);
-        }
-
-        // Left door frame (open on right side)
-        for (int y = 2; y <= 13; y++) { Px(2, y); Px(3, y); }
-        for (int x = 2; x <= 9; x++) { Px(x, 2); Px(x, 3); Px(x, 12); Px(x, 13); }
-        Px(9, 4); Px(9, 11);
-
-        // Right-pointing exit arrow
-        for (int x = 6; x <= 13; x++) { Px(x, 7); Px(x, 8); }
-        Px(11, 5); Px(11, 6); Px(12, 6);
-        Px(11, 9); Px(11, 10); Px(12, 9);
-        Px(14, 7); Px(14, 8);
-
-        return ImageTexture.CreateFromImage(img);
     }
 
     private void PositionDrawerBelowButtons(Control drawer)

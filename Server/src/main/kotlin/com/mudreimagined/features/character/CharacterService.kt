@@ -20,6 +20,8 @@ interface CharacterService {
     fun getOrCreateCharacter(sessionId: String): PlayerCharacter
     fun getCharacter(sessionId: String): PlayerCharacter?
     fun findByName(name: String): PlayerCharacter?
+    fun findByPersistedPlayerId(playerId: Int): PlayerCharacter?
+    fun rebindSession(oldSessionId: String, newSessionId: String): PlayerCharacter?
     fun allCharacters(): List<PlayerCharacter>
     fun charactersInRoom(roomId: String): List<PlayerCharacter>
     fun createOrReroll(
@@ -79,6 +81,18 @@ class DefaultCharacterService(
         if (q.isEmpty()) return null
         return sessions.values.firstOrNull { it.name.equals(q, ignoreCase = true) }
             ?: sessions.values.firstOrNull { it.name.startsWith(q, ignoreCase = true) }
+    }
+
+    override fun findByPersistedPlayerId(playerId: Int): PlayerCharacter? =
+        sessions.values.firstOrNull { it.persistedPlayerId == playerId }
+
+    override fun rebindSession(oldSessionId: String, newSessionId: String): PlayerCharacter? {
+        val existing = sessions.remove(oldSessionId) ?: return null
+        existing.sessionId = newSessionId
+        existing.isLinkdead = false
+        existing.linkdeadSinceEpochMs = 0L
+        sessions[newSessionId] = existing
+        return existing
     }
 
     override fun allCharacters(): List<PlayerCharacter> = sessions.values.toList()
@@ -831,6 +845,14 @@ class DefaultCharacterService(
             movementReadyAtEpochMs = player.movementReadyAtMs
             realmId = player.realmId
             realmName = player.realmName
+            isLoggingOut = player.isLoggingOut
+            logoutDurationMs = if (player.isLoggingOut) PlayerCharacter.LOGOUT_CHANNEL_DURATION_MS else 0L
+            logoutReadyAtEpochMs = if (player.isLoggingOut) player.logoutReadyAtMs else 0L
+            combatCooldownReadyAtEpochMs = if (player.lastCombatEpochMs > 0L) {
+                player.lastCombatEpochMs + PlayerCharacter.COMBAT_LOGOUT_COOLDOWN_MS
+            } else {
+                0L
+            }
         }
     }
 

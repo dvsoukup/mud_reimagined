@@ -2,6 +2,7 @@ package com.mudreimagined.features.world.tick
 
 import com.mudreimagined.features.character.CharacterFormulas
 import com.mudreimagined.features.character.CharacterService
+import com.mudreimagined.features.character.RealmLogoutService
 import com.mudreimagined.features.combat.CombatService
 import com.mudreimagined.features.combat.CorpseService
 import com.mudreimagined.features.commands.MudColorRole
@@ -128,6 +129,7 @@ class WorldTickEngine(
     private val corpseService: CorpseService? = null,
     private val monsterAiService: MonsterAiService? = null,
     private val onCommandQueueTick: (suspend () -> Unit)? = null,
+    private val realmLogoutService: RealmLogoutService? = null,
 ) {
     private val logger = LoggerFactory.getLogger(WorldTickEngine::class.java)
     private var scope: CoroutineScope? = null
@@ -214,7 +216,7 @@ class WorldTickEngine(
         elapsedMs: Long = FAST_TICK_INTERVAL_MS,
         nowMs: Long = System.currentTimeMillis(),
     ) {
-        runFastTick()
+        runFastTick(nowMs)
 
         mediumAccumulatorMs += elapsedMs
         while (mediumAccumulatorMs >= MEDIUM_TICK_INTERVAL_MS) {
@@ -263,8 +265,9 @@ class WorldTickEngine(
         roomResetAccumulatorMs = ZERO_MS
     }
 
-    private suspend fun runFastTick() {
+    private suspend fun runFastTick(nowMs: Long = System.currentTimeMillis()) {
         onCommandQueueTick?.invoke()
+        realmLogoutService?.tickLogouts(nowMs)
         monsterService.tickKnockdowns()
         for (player in characterService.allCharacters()) {
             if (player.smashKnockdownTicks > 0) {

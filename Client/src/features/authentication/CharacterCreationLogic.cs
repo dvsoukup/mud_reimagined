@@ -1230,4 +1230,81 @@ public sealed class CharacterCreationLogic
 
         return ValidationResult.Ok();
     }
+
+    /// <summary>
+    /// Formats a character summary line for the character selection list (e.g. <c>holfgar - lvl 34 Human Warrior</c>).
+    /// </summary>
+    public string FormatCharacterRosterLabel(AccountCharacterSummaryProto character)
+    {
+        ArgumentNullException.ThrowIfNull(character);
+        string raceName = GetRace(character.RaceId)?.Name ?? $"Race #{character.RaceId}";
+        string className = GetClass(character.ClassId)?.Name ?? $"Class #{character.ClassId}";
+        return $"{character.FullName} - lvl {character.Level} {raceName} {className}";
+    }
+
+    /// <summary>
+    /// Partitions account characters into realm groups ordered by realm ID then realm name,
+    /// preserving each character's original index in <paramref name="characters"/>.
+    /// </summary>
+    public IReadOnlyList<CharacterRealmGroup> PartitionCharactersByRealm(IReadOnlyList<AccountCharacterSummaryProto> characters)
+    {
+        ArgumentNullException.ThrowIfNull(characters);
+        if (characters.Count == 0)
+        {
+            return Array.Empty<CharacterRealmGroup>();
+        }
+
+        var groups = new Dictionary<string, (int SortRealmId, string RealmName, List<CharacterRosterEntry> Entries)>(
+            StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < characters.Count; i++)
+        {
+            var ch = characters[i];
+            string realmName = !string.IsNullOrWhiteSpace(ch.RealmName)
+                ? ch.RealmName.Trim()
+                : (GetRealm(ch.RealmId)?.Name ?? "Silvermere");
+            int sortRealmId = ch.RealmId > 0 ? ch.RealmId : int.MaxValue;
+
+            if (!groups.TryGetValue(realmName, out var bucket))
+            {
+                bucket = (sortRealmId, realmName, new List<CharacterRosterEntry>());
+                groups[realmName] = bucket;
+            }
+            else if (sortRealmId < bucket.SortRealmId)
+            {
+                bucket = (sortRealmId, bucket.RealmName, bucket.Entries);
+                groups[realmName] = bucket;
+            }
+
+            bucket.Entries.Add(new CharacterRosterEntry(
+                Index: i,
+                Character: ch,
+                DisplayText: FormatCharacterRosterLabel(ch)));
+        }
+
+        return groups.Values
+            .OrderBy(g => g.SortRealmId)
+            .ThenBy(g => g.RealmName, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new CharacterRealmGroup(
+                RealmId: g.SortRealmId == int.MaxValue ? 0 : g.SortRealmId,
+                RealmName: g.RealmName,
+                Characters: g.Entries))
+            .ToList();
+    }
 }
+
+/// <summary>
+/// Single formatted character entry within a realm partition on the character selection screen.
+/// </summary>
+public sealed record CharacterRosterEntry(
+    int Index,
+    AccountCharacterSummaryProto Character,
+    string DisplayText);
+
+/// <summary>
+/// Realm partition containing all account characters belonging to that realm.
+/// </summary>
+public sealed record CharacterRealmGroup(
+    int RealmId,
+    string RealmName,
+    IReadOnlyList<CharacterRosterEntry> Characters);

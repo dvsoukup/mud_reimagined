@@ -215,6 +215,7 @@ class CommandRegistry {
             register(CommandDefinition("races", emptySet(), "List available races"))
             register(CommandDefinition("classes", emptySet(), "List available classes"))
             register(CommandDefinition("suicide", emptySet(), "End current character life"))
+            register(CommandDefinition("logout", setOf("x", "exit", "quit"), "Kneel down for 10 seconds to exit the realm"))
 
             // Social, Quests & Utilities
             register(CommandDefinition("who", setOf("scan"), "List online adventurers (realm or map)"))

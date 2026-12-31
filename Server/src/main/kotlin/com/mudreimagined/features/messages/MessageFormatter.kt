@@ -95,21 +95,21 @@ object MessageFormatter {
         val binding = catalog.getMonsterBinding(monsterId)
         val raw = binding?.attackHitMsgId?.let { catalog.getCombatMessage(it)?.targetText }.orEmpty()
         val normalized = normalizeTemplate(raw)
-        val critPrefix = if (isCrit) "CRITICAL! " else ""
+        val critActor = if (isCrit) "$monsterName critically" else monsterName
         if (normalized.isNotEmpty() && !normalized.startsWith("You cast", ignoreCase = true)) {
             val placeholders = placeholderRegex.findAll(normalized).map { it.value }.toList()
             return when (placeholders) {
-                listOf("%s", "%d") -> critPrefix + formatTemplate(normalized, monsterName, damage)
+                listOf("%s", "%d") -> formatTemplate(normalized, critActor, damage)
                 listOf("%s", "%s", "%d") -> {
                     val verb = resolveMonsterWeaponHitVerb(catalog, binding, rng)
-                    critPrefix + formatTemplate(normalized, monsterName, verb, damage)
+                    val critVerb = if (isCrit) "critically $verb" else verb
+                    formatTemplate(normalized, monsterName, critVerb, damage)
                 }
-                listOf("%s") -> "$critPrefix${formatTemplate(normalized, monsterName)} ($damage damage!)"
-                else -> "${monsterName}${if (isCrit) " CRITICALLY" else ""} hits you for $damage damage!"
+                listOf("%s") -> "${formatTemplate(normalized, critActor)} ($damage damage!)"
+                else -> "$critActor hits you for $damage damage!"
             }
         }
-        val critTag = if (isCrit) " CRITICALLY" else ""
-        return "$monsterName$critTag hits you for $damage damage!"
+        return "$critActor hits you for $damage damage!"
     }
 
     /**

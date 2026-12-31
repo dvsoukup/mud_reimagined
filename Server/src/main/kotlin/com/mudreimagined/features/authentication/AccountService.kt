@@ -262,11 +262,16 @@ class DefaultAccountService(
     override fun enterRealm(sessionToken: String, accountId: Int, playerId: Int): Result<AccountSession> {
         val activeRealmSession = accountRepository.findActiveRealmSession(accountId)
         if (activeRealmSession != null && activeRealmSession.sessionToken != sessionToken) {
-            return Result.failure(
-                IllegalStateException(
-                    "Account already has character ${activeRealmSession.playerId} logged into the realm.",
-                ),
-            )
+            if (activeRealmSession.playerId == playerId) {
+                // Allow seamless re-login into the same character already active in the realm (e.g., linkdead reconnect)
+                accountRepository.disconnectSession(activeRealmSession.sessionToken)
+            } else {
+                return Result.failure(
+                    IllegalStateException(
+                        "Account already has character ${activeRealmSession.playerId} logged into the realm.",
+                    ),
+                )
+            }
         }
         return accountRepository.enterRealm(sessionToken, accountId, playerId)
     }

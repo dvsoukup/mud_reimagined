@@ -257,6 +257,10 @@ message CharacterStateEvent {
   int64 movement_ready_at_epoch_ms = 49; // Server epoch ms when next room move is ready (0 if ready)
   int32 realm_id = 50;
   string realm_name = 51;
+  bool is_logging_out = 52;              // True while kneeling during the 10-second exit countdown
+  int64 logout_duration_ms = 53;         // Total duration (ms) of the logout countdown (10000ms)
+  int64 logout_ready_at_epoch_ms = 54;   // Server epoch ms when logout completes (0 if not logging out)
+  int64 combat_cooldown_ready_at_epoch_ms = 55; // Server epoch ms when 30s post-combat logout cooldown expires
 }
 
 // Emitted on every melee swing or offensive spell impact so the client can animate

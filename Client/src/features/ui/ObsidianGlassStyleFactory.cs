@@ -105,7 +105,8 @@ public partial class ObsidianGlassBackdrop : ColorRect
     private readonly ObsidianSpecularAccent _accent;
     private readonly int _customCornerRadiusPx;
     private readonly float _headerHeightPx;
-    private readonly IObsidianGlassTheme _theme;
+    private readonly IObsidianGlassTheme? _theme;
+    private readonly UiThemePalette? _staticPalette;
 
     public ObsidianGlassBackdrop() : this(ObsidianGlassStyleFactory.Default, ObsidianSpecularAccent.Cyan, -1, ObsidianGlassTokens.PaneHeaderHeightPx)
     {
@@ -124,6 +125,15 @@ public partial class ObsidianGlassBackdrop : ColorRect
         _headerHeightPx = headerHeightPx;
     }
 
+    /// <summary>Creates a static material preview backdrop locked to a specific theme palette.</summary>
+    public ObsidianGlassBackdrop(UiThemePalette staticPreviewPalette, int customCornerRadiusPx = -1, float headerHeightPx = 0f)
+    {
+        _staticPalette = staticPreviewPalette;
+        _accent = ObsidianSpecularAccent.Cyan;
+        _customCornerRadiusPx = customCornerRadiusPx;
+        _headerHeightPx = headerHeightPx;
+    }
+
     public override void _Ready()
     {
         SetAnchorsPreset(LayoutPreset.FullRect);
@@ -133,22 +143,28 @@ public partial class ObsidianGlassBackdrop : ColorRect
 
         _sharedPaneShader ??= GD.Load<Shader>("res://src/features/ui/obsidian_glass_pane.gdshader");
         _material = new ShaderMaterial { Shader = _sharedPaneShader };
-        ApplyPalette(_theme.ActivePalette);
+        ApplyPalette(_staticPalette ?? _theme!.ActivePalette);
 
         Material = _material;
         Resized += SyncPanelSize;
-        _theme.ThemeChanged += OnThemeChanged;
+        if (_theme is not null)
+        {
+            _theme.ThemeChanged += OnThemeChanged;
+        }
         CallDeferred(nameof(SyncPanelSize));
     }
 
     public override void _ExitTree()
     {
-        _theme.ThemeChanged -= OnThemeChanged;
+        if (_theme is not null)
+        {
+            _theme.ThemeChanged -= OnThemeChanged;
+        }
     }
 
     private void OnThemeChanged(UiThemePreset _)
     {
-        if (!IsInstanceValid(this) || _material is null) return;
+        if (!IsInstanceValid(this) || _material is null || _theme is null) return;
         ApplyPalette(_theme.ActivePalette);
     }
 
@@ -159,6 +175,7 @@ public partial class ObsidianGlassBackdrop : ColorRect
         _material.SetShaderParameter("corner_radius_px", radius);
         _material.SetShaderParameter("border_width_px", (float)palette.PaneBorderWidthPx);
         _material.SetShaderParameter("header_height_px", _headerHeightPx);
+        _material.SetShaderParameter("material_style", (int)palette.Preset);
         _material.SetShaderParameter("top_color", palette.PaneBgTop);
         _material.SetShaderParameter("bottom_color", palette.PaneBgBottom);
         _material.SetShaderParameter("border_color", palette.BorderFor(_accent));
@@ -867,4 +884,33 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         ContentMarginBottom = 3,
         AntiAliasing = true,
     };
+
+    /// <summary>
+    /// Renders a crisp 16x16 exit-door-with-arrow icon so Logout buttons always display a clean
+    /// exit glyph regardless of platform font coverage.
+    /// </summary>
+    public static ImageTexture CreateExitIconTexture()
+    {
+        const int size = 16;
+        var img = Image.CreateEmpty(size, size, false, Image.Format.Rgba8);
+        var fg = ObsidianGlassTokens.TextMain;
+
+        void Px(int x, int y)
+        {
+            if (x >= 0 && x < size && y >= 0 && y < size) img.SetPixel(x, y, fg);
+        }
+
+        // Left door frame (open on right side)
+        for (int y = 2; y <= 13; y++) { Px(2, y); Px(3, y); }
+        for (int x = 2; x <= 9; x++) { Px(x, 2); Px(x, 3); Px(x, 12); Px(x, 13); }
+        Px(9, 4); Px(9, 11);
+
+        // Right-pointing exit arrow
+        for (int x = 6; x <= 13; x++) { Px(x, 7); Px(x, 8); }
+        Px(11, 5); Px(11, 6); Px(12, 6);
+        Px(11, 9); Px(11, 10); Px(12, 9);
+        Px(14, 7); Px(14, 8);
+
+        return ImageTexture.CreateFromImage(img);
+    }
 }

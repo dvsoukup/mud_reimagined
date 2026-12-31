@@ -13,8 +13,10 @@ public partial class DirectionArrowsRing : Node3D
     private sealed class ArrowVisual
     {
         public string Direction { get; init; } = "";
+        public bool IsVertical { get; init; }
         public bool IsSecretUnlocked { get; init; }
         public Node3D Root { get; init; } = null!;
+        public Node3D? FacingHolder { get; init; }
         public Vector3 BaseLocalPos { get; init; }
         public StandardMaterial3D Material { get; init; } = null!;
         public Label3D Label { get; init; } = null!;
@@ -78,11 +80,13 @@ public partial class DirectionArrowsRing : Node3D
         }
         else if (dir == "U")
         {
-            localPos = new Vector3(-2.0f, 1.65f, 1.0f);
+            // Directly above the character, clear of head/HP bar and all horizontal/diagonal exits (N/NW/NE)
+            localPos = new Vector3(0f, 4.25f, 0f);
         }
         else if (dir == "D")
         {
-            localPos = new Vector3(2.0f, 0.78f, 1.0f);
+            // Directly beneath the character, clear of feet and all horizontal/diagonal exits (S/SE/SW)
+            localPos = new Vector3(0f, -2.55f, 0f);
         }
         else
         {
@@ -115,39 +119,42 @@ public partial class DirectionArrowsRing : Node3D
         };
 
         var root = new Node3D { Position = localPos };
+        Node3D? facingHolder = null;
+        _sharedFlatArrowMesh ??= BuildSolid3DArrowMesh();
 
         if (isVertical)
         {
-            // Bold solid 3D vertical arrow (cone tip + cylinder shaft + dark outline backing)
-            float sign = dir == "U" ? 1f : -1f;
-            var tip = new MeshInstance3D
+            // Crisp extruded 3D arrow matching horizontal arrows, standing vertically and facing camera around Y
+            facingHolder = new Node3D();
+            root.AddChild(facingHolder);
+
+            // Pitch the +Z arrow mesh to point straight UP (+Y) or straight DOWN (-Y)
+            float pitchX = dir == "U" ? -Mathf.Pi * 0.5f : Mathf.Pi * 0.5f;
+            var pitchHolder = new Node3D { Rotation = new Vector3(pitchX, 0f, 0f) };
+            facingHolder.AddChild(pitchHolder);
+
+            var outlineMesh = new MeshInstance3D
             {
-                Mesh = new CylinderMesh
-                {
-                    TopRadius = dir == "U" ? 0.01f : 0.44f,
-                    BottomRadius = dir == "U" ? 0.44f : 0.01f,
-                    Height = 0.56f,
-                    RadialSegments = 16,
-                },
-                MaterialOverride = mat,
-                Position = new Vector3(0f, sign * 0.24f, 0f),
+                Mesh = _sharedFlatArrowMesh,
+                MaterialOverride = outlineMat,
+                Position = new Vector3(0f, -0.04f, 0f),
+                Scale = new Vector3(1.16f, 0.85f, 1.16f),
             };
-            var shaft = new MeshInstance3D
+            pitchHolder.AddChild(outlineMesh);
+
+            var arrowMesh = new MeshInstance3D
             {
-                Mesh = new CylinderMesh { TopRadius = 0.16f, BottomRadius = 0.16f, Height = 0.44f, RadialSegments = 12 },
+                Mesh = _sharedFlatArrowMesh,
                 MaterialOverride = mat,
-                Position = new Vector3(0f, -sign * 0.22f, 0f),
             };
-            root.AddChild(tip);
-            root.AddChild(shaft);
+            pitchHolder.AddChild(arrowMesh);
         }
         else
         {
-            _sharedFlatArrowMesh ??= BuildSolid3DArrowMesh();
             var holder = new Node3D { Rotation = new Vector3(0f, yawRad, 0f) };
             root.AddChild(holder);
 
-            // Dark contrasting base silhouette slightly larger underneath so the solid yellow arrow pops on ANY biome
+            // Dark contrasting base silhouette slightly larger underneath so the solid yellow arrow pops
             var outlineMesh = new MeshInstance3D
             {
                 Mesh = _sharedFlatArrowMesh,
@@ -168,16 +175,22 @@ public partial class DirectionArrowsRing : Node3D
 
         string labelText = dir switch
         {
-            "U" => "UP ▲",
-            "D" => isSecret ? "SECRET ▼" : "DOWN ▼",
+            "U" => "UP",
+            "D" => isSecret ? "SECRET ▼" : "DOWN",
             _ => isSecret ? $"★ {dir}" : dir,
+        };
+        float labelY = dir switch
+        {
+            "U" => 0.82f,
+            "D" => -0.82f,
+            _ => 0.42f,
         };
         var label = new Label3D
         {
             Text = labelText,
             FontSize = 30,
             PixelSize = 0.009f,
-            Position = new Vector3(0f, isVertical ? 0.68f : 0.42f, 0f),
+            Position = new Vector3(0f, labelY, 0f),
             Modulate = new Color(1.0f, 0.98f, 0.82f, 1.0f),
             OutlineModulate = new Color(0.05f, 0.04f, 0.02f, 1.0f),
             OutlineSize = 9,
@@ -191,8 +204,10 @@ public partial class DirectionArrowsRing : Node3D
         _arrows.Add(new ArrowVisual
         {
             Direction = dir,
+            IsVertical = isVertical,
             IsSecretUnlocked = isSecret,
             Root = root,
+            FacingHolder = facingHolder,
             BaseLocalPos = localPos,
             Material = mat,
             Label = label,
@@ -299,7 +314,7 @@ public partial class DirectionArrowsRing : Node3D
         foreach (var arrow in _arrows)
         {
             if (!IsInstanceValid(arrow.Root)) continue;
-            var center = arrow.Root.GlobalPosition + new Vector3(0f, 0.12f, 0f);
+            var center = arrow.Root.GlobalPosition + new Vector3(0f, arrow.IsVertical ? 0f : 0.12f, 0f);
             var toPoint = center - rayOrigin;
             float along = toPoint.Dot(rayDir);
             if (along < 0f) continue;
@@ -315,13 +330,18 @@ public partial class DirectionArrowsRing : Node3D
         return bestDir;
     }
 
-    public void UpdateAnimation(float time, float dt)
+    public void UpdateAnimation(float time, float dt, float cameraOrbitYawRad = 0f)
     {
         if (!Visible) return;
 
         foreach (var a in _arrows)
         {
             if (!IsInstanceValid(a.Root)) continue;
+
+            if (a.FacingHolder is not null && IsInstanceValid(a.FacingHolder))
+            {
+                a.FacingHolder.Rotation = new Vector3(0f, cameraOrbitYawRad, 0f);
+            }
 
             if (a.PopInProgress < 1f)
             {

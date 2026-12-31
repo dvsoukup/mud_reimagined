@@ -141,6 +141,7 @@ class CombatService(
         }
 
         val sameTarget = player.inCombat && player.combatTargetInstanceId == target.instanceId
+        val interruptedLogout = player.recordCombatActivity()
         player.isResting = false
         player.isMeditating = false
         player.inCombat = true
@@ -149,6 +150,9 @@ class CombatService(
         player.pendingAction = action
         player.autocombatQueueStamp = queueStampGen.getAndIncrement()
 
+        if (interruptedLogout) {
+            terminal.sendLineToSession(player.sessionId, "Combat interrupted your exit from the realm!", MudColorRole.COMBAT_HIT, "system")
+        }
         if (sameTarget) {
             terminal.sendLineToSession(player.sessionId, "*Combat Off*", MudColorRole.COMBAT_TOGGLE, "combat")
         }
@@ -160,8 +164,9 @@ class CombatService(
      * Breaks active combat and clears resting/meditating/sneaking flags for [player].
      */
     suspend fun breakCombat(player: PlayerCharacter) {
-        val wasActive = player.inCombat || player.isResting || player.isMeditating || player.isSneaking
+        val wasActive = player.inCombat || player.isResting || player.isMeditating || player.isSneaking || player.isLoggingOut
         val wasInCombat = player.inCombat
+        val wasLoggingOut = player.cancelLogout()
         player.inCombat = false
         player.combatTargetInstanceId = null
         player.combatTargetName = ""
@@ -170,7 +175,10 @@ class CombatService(
         player.isMeditating = false
         player.isSneaking = false
         if (wasInCombat) {
+            player.recordCombatActivity()
             terminal.sendLineToSession(player.sessionId, "*Combat Off*", MudColorRole.COMBAT_TOGGLE, "combat")
+        } else if (wasLoggingOut) {
+            terminal.sendLineToSession(player.sessionId, "You stand up, cancelling your exit from the realm.", MudColorRole.DEFAULT, "system")
         } else if (wasActive) {
             terminal.sendLineToSession(player.sessionId, "You stop what you were doing.", MudColorRole.DEFAULT, "system")
         }
@@ -774,6 +782,7 @@ class CombatService(
         val player = plan.player
         val target = plan.target
         if (!target.isAlive) return false
+        player.recordCombatActivity()
 
         // If player is auto-attacking with a ranged weapon, consume ammo per swing
         if (plan.attackKind == AttackKind.RANGED) {
@@ -922,6 +931,9 @@ class CombatService(
 
         target.isResting = false
         target.isMeditating = false
+        if (target.recordCombatActivity()) {
+            terminal.sendLineToSession(target.sessionId, "Combat interrupted your exit from the realm!", MudColorRole.COMBAT_HIT, "system")
+        }
 
         val res = CombatFormulas.resolveAttack(
             attackerAv = (monster.accuracy + slot.accuracyMod).coerceAtLeast(0),

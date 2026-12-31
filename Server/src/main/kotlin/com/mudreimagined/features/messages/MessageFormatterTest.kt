@@ -76,6 +76,44 @@ class MessageFormatterTest {
             "The orc rogue slashes you for 11 damage!",
             MessageFormatter.formatMonsterHit(catalog, 6, "orc rogue", 11, isCrit = false, rng = Random(1)),
         )
+        assertEquals(
+            "The orc rogue critically slashes you for 22 damage!",
+            MessageFormatter.formatMonsterHit(catalog, 6, "orc rogue", 22, isCrit = true, rng = Random(1)),
+        )
+    }
+
+    @Test
+    fun `monster critical hits place critically before the attack verb instead of prefixing CRITICAL`() {
+        val catalog = InMemoryMessageCatalogRepository(
+            combatMessages = listOf(
+                CombatMessageEntry(1, 67, CombatMessageKind.WEAPON_HIT, "slashes", "slashes", "slashes"),
+                CombatMessageEntry(2, 100, CombatMessageKind.MONSTER_HIT, "", "The %s bites you for %d damage!", ""),
+                CombatMessageEntry(3, 101, CombatMessageKind.MONSTER_HIT, "", "The %s %s you for %d damage!", ""),
+                CombatMessageEntry(4, 102, CombatMessageKind.MONSTER_HIT, "", "The %s bites you!", ""),
+            ),
+            monsterBindings = listOf(
+                MonsterMessageBinding(1, null, null, attackHitMsgId = 2, null, null),
+                MonsterMessageBinding(2, null, null, attackHitMsgId = 3, null, null, weaponHitMsgId = 1),
+                MonsterMessageBinding(3, null, null, attackHitMsgId = 4, null, null),
+            ),
+        )
+
+        assertEquals(
+            "The giant rat critically bites you for 33 damage!",
+            MessageFormatter.formatMonsterHit(catalog, 1, "giant rat", 33, isCrit = true, rng = Random(1)),
+        )
+        assertEquals(
+            "The orc rogue critically slashes you for 25 damage!",
+            MessageFormatter.formatMonsterHit(catalog, 2, "orc rogue", 25, isCrit = true, rng = Random(1)),
+        )
+        assertEquals(
+            "The giant rat critically bites you! (33 damage!)",
+            MessageFormatter.formatMonsterHit(catalog, 3, "giant rat", 33, isCrit = true, rng = Random(1)),
+        )
+        assertEquals(
+            "giant rat critically hits you for 33 damage!",
+            MessageFormatter.formatMonsterHit(catalog, 999, "giant rat", 33, isCrit = true, rng = Random(1)),
+        )
     }
 
     @Test

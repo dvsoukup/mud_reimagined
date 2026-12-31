@@ -85,8 +85,6 @@ public partial class DioramaWorldController : Node3D
 
     // World View HUD overlays
     private Label _pitchBadge = null!;
-    private Button _nodesToggleBtn = null!;
-    private bool _showNodeOverlay = true;
     private HBoxContainer _searchResultsBar = null!;
     private LineEdit? _jumpInput;
     private DioramaCompassControl _compass = null!;
@@ -250,55 +248,8 @@ public partial class DioramaWorldController : Node3D
 
     private void PreloadArt()
     {
+        // Only entity actor cutouts are loaded; the 3D world itself uses zero terrain/environment assets.
         _art.Preload(
-            (ArtCategory.Terrain, "ground_floor"),
-            (ArtCategory.Terrain, "ground_floor_normal"),
-            (ArtCategory.Terrain, "dirt_trail"),
-            (ArtCategory.Terrain, "dirt_trail_normal"),
-            (ArtCategory.Terrain, "city_cobble"),
-            (ArtCategory.Terrain, "diorama_earth_edge"),
-            (ArtCategory.Terrain, "sand_floor"),
-            (ArtCategory.Terrain, "snow_floor"),
-            (ArtCategory.Terrain, "stone_cobble_floor"),
-            (ArtCategory.Terrain, "rocky_mountain_floor"),
-            (ArtCategory.Terrain, "cave_stone_floor"),
-            (ArtCategory.Terrain, "water_surface"),
-            (ArtCategory.Terrain, "swamp_mud_floor"),
-            (ArtCategory.Terrain, "volcanic_basalt_floor"),
-            (ArtCategory.Terrain, "desert_footprints_trail"),
-            (ArtCategory.Terrain, "desert_footprints_trail_normal"),
-            (ArtCategory.Terrain, "tundra_sled_tracks"),
-            (ArtCategory.Terrain, "tundra_sled_tracks_normal"),
-            (ArtCategory.Terrain, "mountain_hiking_trail"),
-            (ArtCategory.Terrain, "mountain_hiking_trail_normal"),
-            (ArtCategory.Terrain, "town_cobble_walkway"),
-            (ArtCategory.Terrain, "town_cobble_walkway_normal"),
-            (ArtCategory.Terrain, "rhuduar_grungy_road"),
-            (ArtCategory.Terrain, "rhuduar_grungy_road_normal"),
-            (ArtCategory.Terrain, "swamp_boardwalk_trail"),
-            (ArtCategory.Terrain, "swamp_boardwalk_trail_normal"),
-            (ArtCategory.Terrain, "cave_worn_flagstones"),
-            (ArtCategory.Terrain, "cave_worn_flagstones_normal"),
-            (ArtCategory.Terrain, "volcanic_ash_trail"),
-            (ArtCategory.Terrain, "volcanic_ash_trail_normal"),
-            (ArtCategory.Terrain, "planar_runic_path"),
-            (ArtCategory.Terrain, "planar_runic_path_normal"),
-            (ArtCategory.Environment, "oak_1"),
-            (ArtCategory.Environment, "undergrowth"),
-            (ArtCategory.Environment, "grass_tuft"),
-            (ArtCategory.Environment, "ground_mist"),
-            (ArtCategory.Environment, "god_ray"),
-            (ArtCategory.Environment, "desert_cactus"),
-            (ArtCategory.Environment, "desert_rock_spire"),
-            (ArtCategory.Environment, "tundra_pine"),
-            (ArtCategory.Environment, "mountain_pine"),
-            (ArtCategory.Environment, "mountain_cliff_wall"),
-            (ArtCategory.Landmarks, "silvermere_gate"),
-            (ArtCategory.Landmarks, "ruin_arch"),
-            (ArtCategory.Landmarks, "blue_tower"),
-            (ArtCategory.Landmarks, "city_house"),
-            (ArtCategory.Landmarks, "sewer_wall"),
-            (ArtCategory.Landmarks, "sewer_grate"),
             (ArtCategory.Monsters, "shadow_wolf"),
             (ArtCategory.Monsters, "orc_rogue"),
             (ArtCategory.Npcs, "player_hero")
@@ -392,18 +343,21 @@ public partial class DioramaWorldController : Node3D
         worldVBox.AddThemeConstantOverride("separation", 0);
         worldClip.AddChild(worldVBox);
 
-        // Compact draggable header bar for moving the World Scenery card without interfering with 3D orbit
-        var worldHeaderMargin = new MarginContainer
+        // Compact draggable header bar with live theme material texture for moving the World Scenery card
+        var worldHeaderPanel = new PanelContainer
         {
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
         };
-        worldHeaderMargin.AddThemeConstantOverride("margin_left", 10);
-        worldHeaderMargin.AddThemeConstantOverride("margin_right", 10);
-        worldHeaderMargin.AddThemeConstantOverride("margin_top", 4);
-        worldHeaderMargin.AddThemeConstantOverride("margin_bottom", 4);
+        var worldHeaderHost = _uiTheme.ApplyFloatingPane(
+            worldHeaderPanel,
+            accent: ObsidianSpecularAccent.Cyan,
+            headerHeightPx: 0,
+            contentMarginH: 10,
+            contentMarginV: 4,
+            cornerRadius: 0);
         var worldHeaderRow = _uiTheme.CreatePaneHeader("WORLD SCENERY", out _, "Drag to move", ObsidianSpecularAccent.Cyan);
-        worldHeaderMargin.AddChild(worldHeaderRow);
-        worldVBox.AddChild(worldHeaderMargin);
+        worldHeaderHost.AddChild(worldHeaderRow);
+        worldVBox.AddChild(worldHeaderPanel);
 
         var worldPane = new Control
         {
@@ -532,6 +486,7 @@ public partial class DioramaWorldController : Node3D
         };
         _menuHub.AutomationProfileChanged += profile => _automationProfile = profile;
         _menuHub.LogoutRequested += OnLogoutToCharacterSelectRequested;
+        _authClient.LeftRealmReceived += OnLeftRealmCompleted;
         _menuHub.ThemeSelected += OnUiThemeSelected;
         _menuHub.ResetLayoutRequested += () => _dashboardGrid.ResetToDefaultLayout();
         _menuHub.LayoutLockChanged += OnLayoutLockChanged;
@@ -592,22 +547,10 @@ public partial class DioramaWorldController : Node3D
         };
         worldPane.AddChild(_compass);
 
-        _nodesToggleBtn = new Button
-        {
-            Text = "Nodes: ON (N)",
-            AnchorLeft = 0, AnchorRight = 0, AnchorTop = 1, AnchorBottom = 1,
-            OffsetLeft = 12, OffsetTop = -34, OffsetRight = 124, OffsetBottom = -8,
-            FocusMode = Control.FocusModeEnum.None,
-        };
-        _nodesToggleBtn.AddThemeFontSizeOverride("font_size", 11);
-        _uiTheme.StyleButton(_nodesToggleBtn, primary: false);
-        _nodesToggleBtn.Pressed += ToggleNodeOverlay;
-        worldPane.AddChild(_nodesToggleBtn);
-
         _pitchBadge = new Label
         {
             AnchorLeft = 1, AnchorRight = 1, AnchorTop = 1, AnchorBottom = 1,
-            OffsetLeft = -420, OffsetTop = -30, OffsetRight = -12, OffsetBottom = -8,
+            OffsetLeft = -400, OffsetTop = -30, OffsetRight = -12, OffsetBottom = -8,
             HorizontalAlignment = HorizontalAlignment.Right,
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
@@ -624,19 +567,19 @@ public partial class DioramaWorldController : Node3D
         var env = new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Color,
-            BackgroundColor = new Color(0.055f, 0.08f, 0.115f),
+            BackgroundColor = new Color(0.115f, 0.122f, 0.132f),
             AmbientLightSource = Godot.Environment.AmbientSource.Color,
-            AmbientLightColor = new Color(0.56f, 0.68f, 0.78f),
-            AmbientLightEnergy = 0.88f,
+            AmbientLightColor = new Color(0.74f, 0.77f, 0.82f),
+            AmbientLightEnergy = 0.95f,
             FogEnabled = true,
             FogMode = Godot.Environment.FogModeEnum.Exponential,
-            FogLightColor = new Color(0.065f, 0.095f, 0.135f),
-            FogDensity = 0.0085f,
+            FogLightColor = new Color(0.115f, 0.122f, 0.132f),
+            FogDensity = 0.011f,
             GlowEnabled = true,
-            GlowIntensity = 0.52f,
-            GlowBloom = 0.16f,
+            GlowIntensity = 0.35f,
+            GlowBloom = 0.12f,
             TonemapMode = Godot.Environment.ToneMapper.Aces,
-            TonemapExposure = 1.1f,
+            TonemapExposure = 1.05f,
         };
         _worldEnv = new WorldEnvironment { Environment = env };
         parentViewport.AddChild(_worldEnv);
@@ -705,14 +648,27 @@ public partial class DioramaWorldController : Node3D
 
     private void OnLogoutToCharacterSelectRequested()
     {
+        if (!_webSocket.IsConnected) return;
         _autoNavigator.Stop();
-        _activeTargetInstanceId = "";
-        _activeTargetName = "";
-        _inventoryPanel.Visible = false;
-        _shopPanel.Visible = false;
-        _workspaceRoot.Visible = false;
-        _menuHub.Visible = false;
-        _authOverlay.ReturnToCharacterSelect();
+        // Request server-authoritative 10-second kneel-to-exit countdown (with 30s combat cooldown check).
+        // Do not switch back to Character Select until the server emits auth.leave_realm_response.
+        _ = _authClient.LeaveRealmAsync();
+    }
+
+    private void OnLeftRealmCompleted(AuthLoginResponse response)
+    {
+        if (!response.Success) return;
+        Callable.From(() =>
+        {
+            _autoNavigator.Stop();
+            _activeTargetInstanceId = "";
+            _activeTargetName = "";
+            _inventoryPanel.Visible = false;
+            _shopPanel.Visible = false;
+            _workspaceRoot.Visible = false;
+            _menuHub.Visible = false;
+            _authOverlay.ReturnToCharacterSelect(sendLeaveRealm: false);
+        }).CallDeferred();
     }
 
     private void OnTerminalCommandSubmitted(string rawCommand)
@@ -790,7 +746,7 @@ public partial class DioramaWorldController : Node3D
         _playerPos = new Vector3(0, AvatarGroundY, 0);
         _glideProgress = 1f;
 
-        _renderer.RenderSnapshot(_worldRoot, snapshot, center, _showNodeOverlay);
+        _renderer.RenderSnapshot(_worldRoot, snapshot, center);
         ApplyBiomeMood(center);
         UpdateHudForRoom(snapshot, center);
         _mapPanel.UpdateSnapshot(snapshot);
@@ -946,18 +902,16 @@ public partial class DioramaWorldController : Node3D
 
     private void ApplyBiomeMood(RoomNodeProto room)
     {
-        var profile = BiomeVisualProfile.ForRoom(room);
+        // Uniform faint-grey void atmosphere while rebuilding the world from scratch
         var env = _worldEnv.Environment;
-        float darkFactor = room.Light < -100 ? 0.68f : room.Light < 0 ? 0.85f : 1.0f;
+        env.BackgroundColor = new Color(0.115f, 0.122f, 0.132f);
+        env.FogLightColor = new Color(0.115f, 0.122f, 0.132f);
+        env.FogDensity = 0.011f;
+        env.AmbientLightEnergy = 0.95f;
 
-        env.BackgroundColor = profile.SkyTop * 0.85f * darkFactor;
-        env.FogLightColor = profile.FogColor * 0.75f * darkFactor;
-        env.FogDensity = MathF.Min(0.011f, profile.FogDensity * 0.45f);
-        env.AmbientLightEnergy = profile.AmbientEnergy * darkFactor;
-
-        _sunLight.LightColor = profile.SunColor;
-        _sunLight.LightEnergy = profile.SunEnergy * darkFactor;
-        _playerLantern.LightEnergy = room.Light < 0 ? 3.2f : 2.3f;
+        _sunLight.LightColor = new Color(0.92f, 0.94f, 0.98f);
+        _sunLight.LightEnergy = 1.05f;
+        _playerLantern.LightEnergy = 1.4f;
     }
 
     private void RenderSearchResults(SearchRoomsResponse response)
@@ -994,19 +948,6 @@ public partial class DioramaWorldController : Node3D
         _uiTheme.StyleButton(closeBtn, primary: false);
         closeBtn.Pressed += () => _searchResultsBar.Visible = false;
         _searchResultsBar.AddChild(closeBtn);
-    }
-
-    private void ToggleNodeOverlay()
-    {
-        _showNodeOverlay = !_showNodeOverlay;
-        if (_renderer.NodeOverlayRoot is not null && IsInstanceValid(_renderer.NodeOverlayRoot))
-        {
-            _renderer.NodeOverlayRoot.Visible = _showNodeOverlay;
-        }
-        if (_nodesToggleBtn is not null)
-        {
-            _nodesToggleBtn.Text = _showNodeOverlay ? "Nodes: ON (N)" : "Nodes: OFF (N)";
-        }
     }
 
     private void OnUiThemeSelected(UiThemePreset preset)
@@ -1153,7 +1094,12 @@ public partial class DioramaWorldController : Node3D
 
                     case Key.Space:  TryStep("U", silentIfNoExit: false); break;
                     case Key.Shift:  TryStep("D", silentIfNoExit: false); break;
-                    case Key.N:      ToggleNodeOverlay(); break;
+                    case Key.X:
+                        if (_webSocket.IsConnected && _workspaceRoot.Visible)
+                        {
+                            _ = _gameClient.SendCommandAsync("x");
+                        }
+                        break;
                 }
             }
             return;
@@ -1401,7 +1347,7 @@ public partial class DioramaWorldController : Node3D
 
         _directionArrows.Position = _playerPos;
         _directionArrows.Visible = _glideProgress >= 0.99f && _currentRoom is not null;
-        _directionArrows.UpdateAnimation(_time, dt);
+        _directionArrows.UpdateAnimation(_time, dt, _currentOrbitRad);
 
         UpdateActorHoverWheel(dt);
 
@@ -1437,7 +1383,7 @@ public partial class DioramaWorldController : Node3D
 
         _renderer.UpdateCameraOcclusion(_camera.GlobalPosition);
         _compass.SetHeading(_currentOrbitRad, CardinalDirs[_orbitIndex]);
-        _pitchBadge.Text = $"3/4 Open World ({CardinalDirs[_orbitIndex]}-Up) • WASD Move • Space/Shift U/D • Q/E Orbit • N Nodes";
+        _pitchBadge.Text = $"Void View ({CardinalDirs[_orbitIndex]}-Up) • WASD Move • Space/Shift U/D • Q/E Orbit • Scroll Zoom";
     }
 
     private void UpdateActorHoverWheel(float dt)

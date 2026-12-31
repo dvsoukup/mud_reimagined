@@ -3,7 +3,9 @@ package com.mudreimagined.features.authentication
 import com.mudreimagined.features.character.CharacterAppearance
 import com.mudreimagined.features.character.CharacterCatalogRepository
 import com.mudreimagined.features.character.CharacterService
+import com.mudreimagined.features.character.PlayerCharacter
 import com.mudreimagined.features.character.PrimaryStats
+import com.mudreimagined.features.character.RealmLogoutService
 import com.mudreimagined.features.realm.RealmCatalogRepository
 import com.mudreimagined.protocol.AuthLoginRequest
 import com.mudreimagined.protocol.AuthRegisterRequest
@@ -43,8 +45,16 @@ class AuthenticationTransport(
     private val messageBus: MessageBus,
     private val realmCatalog: RealmCatalogRepository? = null,
     private val devAutoLoginEmail: String? = null,
+    private val realmLogoutService: RealmLogoutService? = null,
 ) {
     private val socketToAccountSession = ConcurrentHashMap<String, AccountSession>()
+
+    /**
+     * Optional hook invoked when a player seamlessly reconnects to an already-live character in the realm
+     * (e.g., after closing the client without logging out / linkdead).
+     */
+    @Volatile
+    var onCharacterReconnected: (suspend (oldSessionId: String, newSessionId: String, player: PlayerCharacter) -> Unit)? = null
 
     /**
      * Registers WebSocket message bus handlers for `auth.register`, `auth.login`,
@@ -260,15 +270,31 @@ class AuthenticationTransport(
                 CharacterAppearance()
             }
 
+            var reconnectedFromSessionId: String? = null
             val selectedResult = if (req.existingPlayerId > 0) {
                 if (boundSession == null) {
                     Result.failure(IllegalStateException("You must sign in before selecting an existing character."))
                 } else {
-                    characterService.loadExistingCharacter(
-                        sessionId = ctx.sessionId,
-                        accountId = boundSession.accountId,
-                        playerId = req.existingPlayerId,
-                    )
+                    val liveChar = characterService.findByPersistedPlayerId(req.existingPlayerId)
+                    if (liveChar != null && liveChar.accountId == boundSession.accountId) {
+                        val oldSessionId = liveChar.sessionId
+                        reconnectedFromSessionId = oldSessionId
+                        val rebound = if (oldSessionId != ctx.sessionId) {
+                            socketToAccountSession.remove(oldSessionId)
+                            characterService.rebindSession(oldSessionId, ctx.sessionId) ?: liveChar
+                        } else {
+                            liveChar.isLinkdead = false
+                            liveChar.linkdeadSinceEpochMs = 0L
+                            liveChar
+                        }
+                        Result.success(rebound)
+                    } else {
+                        characterService.loadExistingCharacter(
+                            sessionId = ctx.sessionId,
+                            accountId = boundSession.accountId,
+                            playerId = req.existingPlayerId,
+                        )
+                    }
                 }
             } else {
                 val targetRealmId = if (req.realmId > 0) {
@@ -319,6 +345,9 @@ class AuthenticationTransport(
                             return@registerHandler
                         }
                     }
+                    reconnectedFromSessionId?.let { oldSessionId ->
+                        onCharacterReconnected?.invoke(oldSessionId, ctx.sessionId, selected)
+                    }
                     characterService.publishState(selected)
                 },
                 onFailure = { error ->
@@ -340,45 +369,14 @@ class AuthenticationTransport(
         }
 
         messageBus.registerHandler(EVENT_AUTH_LEAVE_REALM) { ctx, env ->
-            characterService.removeSession(ctx.sessionId)
-            val boundSession = socketToAccountSession[ctx.sessionId]
-            val response = if (boundSession != null) {
-                accountService.leaveRealm(boundSession.sessionToken)
-                val chars = accountService.listCharacters(boundSession.accountId)
-                authLoginResponse {
-                    success = true
-                    sessionToken = boundSession.sessionToken
-                    accountId = boundSession.accountId
-                    characters.addAll(
-                        chars.map { c ->
-                            accountCharacterSummaryProto {
-                                playerId = c.playerId
-                                fullName = c.fullName
-                                raceId = c.raceId
-                                classId = c.classId
-                                level = c.level
-                                mapId = c.mapId
-                                roomId = c.roomId
-                                realmId = c.realmId
-                                realmName = c.realmName
-                            }
-                        },
-                    )
-                }
-            } else {
-                authLoginResponse {
-                    success = true
-                }
+            val player = characterService.getCharacter(ctx.sessionId)
+            if (player != null && realmLogoutService != null) {
+                // Initiate the 10-second kneel-to-exit countdown (enforcing the 30-second combat cooldown).
+                // EVENT_AUTH_LEAVE_REALM_RESPONSE is emitted once the 10-second countdown completes.
+                realmLogoutService.requestLogout(player)
+                return@registerHandler
             }
-            ctx.reply(
-                eventEnvelope {
-                    type = EVENT_AUTH_LEAVE_REALM_RESPONSE
-                    payload = response.toByteString()
-                    timestampEpochMs = System.currentTimeMillis()
-                    correlationId = env.correlationId
-                    scope = "session:${ctx.sessionId}"
-                },
-            )
+            completeLogoutForSession(ctx.sessionId, correlationId = env.correlationId)
         }
 
         messageBus.registerHandler(EVENT_AUTH_CATALOG) { ctx, env ->
@@ -461,7 +459,62 @@ class AuthenticationTransport(
     }
 
     /**
-     * Releases any bound account realm session when a WebSocket disconnects.
+     * Completes a validated realm exit for [socketSessionId]: removes the character from live play,
+     * releases the account's active realm character lock, and emits `auth.leave_realm_response`
+     * with the refreshed character roster so the client transitions cleanly to Character Select.
+     */
+    suspend fun completeLogoutForSession(socketSessionId: String, correlationId: String = "") {
+        characterService.removeSession(socketSessionId)
+        val boundSession = socketToAccountSession[socketSessionId]
+        val response = if (boundSession != null) {
+            accountService.leaveRealm(boundSession.sessionToken)
+            val chars = accountService.listCharacters(boundSession.accountId)
+            authLoginResponse {
+                success = true
+                sessionToken = boundSession.sessionToken
+                accountId = boundSession.accountId
+                characters.addAll(
+                    chars.map { c ->
+                        accountCharacterSummaryProto {
+                            playerId = c.playerId
+                            fullName = c.fullName
+                            raceId = c.raceId
+                            classId = c.classId
+                            level = c.level
+                            mapId = c.mapId
+                            roomId = c.roomId
+                            realmId = c.realmId
+                            realmName = c.realmName
+                        }
+                    },
+                )
+            }
+        } else {
+            authLoginResponse {
+                success = true
+            }
+        }
+        messageBus.publish(
+            eventEnvelope {
+                type = EVENT_AUTH_LEAVE_REALM_RESPONSE
+                payload = response.toByteString()
+                timestampEpochMs = System.currentTimeMillis()
+                this.correlationId = correlationId
+                scope = "session:$socketSessionId"
+            },
+        )
+    }
+
+    /**
+     * Detaches the WebSocket mapping without releasing the DB realm character lock, used when a
+     * client closes abruptly so the character stays live/linkdead in the realm until re-login or death.
+     */
+    fun detachSocketOnly(socketSessionId: String) {
+        socketToAccountSession.remove(socketSessionId)
+    }
+
+    /**
+     * Releases any bound account realm session when a WebSocket disconnects without a live persisted character.
      */
     fun clearSocketSession(socketSessionId: String) {
         socketToAccountSession.remove(socketSessionId)?.let { session ->

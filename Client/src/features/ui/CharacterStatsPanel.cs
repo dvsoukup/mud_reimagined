@@ -23,6 +23,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     private const int MovementBarHeightPx = 6;
     private const float MovementBarWidthRatio = 0.34f;
     private const float MovementBarSpacerRatio = 0.66f;
+    private const float MovementWithLogoutSpacerRatio = 0.32f;
     private const int HeaderFontSizePx = 14;
     private const int SubFontSizePx = 11;
     private const int BadgeCornerRadiusPx = 7;
@@ -45,6 +46,17 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     private double _movementChargeDurationSec = 2.00;
     private double _movementElapsedSec;
     private bool _movementRecharging;
+
+    private VBoxContainer _logoutCol = null!;
+    private Label _logoutLabel = null!;
+    private Label _logoutTimeLabel = null!;
+    private ProgressBar _logoutBar = null!;
+    private StyleBoxFlat _logoutFillStyle = null!;
+    private Control _moveSpacer = null!;
+    private long _lastLogoutReadyAtEpochMs;
+    private double _logoutDurationSec = 10.0;
+    private double _logoutElapsedSec;
+    private bool _logoutActive;
 
     private Label _wealthValueLabel = null!;
     private Label _encumValueLabel = null!;
@@ -161,8 +173,9 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
 
         _theme.ThemeChanged += ApplyActiveTheme;
 
-        // Thin 1/3-width Movement cooldown bar directly below the XP bar
+        // Thin 1/3-width Movement cooldown bar + adjacent Logout countdown bar directly below the XP bar
         var moveOuterRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        moveOuterRow.AddThemeConstantOverride("separation", 8);
         barsBox.AddChild(moveOuterRow);
 
         var moveCol = new VBoxContainer
@@ -228,12 +241,66 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
         _movementBar.AddThemeStyleboxOverride("fill", _movementFillStyle);
         moveCol.AddChild(_movementBar);
 
-        moveOuterRow.AddChild(new Control
+        // Adjacent 10-second Logout progress bar (shown while kneeling to exit the realm)
+        _logoutCol = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsStretchRatio = MovementBarWidthRatio,
+            Visible = false,
+        };
+        _logoutCol.AddThemeConstantOverride("separation", 2);
+        moveOuterRow.AddChild(_logoutCol);
+
+        var logoutHeaderRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _logoutCol.AddChild(logoutHeaderRow);
+
+        _logoutLabel = new Label
+        {
+            Text = "Logout",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _logoutLabel.AddThemeFontSizeOverride("font_size", 9);
+        _logoutLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
+        logoutHeaderRow.AddChild(_logoutLabel);
+
+        _logoutTimeLabel = new Label
+        {
+            Text = "10.0s",
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        _logoutTimeLabel.AddThemeFontSizeOverride("font_size", 9);
+        _logoutTimeLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
+        logoutHeaderRow.AddChild(_logoutTimeLabel);
+
+        _logoutBar = new ProgressBar
+        {
+            MinValue = 0.0,
+            MaxValue = 1.0,
+            Value = 0.0,
+            ShowPercentage = false,
+            CustomMinimumSize = new Vector2(0, MovementBarHeightPx),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        var logoutBg = (StyleBoxFlat)moveBg.Duplicate();
+        _logoutFillStyle = new StyleBoxFlat
+        {
+            BgColor = ObsidianGlassTokens.AccentAmber,
+            CornerRadiusTopLeft = 2,
+            CornerRadiusTopRight = 2,
+            CornerRadiusBottomLeft = 2,
+            CornerRadiusBottomRight = 2,
+        };
+        _logoutBar.AddThemeStyleboxOverride("background", logoutBg);
+        _logoutBar.AddThemeStyleboxOverride("fill", _logoutFillStyle);
+        _logoutCol.AddChild(_logoutBar);
+
+        _moveSpacer = new Control
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsStretchRatio = MovementBarSpacerRatio,
             MouseFilter = MouseFilterEnum.Ignore,
-        });
+        };
+        moveOuterRow.AddChild(_moveSpacer);
 
         // Compact Recessed Stat Pills (Wealth / Encum / Lives)
         var pillsGrid = new GridContainer
@@ -312,28 +379,44 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
 
     public override void _Process(double delta)
     {
-        if (!_movementRecharging || _movementBar is null) return;
-
-        _movementElapsedSec += delta;
-        double progress = _movementChargeDurationSec > 0.001
-            ? Math.Clamp(_movementElapsedSec / _movementChargeDurationSec, 0.0, 1.0)
-            : 1.0;
-        _movementBar.Value = progress;
-
-        double remainingSec = Math.Max(0.0, _movementChargeDurationSec - _movementElapsedSec);
-        if (_movementTimeLabel is not null)
+        if (_movementRecharging && _movementBar is not null)
         {
-            _movementTimeLabel.Text = progress >= 1.0
-                ? $"{_movementChargeDurationSec:0.00}s"
-                : $"{remainingSec:0.00}s";
+            _movementElapsedSec += delta;
+            double progress = _movementChargeDurationSec > 0.001
+                ? Math.Clamp(_movementElapsedSec / _movementChargeDurationSec, 0.0, 1.0)
+                : 1.0;
+            _movementBar.Value = progress;
+
+            double remainingSec = Math.Max(0.0, _movementChargeDurationSec - _movementElapsedSec);
+            if (_movementTimeLabel is not null)
+            {
+                _movementTimeLabel.Text = progress >= 1.0
+                    ? $"{_movementChargeDurationSec:0.00}s"
+                    : $"{remainingSec:0.00}s";
+            }
+
+            if (progress >= 1.0)
+            {
+                _movementRecharging = false;
+                _movementFillStyle.BgColor = ObsidianGlassTokens.AccentEmerald;
+                _movementLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+                _movementTimeLabel?.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
+            }
         }
 
-        if (progress >= 1.0)
+        if (_logoutActive && _logoutBar is not null)
         {
-            _movementRecharging = false;
-            _movementFillStyle.BgColor = ObsidianGlassTokens.AccentEmerald;
-            _movementLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
-            _movementTimeLabel?.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
+            _logoutElapsedSec += delta;
+            double progress = _logoutDurationSec > 0.001
+                ? Math.Clamp(_logoutElapsedSec / _logoutDurationSec, 0.0, 1.0)
+                : 1.0;
+            _logoutBar.Value = progress;
+
+            double remainingSec = Math.Max(0.0, _logoutDurationSec - _logoutElapsedSec);
+            if (_logoutTimeLabel is not null)
+            {
+                _logoutTimeLabel.Text = $"{remainingSec:0.0}s";
+            }
         }
     }
 
@@ -390,6 +473,37 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
             }
         }
 
+        // Sync 10-second Logout progress bar next to Movement bar
+        if (s.IsLoggingOut && s.LogoutDurationMs > 0)
+        {
+            if (!_logoutActive || s.LogoutReadyAtEpochMs != _lastLogoutReadyAtEpochMs)
+            {
+                _lastLogoutReadyAtEpochMs = s.LogoutReadyAtEpochMs;
+                long nowEpochMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                long remainingMs = Math.Clamp(s.LogoutReadyAtEpochMs - nowEpochMs, 0L, s.LogoutDurationMs);
+                _logoutDurationSec = s.LogoutDurationMs / 1000.0;
+                _logoutElapsedSec = Math.Max(0.0, (s.LogoutDurationMs - remainingMs) / 1000.0);
+                _logoutActive = true;
+                if (_logoutBar is not null)
+                {
+                    _logoutBar.Value = Math.Clamp(_logoutElapsedSec / _logoutDurationSec, 0.0, 1.0);
+                }
+                if (_logoutTimeLabel is not null)
+                {
+                    _logoutTimeLabel.Text = $"{remainingMs / 1000.0:0.0}s";
+                }
+            }
+            if (_logoutCol is not null) _logoutCol.Visible = true;
+            if (_moveSpacer is not null) _moveSpacer.SizeFlagsStretchRatio = MovementWithLogoutSpacerRatio;
+        }
+        else
+        {
+            _logoutActive = false;
+            _lastLogoutReadyAtEpochMs = 0L;
+            if (_logoutCol is not null) _logoutCol.Visible = false;
+            if (_moveSpacer is not null) _moveSpacer.SizeFlagsStretchRatio = MovementBarSpacerRatio;
+        }
+
         _levelBadge.Text = $"Lvl {s.Level}";
         _nameLabel.Text = s.Name;
         _subLabel.Text = $"{s.RaceName} {s.ClassName} • {s.Title} • {s.AlignmentName}";
@@ -403,6 +517,11 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
         else if (s.InCombat)
         {
             _statusBadge.Text = $"⚔ {s.CombatTargetName}";
+            _statusBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
+        }
+        else if (s.IsLoggingOut)
+        {
+            _statusBadge.Text = "Kneeling (Exiting)";
             _statusBadge.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
         }
         else if (s.IsResting)

@@ -148,7 +148,7 @@ enum class PendingCombatAction {
 }
 
 class PlayerCharacter(
-    val sessionId: String,
+    var sessionId: String,
     var name: String,
     var race: RaceDefinition,
     var charClass: ClassDefinition,
@@ -205,10 +205,48 @@ class PlayerCharacter(
     var kills: Int = 0
     var lastMovementCooldownMs: Long = 0L
     var movementReadyAtMs: Long = 0L
+    var lastCombatEpochMs: Long = 0L
+    var isLoggingOut: Boolean = false
+    var isKneeling: Boolean = false
+    var logoutStartedAtMs: Long = 0L
+    var logoutReadyAtMs: Long = 0L
+    var isLinkdead: Boolean = false
+    var linkdeadSinceEpochMs: Long = 0L
     var title: String = computeClassTitle(level, charClass)
 
     val isUnconscious: Boolean get() = currentHp <= 0 && currentHp > DEFAULT_DEATH_HP
     val isDead: Boolean get() = currentHp <= DEFAULT_DEATH_HP
+
+    /**
+     * Records combat activity at [nowMs], refreshing the 30-second post-combat logout cooldown.
+     * Cancels any active logout countdown and returns `true` if a logout was interrupted.
+     */
+    fun recordCombatActivity(nowMs: Long = System.currentTimeMillis()): Boolean {
+        lastCombatEpochMs = nowMs
+        return cancelLogout()
+    }
+
+    /**
+     * Cancels any active kneel-to-exit logout countdown and returns `true` if one was active.
+     */
+    fun cancelLogout(): Boolean {
+        if (!isLoggingOut) return false
+        isLoggingOut = false
+        isKneeling = false
+        logoutStartedAtMs = 0L
+        logoutReadyAtMs = 0L
+        return true
+    }
+
+    /**
+     * Returns remaining milliseconds before this character may begin exiting the realm.
+     * Returns [COMBAT_LOGOUT_COOLDOWN_MS] while actively in combat, or remaining post-combat cooldown time.
+     */
+    fun combatCooldownRemainingMs(nowMs: Long = System.currentTimeMillis()): Long {
+        if (inCombat) return COMBAT_LOGOUT_COOLDOWN_MS
+        if (lastCombatEpochMs <= 0L) return 0L
+        return (lastCombatEpochMs + COMBAT_LOGOUT_COOLDOWN_MS - nowMs).coerceAtLeast(0L)
+    }
 
     fun equippedWeapon(): ItemInstance? = equipped["weapon"]
 
@@ -241,6 +279,8 @@ class PlayerCharacter(
     companion object {
         const val DEFAULT_DEATH_HP = -15
         const val DEFAULT_REALM_NAME = "Silvermere"
+        const val COMBAT_LOGOUT_COOLDOWN_MS = 30_000L
+        const val LOGOUT_CHANNEL_DURATION_MS = 10_000L
         private const val TITLE_LEVEL_INTERVAL = 5
 
         /**

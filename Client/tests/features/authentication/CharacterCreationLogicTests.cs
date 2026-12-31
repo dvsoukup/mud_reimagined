@@ -354,4 +354,58 @@ public sealed class CharacterCreationLogicTests
         Assert.False(CharacterCreationLogic.ValidateRegistration("hero@example.com", "", "Aldric", "StrongPass1", "StrongPass1").IsValid);
         Assert.False(CharacterCreationLogic.ValidateRegistration("hero@example.com", "123", "Aldric", "StrongPass1", "StrongPass1").IsValid);
     }
+
+    [Fact]
+    public void PartitionCharactersByRealmGroupsAndFormatsRosterEntries()
+    {
+        var logic = new CharacterCreationLogic();
+        var characters = new[]
+        {
+            new MudReimagined.Protocol.AccountCharacterSummaryProto
+            {
+                PlayerId = 10,
+                FullName = "vesper",
+                RaceId = CharacterCreationLogic.RaceIdElf,
+                ClassId = 2,
+                Level = 12,
+                RealmId = 2,
+                RealmName = "Ironveil",
+            },
+            new MudReimagined.Protocol.AccountCharacterSummaryProto
+            {
+                PlayerId = 11,
+                FullName = "holfgar",
+                RaceId = CharacterCreationLogic.RaceIdHuman,
+                ClassId = 1,
+                Level = 34,
+                RealmId = CharacterCreationLogic.RealmIdSilvermere,
+                RealmName = "Silvermere",
+            },
+            new MudReimagined.Protocol.AccountCharacterSummaryProto
+            {
+                PlayerId = 12,
+                FullName = "lyra",
+                RaceId = CharacterCreationLogic.RaceIdHuman,
+                ClassId = 1,
+                Level = 5,
+                RealmId = CharacterCreationLogic.RealmIdSilvermere,
+                RealmName = "",
+            },
+        };
+
+        var groups = logic.PartitionCharactersByRealm(characters);
+
+        Assert.Equal(2, groups.Count);
+        Assert.Equal("Silvermere", groups[0].RealmName);
+        Assert.Equal(2, groups[0].Characters.Count);
+        Assert.Equal(1, groups[0].Characters[0].Index);
+        Assert.Equal("holfgar - lvl 34 Human Warrior", groups[0].Characters[0].DisplayText);
+        Assert.Equal(2, groups[0].Characters[1].Index);
+        Assert.Equal("lyra - lvl 5 Human Warrior", groups[0].Characters[1].DisplayText);
+
+        Assert.Equal("Ironveil", groups[1].RealmName);
+        Assert.Single(groups[1].Characters);
+        Assert.Equal(0, groups[1].Characters[0].Index);
+        Assert.StartsWith("vesper - lvl 12 Elf ", groups[1].Characters[0].DisplayText);
+    }
 }

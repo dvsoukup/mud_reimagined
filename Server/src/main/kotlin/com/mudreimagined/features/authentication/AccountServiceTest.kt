@@ -185,7 +185,14 @@ class AccountServiceTest {
         val blockedSecondEnter = service.enterRealm(secondSession.sessionToken, account.id, SECOND_PLAYER_ID)
         assertTrue(blockedSecondEnter.isFailure)
 
-        service.leaveRealm(firstSession.sessionToken)
+        // Re-logging into the SAME character from a new session seamlessly transfers the realm lock
+        val thirdSession = service.login(NORMALIZED_EMAIL, VALID_PASSWORD, ipAddress = CLIENT_IP).getOrThrow()
+        val reLoginSameChar = service.enterRealm(thirdSession.sessionToken, account.id, FIRST_PLAYER_ID)
+        assertTrue(reLoginSameChar.isSuccess)
+        assertEquals(FIRST_PLAYER_ID, reLoginSameChar.getOrThrow().playerId)
+        assertNotNull(repository.findSessionByToken(firstSession.sessionToken)?.disconnectedAt)
+
+        service.leaveRealm(thirdSession.sessionToken)
         assertNull(repository.findActiveRealmSession(account.id))
 
         val allowedSecondEnter = service.enterRealm(secondSession.sessionToken, account.id, SECOND_PLAYER_ID)
