@@ -36,6 +36,7 @@ public sealed class RealmCharacterTabBarLogic
 {
     private readonly List<string> _realmOrder = new();
     private readonly Dictionary<string, List<CharacterTabSession>> _sessionsByRealm = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _lastActiveCharacterByRealm = new(StringComparer.OrdinalIgnoreCase);
 
     public string? ActiveRealmName { get; private set; }
     public string? ActiveCharacterKey { get; private set; }
@@ -97,6 +98,7 @@ public sealed class RealmCharacterTabBarLogic
             {
                 ActiveRealmName = existing.RealmName;
                 ActiveCharacterKey = existing.CharacterKey;
+                _lastActiveCharacterByRealm[existing.RealmName] = existing.CharacterKey;
             }
             return existing;
         }
@@ -113,6 +115,11 @@ public sealed class RealmCharacterTabBarLogic
         {
             ActiveRealmName = normalizedRealm;
             ActiveCharacterKey = session.CharacterKey;
+            _lastActiveCharacterByRealm[normalizedRealm] = session.CharacterKey;
+        }
+        else if (!_lastActiveCharacterByRealm.ContainsKey(normalizedRealm))
+        {
+            _lastActiveCharacterByRealm[normalizedRealm] = session.CharacterKey;
         }
 
         return session;
@@ -143,7 +150,8 @@ public sealed class RealmCharacterTabBarLogic
     }
 
     /// <summary>
-    /// Selects a realm tab and activates its first character if the current active character is in a different realm.
+    /// Selects a realm tab and restores whichever character tab was last active in that realm
+    /// (falling back to the first character if none was recorded or that character logged out).
     /// </summary>
     public CharacterTabSession? SelectRealm(string realmName)
     {
@@ -155,11 +163,13 @@ public sealed class RealmCharacterTabBarLogic
 
         ActiveRealmName = normalized;
         var current = chars.FirstOrDefault(c => string.Equals(c.CharacterKey, ActiveCharacterKey, StringComparison.OrdinalIgnoreCase));
-        if (current is null)
+        if (current is null && _lastActiveCharacterByRealm.TryGetValue(normalized, out var lastKey))
         {
-            current = chars[0];
-            ActiveCharacterKey = current.CharacterKey;
+            current = chars.FirstOrDefault(c => string.Equals(c.CharacterKey, lastKey, StringComparison.OrdinalIgnoreCase));
         }
+        current ??= chars[0];
+        ActiveCharacterKey = current.CharacterKey;
+        _lastActiveCharacterByRealm[normalized] = current.CharacterKey;
         return current;
     }
 
@@ -173,6 +183,7 @@ public sealed class RealmCharacterTabBarLogic
 
         ActiveRealmName = session.RealmName;
         ActiveCharacterKey = session.CharacterKey;
+        _lastActiveCharacterByRealm[session.RealmName] = session.CharacterKey;
         return session;
     }
 
@@ -192,6 +203,12 @@ public sealed class RealmCharacterTabBarLogic
             {
                 _sessionsByRealm.Remove(session.RealmName);
                 _realmOrder.RemoveAll(r => string.Equals(r, session.RealmName, StringComparison.OrdinalIgnoreCase));
+                _lastActiveCharacterByRealm.Remove(session.RealmName);
+            }
+            else if (_lastActiveCharacterByRealm.TryGetValue(session.RealmName, out var lastInRealm) &&
+                     string.Equals(lastInRealm, characterKey, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastActiveCharacterByRealm[session.RealmName] = list[0].CharacterKey;
             }
         }
 
@@ -202,13 +219,18 @@ public sealed class RealmCharacterTabBarLogic
                 remainingInRealm.Count > 0)
             {
                 ActiveCharacterKey = remainingInRealm[0].CharacterKey;
+                _lastActiveCharacterByRealm[ActiveRealmName] = ActiveCharacterKey;
             }
             else if (_realmOrder.Count > 0 &&
                      _sessionsByRealm.TryGetValue(_realmOrder[0], out var nextRealmChars) &&
                      nextRealmChars.Count > 0)
             {
                 ActiveRealmName = _realmOrder[0];
-                ActiveCharacterKey = nextRealmChars[0].CharacterKey;
+                var restored = _lastActiveCharacterByRealm.TryGetValue(ActiveRealmName, out var rememberedKey)
+                    ? nextRealmChars.FirstOrDefault(c => string.Equals(c.CharacterKey, rememberedKey, StringComparison.OrdinalIgnoreCase))
+                    : null;
+                ActiveCharacterKey = (restored ?? nextRealmChars[0]).CharacterKey;
+                _lastActiveCharacterByRealm[ActiveRealmName] = ActiveCharacterKey;
             }
             else
             {
@@ -224,6 +246,7 @@ public sealed class RealmCharacterTabBarLogic
     {
         _realmOrder.Clear();
         _sessionsByRealm.Clear();
+        _lastActiveCharacterByRealm.Clear();
         ActiveRealmName = null;
         ActiveCharacterKey = null;
     }

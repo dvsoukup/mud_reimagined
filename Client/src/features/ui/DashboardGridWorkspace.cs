@@ -209,6 +209,7 @@ public partial class DashboardGridWorkspace : Control
     public void SetLayout(IReadOnlyDictionary<string, DashboardCardRect> layout, bool notify = false)
     {
         if (!DashboardGridLayoutLogic.IsValidLayout(layout)) return;
+        if (!notify && _previewLayout is null && LayoutsEqual(_committedLayout, layout)) return;
         _committedLayout = new Dictionary<string, DashboardCardRect>(layout, StringComparer.OrdinalIgnoreCase);
         _previewLayout = null;
         ApplyVisualLayout();

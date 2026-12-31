@@ -83,20 +83,20 @@ public sealed class RealmCharacterTabBarLogicTests
         logic.UpsertSession(new CharacterTabSession { CharacterKey = "Mira", Name = "Mira", RealmName = "Valoria" });
         logic.UpsertSession(new CharacterTabSession { CharacterKey = "Lyra", Name = "Lyra", RealmName = "Eldergrove" });
 
-        // Remove active Lyra (sole character in Eldergrove) -> Eldergrove group removed, switches to Valoria/Kael
+        // Remove active Lyra (sole character in Eldergrove) -> Eldergrove group removed, restores Valoria's last active tab (Mira)
         var next = logic.RemoveSession("Lyra");
         Assert.NotNull(next);
-        Assert.Equal("Kael", next!.CharacterKey);
+        Assert.Equal("Mira", next!.CharacterKey);
         Assert.Single(logic.GetRealmGroups());
 
-        // Remove Kael -> switches to Mira in Valoria
-        var afterKael = logic.RemoveSession("Kael");
-        Assert.NotNull(afterKael);
-        Assert.Equal("Mira", afterKael!.CharacterKey);
-
-        // Remove Mira -> no sessions left
+        // Remove Mira -> switches to remaining Kael in Valoria
         var afterMira = logic.RemoveSession("Mira");
-        Assert.Null(afterMira);
+        Assert.NotNull(afterMira);
+        Assert.Equal("Kael", afterMira!.CharacterKey);
+
+        // Remove Kael -> no sessions left
+        var afterKael = logic.RemoveSession("Kael");
+        Assert.Null(afterKael);
         Assert.Empty(logic.GetRealmGroups());
     }
 
@@ -195,5 +195,34 @@ public sealed class RealmCharacterTabBarLogicTests
         {
             if (File.Exists(tempFile)) File.Delete(tempFile);
         }
+    }
+
+    [Fact]
+    public void SelectRealm_RemembersLastActiveCharacterTabInEachRealm()
+    {
+        var logic = new RealmCharacterTabBarLogic();
+        logic.UpsertSession(new CharacterTabSession { CharacterKey = "Kael", Name = "Kael", RealmName = "Valoria" });
+        logic.UpsertSession(new CharacterTabSession { CharacterKey = "Mira", Name = "Mira", RealmName = "Valoria" });
+        logic.UpsertSession(new CharacterTabSession { CharacterKey = "Bram", Name = "Bram", RealmName = "Valoria" });
+        logic.UpsertSession(new CharacterTabSession { CharacterKey = "Lyra", Name = "Lyra", RealmName = "Eldergrove" });
+        logic.UpsertSession(new CharacterTabSession { CharacterKey = "Thane", Name = "Thane", RealmName = "Eldergrove" });
+
+        // Select Mira in Valoria, then switch to Eldergrove (Thane was last active there)
+        logic.SelectCharacter("Mira");
+        Assert.Equal("Mira", logic.ActiveCharacterKey);
+
+        var elder = logic.SelectRealm("Eldergrove");
+        Assert.Equal("Thane", elder?.CharacterKey);
+
+        // Switch to Lyra in Eldergrove, then switch back to Valoria -> should restore Mira (not Kael)
+        logic.SelectCharacter("Lyra");
+        var valoria = logic.SelectRealm("Valoria");
+        Assert.Equal("Mira", valoria?.CharacterKey);
+        Assert.Equal("Mira", logic.ActiveCharacterKey);
+
+        // Switch back to Eldergrove -> should restore Lyra (not Thane)
+        var elderAgain = logic.SelectRealm("Eldergrove");
+        Assert.Equal("Lyra", elderAgain?.CharacterKey);
+        Assert.Equal("Lyra", logic.ActiveCharacterKey);
     }
 }

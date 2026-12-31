@@ -203,6 +203,8 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     /// <summary>Shared default instance used across DI and standalone Godot controls so theme switches stay unified.</summary>
     public static IObsidianGlassTheme Default { get; } = new ObsidianGlassStyleFactory();
 
+    private static readonly Dictionary<UiThemePreset, Theme> GlobalThemeCache = new();
+
     private UiThemePreset _activePreset = UiThemePreset.ObsidianGlass;
     private UiThemePalette _palette = UiThemeCatalog.ObsidianGlass;
 
@@ -231,6 +233,7 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     /// <inheritdoc />
     public void SetTheme(UiThemePreset preset)
     {
+        if (preset == _activePreset) return;
         _activePreset = preset;
         _palette = UiThemeCatalog.Get(preset);
         RefreshAllLiveControls();
@@ -493,6 +496,11 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     /// <inheritdoc />
     public Theme CreateGlobalTheme()
     {
+        if (GlobalThemeCache.TryGetValue(_activePreset, out var cached) && GodotObject.IsInstanceValid(cached))
+        {
+            return cached;
+        }
+
         var theme = new Theme();
 
         var popupPanel = CreatePopupPanelStyle();
@@ -539,6 +547,7 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         theme.SetColor("font_hover_color", "CheckBox", _palette.TextMain);
         theme.SetColor("font_pressed_color", "CheckBox", _palette.AccentPrimary);
 
+        GlobalThemeCache[_activePreset] = theme;
         return theme;
     }
 

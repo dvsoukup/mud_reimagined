@@ -177,15 +177,20 @@ public partial class TopLeftMenuHub : Control
     public IReadOnlyList<IHubTab> RegisteredTabs => _tabs;
 
     /// <summary>Parameterless constructor required by Godot.</summary>
-    public TopLeftMenuHub()
+    public TopLeftMenuHub() : this(ObsidianGlassStyleFactory.Default)
+    {
+    }
+
+    /// <summary>Creates the Top-Left Menu Hub bound to a dedicated per-tab theme instance.</summary>
+    public TopLeftMenuHub(IObsidianGlassTheme theme)
         : this(
-            ObsidianGlassStyleFactory.Default,
-            new CurrencyHubTab(ObsidianGlassStyleFactory.Default),
-            new AutomationHubTab(ObsidianGlassStyleFactory.Default, new InMemoryAutomationProfileStore()),
-            new CalculatorsHubTab(ObsidianGlassStyleFactory.Default),
-            new RealmStatsHubTab(ObsidianGlassStyleFactory.Default, new XpRateTracker()),
-            new AlmanacHubTab(ObsidianGlassStyleFactory.Default),
-            new CustomizeUiHubTab(ObsidianGlassStyleFactory.Default))
+            theme,
+            new CurrencyHubTab(theme),
+            new AutomationHubTab(theme, new InMemoryAutomationProfileStore()),
+            new CalculatorsHubTab(theme),
+            new RealmStatsHubTab(theme, new XpRateTracker()),
+            new AlmanacHubTab(theme),
+            new CustomizeUiHubTab(theme))
     {
     }
 

@@ -42,6 +42,7 @@ public partial class DioramaWorldController : Node3D
     private IGameClient _gameClient = null!;
     private IAuthClient _authClient = null!;
     private IArtAssetRegistry _art = null!;
+    private IObsidianGlassTheme _shellTheme = null!;
     private IObsidianGlassTheme _uiTheme = null!;
     private DioramaRoomRenderer _renderer = null!;
     private readonly AutoNavigator _autoNavigator = new();
@@ -123,6 +124,7 @@ public partial class DioramaWorldController : Node3D
     private DashboardGridWorkspace _dashboardGrid = null!;
     private UiPreferencesData _uiPrefs = new();
     private string _activeCharacterPrefsKey = "";
+    private string _uiPrefsLoadedForKey = "";
     private DeveloperToolsBar? _devToolsBar;
     private TopLeftMenuHub _menuHub = null!;
     private InventoryEquipmentPanel _inventoryPanel = null!;
@@ -158,13 +160,15 @@ public partial class DioramaWorldController : Node3D
     private readonly ClickToFocusTracker _clickFocusTracker = new();
 
     /// <summary>Configures this controller as a child character tab mounted inside the primary shell's stack.</summary>
-    private void ConfigureAsChildTab(Control sessionHost, Control overlayHost, IObsidianGlassTheme sharedTheme, string serverUrl)
+    private void ConfigureAsChildTab(Control sessionHost, Control overlayHost, IObsidianGlassTheme shellTheme, string serverUrl)
     {
         _isChildTab = true;
         _isTabActive = false;
         _externalSessionHost = sessionHost;
         _externalOverlayHost = overlayHost;
-        _uiTheme = sharedTheme;
+        _shellTheme = shellTheme;
+        // Dedicated per-tab theme instance so switching between tabs with different themes never restyles cards.
+        _uiTheme = new ObsidianGlassStyleFactory();
         ServerWebSocketUrl = serverUrl;
     }
 
@@ -192,7 +196,9 @@ public partial class DioramaWorldController : Node3D
         _art = _services.GetRequiredService<IArtAssetRegistry>();
         if (!_isChildTab)
         {
-            _uiTheme = _services.GetRequiredService<IObsidianGlassTheme>();
+            _shellTheme = _services.GetRequiredService<IObsidianGlassTheme>();
+            // Dedicated per-tab theme instance for this tab's 5 cards & overlays; outer shell uses _shellTheme.
+            _uiTheme = new ObsidianGlassStyleFactory();
         }
         _renderer = new DioramaRoomRenderer(_art);
 
@@ -320,29 +326,29 @@ public partial class DioramaWorldController : Node3D
         {
             // Login, Character Selection, and Character Creation always use the Obsidian Glass theme.
             // Per-character UI preferences are loaded only once a character enters the realm.
-            _uiTheme.SetTheme(UiThemePreset.ObsidianGlass);
+            _shellTheme.SetTheme(UiThemePreset.ObsidianGlass);
 
             var canvas = new CanvasLayer();
             AddChild(canvas);
 
-            // Stage canvas background (tracked for live theme switching)
+            // Stage canvas background (tracked on the lightweight outer shell theme)
             var bgRect = new ColorRect
             {
                 AnchorRight = 1,
                 AnchorBottom = 1,
-                Color = _uiTheme.ActivePalette.StageBg,
+                Color = _shellTheme.ActivePalette.StageBg,
             };
-            _uiTheme.RegisterStageBackground(bgRect);
+            _shellTheme.RegisterStageBackground(bgRect);
             canvas.AddChild(bgRect);
 
-            // Floating outer margin container (~12px padding around all panes)
+            // Floating outer margin container (~12px padding around all panes).
+            // Deliberately NOT registered on _shellTheme so switching tabs never triggers a full-tree Theme cascade.
             var outerMargin = new MarginContainer
             {
                 AnchorRight = 1,
                 AnchorBottom = 1,
                 Visible = false,
             };
-            _uiTheme.RegisterThemedRoot(outerMargin);
             _workspaceRoot = outerMargin;
             outerMargin.AddThemeConstantOverride("margin_left", ObsidianGlassTokens.PaneGutterPx);
             outerMargin.AddThemeConstantOverride("margin_right", ObsidianGlassTokens.PaneGutterPx);
@@ -361,7 +367,7 @@ public partial class DioramaWorldController : Node3D
 
             // Two-tier Realm & Character Tab Bar (with top-right Global icon-only menu button)
             _globalUiPrefs = UiPreferencesStore.LoadGlobal();
-            _realmTabBar = new RealmCharacterTabBar(_uiTheme);
+            _realmTabBar = new RealmCharacterTabBar(_shellTheme);
             _realmTabBar.ApplyDisplayOptions(_globalUiPrefs.CharacterTabs);
             _realmTabBar.CharacterTabSelected += OnCharacterTabSelected;
             _realmTabBar.AddCharacterRequested += OnAddCharacterTabRequested;
@@ -392,6 +398,7 @@ public partial class DioramaWorldController : Node3D
         };
         _sessionRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         _sessionRoot.AddThemeConstantOverride("separation", ObsidianGlassTokens.PaneGutterPx);
+        _uiTheme.RegisterThemedRoot(_sessionRoot);
         (_isChildTab ? _externalSessionHost! : _sessionStack).AddChild(_sessionRoot);
 
         // Per-character action strip hosting the expandable Settings, Dev Tools, and Logout buttons
@@ -565,7 +572,6 @@ public partial class DioramaWorldController : Node3D
             {
                 MouseFilter = Control.MouseFilterEnum.Ignore,
             };
-            _uiTheme.RegisterThemedRoot(_overlayThemeRoot);
             _overlayThemeRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             overlayLayer.AddChild(_overlayThemeRoot);
         }
@@ -574,7 +580,8 @@ public partial class DioramaWorldController : Node3D
             _overlayThemeRoot = _externalOverlayHost!;
         }
 
-        _menuHub = new TopLeftMenuHub { Visible = false };
+        _menuHub = new TopLeftMenuHub(_uiTheme) { Visible = false };
+        _uiTheme.RegisterThemedRoot(_menuHub);
         _menuHub.MountTopButtonBarInto(_topMenuHost);
         _menuHub.CustomizeUiTab.SetLayoutLocked(_uiPrefs.LayoutLocked);
         _menuHub.CommandRequested += OnTerminalCommandSubmitted;
@@ -605,17 +612,20 @@ public partial class DioramaWorldController : Node3D
 #endif
 
         _inventoryPanel = new InventoryEquipmentPanel(_uiTheme) { Visible = false };
+        _uiTheme.RegisterThemedRoot(_inventoryPanel);
         _inventoryPanel.CommandRequested += OnTerminalCommandSubmitted;
         _overlayThemeRoot.AddChild(_inventoryPanel);
 
         _shopPanel = new ShopVendorPanel(_uiTheme) { Visible = false };
+        _uiTheme.RegisterThemedRoot(_shopPanel);
         _shopPanel.CommandRequested += OnTerminalCommandSubmitted;
         _overlayThemeRoot.AddChild(_shopPanel);
 
         if (!_isChildTab)
         {
             // Top-right account-wide Global Menu Hub (Atlas + UI tab for Character Tabs customization)
-            _globalMenuHub = new GlobalMenuHub(_uiTheme) { Visible = false };
+            _globalMenuHub = new GlobalMenuHub(_shellTheme) { Visible = false };
+            _shellTheme.RegisterThemedRoot(_globalMenuHub);
             _globalMenuHub.SetAnchorButton(_realmTabBar.GlobalMenuButton);
             _globalMenuHub.UiTab.SetDisplayOptions(_globalUiPrefs.CharacterTabs);
             _globalMenuHub.OnAlmanacSearchRequested += req =>
@@ -628,7 +638,11 @@ public partial class DioramaWorldController : Node3D
             _globalMenuHub.ExpandedChanged += expanded => _realmTabBar.SetGlobalMenuOpen(expanded);
             _overlayThemeRoot.AddChild(_globalMenuHub);
 
-            _authOverlay = new AuthOverlayPanel(_uiTheme) { Visible = false };
+            // Auth overlay (Login / Character Select / Creation) stays permanently in Obsidian Glass
+            // and is isolated from _shellTheme so cross-theme tab switches never touch its controls.
+            var authTheme = new ObsidianGlassStyleFactory();
+            _authOverlay = new AuthOverlayPanel(authTheme) { Visible = false };
+            authTheme.RegisterThemedRoot(_authOverlay);
             _authOverlay.BindAuthClient(_authClient);
             _authOverlay.OnCharacterEnteredRealmSession += session =>
             {
@@ -818,6 +832,7 @@ public partial class DioramaWorldController : Node3D
         {
             controller.SetTabActive(false);
             controller._activeCharacterPrefsKey = "";
+            controller._uiPrefsLoadedForKey = "";
         }
 
         var nextSession = !string.IsNullOrEmpty(departingKey)
@@ -837,7 +852,7 @@ public partial class DioramaWorldController : Node3D
         _globalMenuHub.Visible = false;
         _activeCharacterPrefsKey = "";
         // Always return to Obsidian Glass for Character Select, Creation, and Login screens
-        _uiTheme.SetTheme(UiThemePreset.ObsidianGlass);
+        _shellTheme.SetTheme(UiThemePreset.ObsidianGlass);
         _authOverlay.ReturnToCharacterSelect(sendLeaveRealm: false);
     }
 
@@ -880,6 +895,11 @@ public partial class DioramaWorldController : Node3D
     private void ActivateCharacterTab(string characterKey)
     {
         if (!_characterTabControllers.TryGetValue(characterKey, out var target))
+        {
+            return;
+        }
+
+        if (target == _activeTabController && _workspaceRoot.Visible)
         {
             return;
         }
@@ -968,7 +988,7 @@ public partial class DioramaWorldController : Node3D
     private DioramaWorldController CreateChildTabController()
     {
         var child = new DioramaWorldController();
-        child.ConfigureAsChildTab(_sessionStack, _overlayThemeRoot, _uiTheme, ServerWebSocketUrl);
+        child.ConfigureAsChildTab(_sessionStack, _overlayThemeRoot, _shellTheme, ServerWebSocketUrl);
         child.ChildEnteredRealm += (c, session) =>
         {
             Callable.From(() =>
@@ -1388,21 +1408,33 @@ public partial class DioramaWorldController : Node3D
 
     private void ApplyCharacterUiPreferences(string characterName)
     {
-        _activeCharacterPrefsKey = characterName?.Trim() ?? "";
-        _uiPrefs = UiPreferencesStore.LoadForCharacter(_activeCharacterPrefsKey);
+        string normalizedKey = characterName?.Trim() ?? "";
+        _activeCharacterPrefsKey = normalizedKey;
+
+        bool needsDiskLoad = !string.Equals(_uiPrefsLoadedForKey, normalizedKey, StringComparison.OrdinalIgnoreCase);
+        if (needsDiskLoad)
+        {
+            _uiPrefs = UiPreferencesStore.LoadForCharacter(normalizedKey);
+            _uiPrefsLoadedForKey = normalizedKey;
+            _dashboardGrid.IsLocked = _uiPrefs.LayoutLocked;
+            _menuHub.CustomizeUiTab.SetLayoutLocked(_uiPrefs.LayoutLocked);
+            _dashboardGrid.SetLayout(UiPreferencesStore.ExtractValidLayoutOrDefault(_uiPrefs), notify: false);
+        }
+
         var targetPreset = UiThemeCatalog.TryParsePreset(_uiPrefs.Theme, out var parsed)
             ? parsed
             : UiThemePreset.ObsidianGlass;
 
+        // Per-tab theme is already applied after first load (no-op on subsequent switches);
+        // only the lightweight outer shell (stage bg + realm tab bar) syncs on cross-theme switch.
         _uiTheme.SetTheme(targetPreset);
-        _dashboardGrid.IsLocked = _uiPrefs.LayoutLocked;
-        _menuHub.CustomizeUiTab.SetLayoutLocked(_uiPrefs.LayoutLocked);
-        _dashboardGrid.SetLayout(UiPreferencesStore.ExtractValidLayoutOrDefault(_uiPrefs), notify: false);
+        _shellTheme.SetTheme(targetPreset);
     }
 
     private void OnUiThemeSelected(UiThemePreset preset)
     {
         _uiPrefs.Theme = preset.ToString();
+        _shellTheme.SetTheme(preset);
         if (!string.IsNullOrEmpty(_activeCharacterPrefsKey))
         {
             UiPreferencesStore.SaveForCharacter(_activeCharacterPrefsKey, _uiPrefs);

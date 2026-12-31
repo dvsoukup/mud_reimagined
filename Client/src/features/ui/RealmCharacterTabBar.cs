@@ -346,6 +346,7 @@ public partial class RealmCharacterTabBar : VBoxContainer
 
         foreach (Node child in _realmTabsHost.GetChildren())
         {
+            _realmTabsHost.RemoveChild(child);
             child.QueueFree();
         }
 
@@ -396,6 +397,7 @@ public partial class RealmCharacterTabBar : VBoxContainer
 
         foreach (Node child in _charTabsHost.GetChildren())
         {
+            _charTabsHost.RemoveChild(child);
             child.QueueFree();
         }
 
