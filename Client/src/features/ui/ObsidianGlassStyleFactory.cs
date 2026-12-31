@@ -138,7 +138,7 @@ public partial class ObsidianGlassBackdrop : ColorRect
     {
         SetAnchorsPreset(LayoutPreset.FullRect);
         MouseFilter = MouseFilterEnum.Ignore;
-        ShowBehindParent = true;
+        ShowBehindParent = false;
         Color = Colors.White;
 
         _sharedPaneShader ??= GD.Load<Shader>("res://src/features/ui/obsidian_glass_pane.gdshader");
@@ -246,14 +246,15 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         bool transparentFillForShader = true)
     {
         int r = cornerRadius >= 0 ? cornerRadius : _palette.PaneCornerRadiusPx;
+        int bw = transparentFillForShader ? 0 : _palette.PaneBorderWidthPx;
         return new StyleBoxFlat
         {
-            BgColor = transparentFillForShader ? _palette.PaneBgBottom : _palette.PaneBgFallback,
+            BgColor = transparentFillForShader ? new Color(0f, 0f, 0f, 0.005f) : _palette.PaneBgFallback,
             BorderColor = _palette.BorderFor(accent),
-            BorderWidthTop = _palette.PaneBorderWidthPx,
-            BorderWidthBottom = _palette.PaneBorderWidthPx,
-            BorderWidthLeft = _palette.PaneBorderWidthPx,
-            BorderWidthRight = _palette.PaneBorderWidthPx,
+            BorderWidthTop = bw,
+            BorderWidthBottom = bw,
+            BorderWidthLeft = bw,
+            BorderWidthRight = bw,
             CornerRadiusTopLeft = r,
             CornerRadiusTopRight = r,
             CornerRadiusBottomLeft = r,
