@@ -615,18 +615,18 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
         {
             if (entry.Attributes.TryGetValue("combatSpells", out var combatSpellsRaw) && !string.IsNullOrWhiteSpace(combatSpellsRaw))
             {
-                vbox.AddChild(BuildSpellLinksRow("Combat Spells:", combatSpellsRaw));
+                vbox.AddChild(BuildSpellLinksRow("Combat Spells:", combatSpellsRaw, entry.Attributes));
             }
             if (entry.Attributes.TryGetValue("offRoundSpells", out var offRoundRaw) && !string.IsNullOrWhiteSpace(offRoundRaw))
             {
-                vbox.AddChild(BuildSpellLinksRow("Off-Round Spells:", offRoundRaw));
+                vbox.AddChild(BuildSpellLinksRow("Off-Round Spells:", offRoundRaw, entry.Attributes));
             }
         }
         else if (string.Equals(entry.Category, "ITEMS", StringComparison.OrdinalIgnoreCase) &&
                  entry.Attributes.TryGetValue("teachesSpell", out var teachesRaw) &&
                  !string.IsNullOrWhiteSpace(teachesRaw))
         {
-            vbox.AddChild(BuildSpellLinksRow("Teaches Spell:", teachesRaw));
+            vbox.AddChild(BuildSpellLinksRow("Teaches Spell:", teachesRaw, entry.Attributes));
         }
 
         if (!string.IsNullOrWhiteSpace(entry.Description))
@@ -715,11 +715,23 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             if (attrs.TryGetValue("followPercent", out var follow) && follow != "0") parts.Add($"Follow {follow}%");
             if (attrs.TryGetValue("spawnRoomCount", out var spawns) && spawns != "0") parts.Add($"Spawns: {spawns} room(s)");
         }
+        else if (string.Equals(entry.Category, "SPELLS", StringComparison.OrdinalIgnoreCase))
+        {
+            if (attrs.TryGetValue("abilities", out var abilities) && !string.IsNullOrWhiteSpace(abilities))
+                parts.Add($"Effects: {abilities}");
+            if (attrs.TryGetValue("durationTicks", out var dur) && dur != "0")
+                parts.Add($"Duration {dur}");
+            if (attrs.TryGetValue("targetType", out var target) && !string.IsNullOrWhiteSpace(target))
+                parts.Add($"Target: {target.Replace('_', ' ')}");
+        }
 
         return string.Join("  •  ", parts);
     }
 
-    private HFlowContainer BuildSpellLinksRow(string labelText, string encodedSpells)
+    private HFlowContainer BuildSpellLinksRow(
+        string labelText,
+        string encodedSpells,
+        Google.Protobuf.Collections.MapField<string, string> attributes)
     {
         var flow = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         flow.AddThemeConstantOverride("h_separation", 6);
@@ -740,12 +752,15 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             string spellName = split[0].Trim();
             string tag = split.Length > 1 ? split[1].Trim() : string.Empty;
             string caption = string.IsNullOrEmpty(tag) ? spellName : $"{spellName} ({tag})";
+            string tooltip = attributes.TryGetValue($"spellTip:{spellName}", out var tip) && !string.IsNullOrWhiteSpace(tip)
+                ? tip
+                : $"{spellName}\n(Click to view in Spells Almanac)";
 
             var linkBtn = new LinkButton
             {
                 Text = caption,
                 Underline = LinkButton.UnderlineMode.OnHover,
-                TooltipText = $"View '{spellName}' in Spells Almanac",
+                TooltipText = tooltip,
             };
             linkBtn.AddThemeFontSizeOverride("font_size", 11);
             linkBtn.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
@@ -770,7 +785,11 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             _minLevelSpin.Value = 0;
             _maxLevelSpin.Value = 0;
         }
-        EmitSearchRequest(resetPage: true);
+        _currentPage = 1;
+        var req = BuildCurrentRequest();
+        req.Query = spellName;
+        req.FilterType = "EXACT";
+        OnAlmanacSearchRequested?.Invoke(req);
     }
 
     private void EmitSearchRequest(bool resetPage)

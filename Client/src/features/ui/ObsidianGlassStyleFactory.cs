@@ -547,6 +547,33 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         theme.SetColor("font_hover_color", "CheckBox", _palette.TextMain);
         theme.SetColor("font_pressed_color", "CheckBox", _palette.AccentPrimary);
 
+        // Opaque themed hover tooltips (TooltipPanel + TooltipLabel)
+        var tooltipPanel = new StyleBoxFlat
+        {
+            BgColor = new Color(_palette.PopupBg.R, _palette.PopupBg.G, _palette.PopupBg.B, 0.97f),
+            BorderColor = _palette.TabActiveBorder,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            CornerRadiusTopLeft = Math.Min(8, _palette.PaneCornerRadiusPx),
+            CornerRadiusTopRight = Math.Min(8, _palette.PaneCornerRadiusPx),
+            CornerRadiusBottomLeft = Math.Min(8, _palette.PaneCornerRadiusPx),
+            CornerRadiusBottomRight = Math.Min(8, _palette.PaneCornerRadiusPx),
+            ShadowColor = _palette.PaneShadowColor,
+            ShadowSize = Math.Min(12, _palette.PaneShadowSizePx),
+            ShadowOffset = new Vector2(0, 4),
+            ContentMarginLeft = 10,
+            ContentMarginRight = 10,
+            ContentMarginTop = 7,
+            ContentMarginBottom = 7,
+            AntiAliasing = true,
+        };
+        theme.SetStylebox("panel", "TooltipPanel", tooltipPanel);
+        theme.SetColor("font_color", "TooltipLabel", _palette.TextMain);
+        theme.SetColor("font_shadow_color", "TooltipLabel", new Color(0f, 0f, 0f, 0f));
+        theme.SetFontSize("font_size", "TooltipLabel", 12);
+
         GlobalThemeCache[_activePreset] = theme;
         return theme;
     }

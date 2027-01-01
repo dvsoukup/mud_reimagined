@@ -19,7 +19,8 @@ public sealed record StackedGroundEntry(
     GroundItemProto Representative,
     int Count,
     bool IsUniqueTimed,
-    string? DurationText);
+    string? DurationText,
+    bool IsHidden = false);
 
 /// <summary>
 /// Pure C# helper for item stacking, unique timed-item detection, and hours/minutes duration formatting.
@@ -107,13 +108,14 @@ public static class ItemStackingHelper
 
             if (uniqueTimed)
             {
-                result.Add(new StackedGroundEntry(item, qty, true, duration));
+                result.Add(new StackedGroundEntry(item, qty, true, duration, item.IsHidden));
                 continue;
             }
 
+            string hiddenPrefix = item.IsHidden ? "hidden:" : "vis:";
             string key = item.ItemId > 0
-                ? $"id:{item.ItemId}:{item.RemainingUses}:{item.MaxUses}"
-                : $"name:{item.Name}:{item.RemainingUses}:{item.MaxUses}";
+                ? $"{hiddenPrefix}id:{item.ItemId}:{item.RemainingUses}:{item.MaxUses}"
+                : $"{hiddenPrefix}name:{item.Name}:{item.RemainingUses}:{item.MaxUses}";
 
             if (stackIndexByKey.TryGetValue(key, out int existingIdx))
             {
@@ -123,7 +125,7 @@ public static class ItemStackingHelper
             else
             {
                 stackIndexByKey[key] = result.Count;
-                result.Add(new StackedGroundEntry(item, qty, false, duration));
+                result.Add(new StackedGroundEntry(item, qty, false, duration, item.IsHidden));
             }
         }
 

@@ -28,6 +28,9 @@ public partial class InventoryEquipmentPanel : Control
     private const float MinHeightPx = 300f;
     private const float PaperDollHeightPx = 286f;
     private const float TileWidthEstimatePx = 98f;
+    private const float TileHeightPx = 86f;
+    private const float GridRowGapPx = 6f;
+    private const int MaxVisibleGridRows = 3;
     private const float CornerGripSizePx = 16f;
     private const int SectionSeparationPx = 6;
     private const int EncumbranceBarHeightPx = 14;
@@ -72,8 +75,12 @@ public partial class InventoryEquipmentPanel : Control
     private PaperDollEquipmentView _paperDoll = null!;
     private Label _bagHeaderLabel = null!;
     private Label _groundHeaderLabel = null!;
+    private ScrollContainer _bagGridScroll = null!;
+    private ScrollContainer _groundGridScroll = null!;
     private GridContainer _bagGrid = null!;
     private GridContainer _groundGrid = null!;
+    private int _bagTileCount;
+    private int _groundTileCount;
     private ItemHoverTooltipPopup _tooltipPopup = null!;
 
     /// <summary>Parameterless constructor required by Godot node instantiation.</summary>
@@ -196,7 +203,7 @@ public partial class InventoryEquipmentPanel : Control
         _paperDoll.SlotHoverExited += HideTooltip;
         paperDollCard.AddChild(_paperDoll);
 
-        // --- SECTION 1: YOUR BAG ---
+        // --- SECTION 1: Inventory ---
         var bagDropPanel = new DropZonePanelContainer(_theme, acceptedSources: new[] { DragSourceEquipped, DragSourceGround })
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
@@ -213,7 +220,7 @@ public partial class InventoryEquipmentPanel : Control
 
         _bagHeaderLabel = new Label
         {
-            Text = "YOUR BAG (0)",
+            Text = "Inventory (0)",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         _bagHeaderLabel.AddThemeFontSizeOverride("font_size", 10);
@@ -229,16 +236,25 @@ public partial class InventoryEquipmentPanel : Control
         bagHint.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
         bagHeaderRow.AddChild(bagHint);
 
+        _bagGridScroll = new ScrollContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0, ComputeGridSectionHeight(1)),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+        };
+        bagSectionVBox.AddChild(_bagGridScroll);
+
         _bagGrid = new GridContainer
         {
             Columns = 4,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         _bagGrid.AddThemeConstantOverride("h_separation", 6);
-        _bagGrid.AddThemeConstantOverride("v_separation", 6);
-        bagSectionVBox.AddChild(_bagGrid);
+        _bagGrid.AddThemeConstantOverride("v_separation", (int)GridRowGapPx);
+        _bagGridScroll.AddChild(_bagGrid);
 
-        // --- SECTION 2: ON THE GROUND (accepts drops from BOTH Bag and Equipped!) ---
+        // --- SECTION 2: Ground (accepts drops from BOTH Inventory and Equipped!) ---
         var groundDropPanel = new DropZonePanelContainer(_theme, acceptedSources: new[] { DragSourceBag, DragSourceEquipped })
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
@@ -255,7 +271,7 @@ public partial class InventoryEquipmentPanel : Control
 
         _groundHeaderLabel = new Label
         {
-            Text = "ON THE GROUND (0)",
+            Text = "Ground (0)",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         _groundHeaderLabel.AddThemeFontSizeOverride("font_size", 10);
@@ -264,12 +280,21 @@ public partial class InventoryEquipmentPanel : Control
 
         var groundHint = new Label
         {
-            Text = "Drag to bag to pick up • Drag bag or equipped here to drop",
+            Text = "Right-click to pick up • Double-click to equip • Shift for stack",
             HorizontalAlignment = HorizontalAlignment.Right,
         };
         groundHint.AddThemeFontSizeOverride("font_size", 9);
         groundHint.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
         groundHeaderRow.AddChild(groundHint);
+
+        _groundGridScroll = new ScrollContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(0, ComputeGridSectionHeight(1)),
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Auto,
+        };
+        groundSectionVBox.AddChild(_groundGridScroll);
 
         _groundGrid = new GridContainer
         {
@@ -277,8 +302,8 @@ public partial class InventoryEquipmentPanel : Control
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         _groundGrid.AddThemeConstantOverride("h_separation", 6);
-        _groundGrid.AddThemeConstantOverride("v_separation", 6);
-        groundSectionVBox.AddChild(_groundGrid);
+        _groundGrid.AddThemeConstantOverride("v_separation", (int)GridRowGapPx);
+        _groundGridScroll.AddChild(_groundGrid);
 
         // 4 Corner Resize Handles (siblings of _windowFrame, never stretched by PanelContainer!)
         AddCornerResizeGrip(ResizeCorner.TopLeft);
@@ -558,12 +583,34 @@ public partial class InventoryEquipmentPanel : Control
 
     private void UpdateGridColumnCount()
     {
-        float availW = MathF.Max(Size.X - 56f, MinWidthPx - 56f);
+        float availW = MathF.Max(Size.X - 64f, MinWidthPx - 64f);
         int cols = Math.Clamp((int)MathF.Floor(availW / TileWidthEstimatePx), 3, 8);
         if (_bagGrid is not null && _bagGrid.Columns != cols)
             _bagGrid.Columns = cols;
         if (_groundGrid is not null && _groundGrid.Columns != cols)
             _groundGrid.Columns = cols;
+        UpdateSectionScrollHeights(cols);
+    }
+
+    private void UpdateSectionScrollHeights(int cols)
+    {
+        int safeCols = Math.Max(1, cols);
+        if (_bagGridScroll is not null)
+        {
+            int bagRows = Math.Clamp((int)MathF.Ceiling(Math.Max(1, _bagTileCount) / (float)safeCols), 1, MaxVisibleGridRows);
+            _bagGridScroll.CustomMinimumSize = new Vector2(0, ComputeGridSectionHeight(bagRows));
+        }
+        if (_groundGridScroll is not null)
+        {
+            int groundRows = Math.Clamp((int)MathF.Ceiling(Math.Max(1, _groundTileCount) / (float)safeCols), 1, MaxVisibleGridRows);
+            _groundGridScroll.CustomMinimumSize = new Vector2(0, ComputeGridSectionHeight(groundRows));
+        }
+    }
+
+    private static float ComputeGridSectionHeight(int rows)
+    {
+        int clamped = Math.Clamp(rows, 1, MaxVisibleGridRows);
+        return (clamped * TileHeightPx) + ((clamped - 1) * GridRowGapPx) + 4f;
     }
 
     private void RebuildBagGrid()
@@ -574,19 +621,24 @@ public partial class InventoryEquipmentPanel : Control
         var bagItems = _inventory.Where(i => !i.Equipped).ToList();
         if (_bagHeaderLabel is not null)
         {
-            _bagHeaderLabel.Text = $"YOUR BAG ({bagItems.Count})";
+            _bagHeaderLabel.Text = $"Inventory ({bagItems.Count})";
         }
 
         if (bagItems.Count == 0)
         {
-            AddGridNotice(_bagGrid, "Your pack is empty.");
+            _bagTileCount = 0;
+            AddGridNotice(_bagGrid, "Your inventory is empty.");
+            UpdateSectionScrollHeights(_bagGrid.Columns);
             return;
         }
 
-        foreach (var stack in ItemStackingHelper.StackBagItems(bagItems))
+        var stacks = ItemStackingHelper.StackBagItems(bagItems);
+        _bagTileCount = stacks.Count;
+        foreach (var stack in stacks)
         {
             _bagGrid.AddChild(CreateBagItemTile(stack));
         }
+        UpdateSectionScrollHeights(_bagGrid.Columns);
     }
 
     private void RebuildGroundGrid()
@@ -597,24 +649,32 @@ public partial class InventoryEquipmentPanel : Control
         int groundCount = _groundItems.Sum(g => Math.Max(1, g.Quantity)) + (_groundCopper > 0 ? 1 : 0);
         if (_groundHeaderLabel is not null)
         {
-            _groundHeaderLabel.Text = $"ON THE GROUND ({groundCount})";
+            _groundHeaderLabel.Text = $"Ground ({groundCount})";
         }
 
+        int tileCount = 0;
         if (_groundCopper > 0)
         {
             _groundGrid.AddChild(CreateCoinGroundTile(_groundCopper));
+            tileCount++;
         }
 
         if (_groundItems.Count == 0 && _groundCopper <= 0)
         {
+            _groundTileCount = 0;
             AddGridNotice(_groundGrid, "Nothing lies on the ground here.");
+            UpdateSectionScrollHeights(_groundGrid.Columns);
             return;
         }
 
-        foreach (var stack in ItemStackingHelper.StackGroundItems(_groundItems))
+        var stacks = ItemStackingHelper.StackGroundItems(_groundItems);
+        foreach (var stack in stacks)
         {
             _groundGrid.AddChild(CreateGroundItemTile(stack));
+            tileCount++;
         }
+        _groundTileCount = tileCount;
+        UpdateSectionScrollHeights(_groundGrid.Columns);
     }
 
     private Control CreateBagItemTile(StackedInventoryEntry stack)
@@ -706,7 +766,8 @@ public partial class InventoryEquipmentPanel : Control
             wornSlot: ground.WornSlot,
             iconTexture: tex,
             stackCount: stack.Count,
-            durationBadge: stack.DurationText);
+            durationBadge: stack.DurationText,
+            isHidden: stack.IsHidden);
 
         tile.DragHintStarted += wornSlot =>
         {
@@ -731,7 +792,7 @@ public partial class InventoryEquipmentPanel : Control
             else
                 EmitCommand($"get {ground.Name}");
         };
-        tile.MouseEntered += () => ShowBagItemTooltip(itemProto, isFromGround: true);
+        tile.MouseEntered += () => ShowBagItemTooltip(itemProto, isFromGround: true, isHidden: stack.IsHidden);
         tile.MouseExited += HideTooltip;
         return tile;
     }
@@ -806,11 +867,11 @@ public partial class InventoryEquipmentPanel : Control
         }
     }
 
-    private void ShowBagItemTooltip(InventoryItemProto item, bool isFromGround = false)
+    private void ShowBagItemTooltip(InventoryItemProto item, bool isFromGround = false, bool isHidden = false)
     {
         if (_tooltipPopup is null) return;
 
-        string primaryBbcode = BuildItemTooltipBbcode(item, isEquippedHeader: false, includeDeltasAgainstInventory: true, isFromGround: isFromGround);
+        string primaryBbcode = BuildItemTooltipBbcode(item, isEquippedHeader: false, includeDeltasAgainstInventory: true, isFromGround: isFromGround, isHidden: isHidden);
         var matchingEquipped = !string.IsNullOrWhiteSpace(item.WornSlot)
             ? ItemComparisonFormatter.FindMatchingEquippedItems(item, _inventory)
             : Array.Empty<InventoryItemProto>();
@@ -857,13 +918,13 @@ public partial class InventoryEquipmentPanel : Control
         }
     }
 
-    private string BuildItemTooltipBbcode(InventoryItemProto item, bool isEquippedHeader, bool includeDeltasAgainstInventory, bool isFromGround = false)
+    private string BuildItemTooltipBbcode(InventoryItemProto item, bool isEquippedHeader, bool includeDeltasAgainstInventory, bool isFromGround = false, bool isHidden = false)
     {
         var sb = new StringBuilder();
         string slotLabel = ItemComparisonFormatter.FormatSlotDisplayName(item.WornSlot);
         string typeTag = string.IsNullOrWhiteSpace(item.ItemType) ? "Item" : item.ItemType;
         string twoHandTag = item.TwoHanded ? " • 2H" : "";
-        string groundTag = isFromGround ? " • Ground" : "";
+        string groundTag = isFromGround ? (isHidden ? " • Ground (Hidden)" : " • Ground") : "";
         string? duration = ItemStackingHelper.FormatDurationEstimate(item.RemainingUses, item.MaxUses, item.ItemType);
         string durationTag = duration is not null ? $" ({duration}{(item.IsLit ? ", lit" : "")})" : "";
         string badgeColor = isEquippedHeader ? ObsidianGlassTokens.AccentEmeraldHex : ObsidianGlassTokens.TextDimHex;
@@ -1102,7 +1163,8 @@ public partial class InventoryEquipmentPanel : Control
             Texture2D? iconTexture,
             string? displayLabelOverride = null,
             int stackCount = 1,
-            string? durationBadge = null)
+            string? durationBadge = null,
+            bool isHidden = false)
         {
             _dragSource = dragSource;
             _itemName = itemName;
@@ -1166,6 +1228,26 @@ public partial class InventoryEquipmentPanel : Control
                 placeholder.AddThemeFontSizeOverride("font_size", 22);
                 placeholder.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
                 iconHost.AddChild(placeholder);
+            }
+
+            if (isHidden)
+            {
+                var hiddenLbl = new Label
+                {
+                    Text = "(Hidden)",
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    MouseFilter = MouseFilterEnum.Ignore,
+                };
+                hiddenLbl.SetAnchorsPreset(LayoutPreset.TopLeft);
+                hiddenLbl.OffsetLeft = 1;
+                hiddenLbl.OffsetRight = 56;
+                hiddenLbl.OffsetTop = 0;
+                hiddenLbl.OffsetBottom = 14;
+                hiddenLbl.AddThemeFontSizeOverride("font_size", 8);
+                hiddenLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentViolet);
+                hiddenLbl.AddThemeColorOverride("font_outline_color", new Color(0f, 0f, 0f, 0.92f));
+                hiddenLbl.AddThemeConstantOverride("outline_size", 3);
+                portraitBox.AddChild(hiddenLbl);
             }
 
             if (!string.IsNullOrEmpty(durationBadge))

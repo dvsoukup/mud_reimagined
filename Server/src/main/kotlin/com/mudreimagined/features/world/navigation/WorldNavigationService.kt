@@ -78,6 +78,7 @@ class DefaultWorldNavigationService(
             DEFAULT_START_ROOM
         }
         sessionRooms[sessionId] = targetId
+        groundRepository?.clearRevealedHiddenForSession(sessionId)
         val room = worldRepository.getRoom(targetId)
             ?: error("Start room $targetId not found in world repository")
         return buildSnapshot(sessionId, room, "Entered ${room.name} [${room.id}].")
@@ -171,6 +172,7 @@ class DefaultWorldNavigationService(
                 player.movementReadyAtMs = readyAtMs
             }
         }
+        groundRepository?.clearRevealedHiddenForSession(sessionId)
         return MoveOutcome.Success(buildSnapshot(sessionId, nextRoom, "Moved $dir to ${nextRoom.name} [${nextRoom.id}]."))
     }
 
@@ -203,6 +205,7 @@ class DefaultWorldNavigationService(
 
     override fun clearSession(sessionId: String) {
         sessionRooms.remove(sessionId)
+        groundRepository?.clearRevealedHiddenForSession(sessionId)
         roomSecretsService?.clearSession(sessionId)
         movementCooldownTracker?.clearSession(sessionId)
     }
@@ -348,6 +351,40 @@ class DefaultWorldNavigationService(
                                                     characterCatalog,
                                                 ),
                                             )
+                                            isHidden = false
+                                        }
+                                    },
+                                )
+                            }
+                            if (entry.room.id == center.id) {
+                                val revealedHidden = groundRepository.getRevealedHiddenItems(sessionId, entry.room.id)
+                                groundItems.addAll(
+                                    revealedHidden.map { item ->
+                                        groundItemProto {
+                                            instanceId = item.instanceId
+                                            itemId = item.template.id
+                                            name = item.template.name
+                                            quantity = 1
+                                            itemType = item.template.itemType.displayName
+                                            wornSlot = item.template.wearSlot?.displayName ?: ""
+                                            weight = item.totalWeight()
+                                            armorClass = item.template.armorClassTenths / 10
+                                            damageResist = item.template.damageResistTenths / 10
+                                            minDamage = item.template.minDamage
+                                            maxDamage = item.template.maxDamage
+                                            description = item.template.description
+                                            remainingUses = item.remainingUses
+                                            maxUses = item.template.maxUses
+                                            isLit = item.isLit
+                                            twoHanded = item.template.twoHanded
+                                            strReq = item.template.strReq
+                                            requirements.addAll(
+                                                com.mudreimagined.features.character.DefaultCharacterService.formatItemRequirements(
+                                                    item.template,
+                                                    characterCatalog,
+                                                ),
+                                            )
+                                            isHidden = true
                                         }
                                     },
                                 )

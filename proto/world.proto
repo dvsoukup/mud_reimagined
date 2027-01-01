@@ -65,6 +65,7 @@ message GroundItemProto {
   bool two_handed = 16;
   int32 str_req = 17;
   repeated string requirements = 18;
+  bool is_hidden = 19;
 }
 
 message RoomNodeProto {

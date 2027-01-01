@@ -490,6 +490,7 @@ class InMemoryItemCatalogRepository : ItemCatalogRepository {
 
 data class RoomGroundState(
     val items: MutableList<ItemInstance> = mutableListOf(),
+    val hiddenItems: MutableList<ItemInstance> = mutableListOf(),
     var copper: Long = 0L,
 )
 
@@ -497,6 +498,7 @@ class RoomGroundRepository(
     private val itemCatalog: ItemCatalogRepository,
 ) {
     private val groundByRoom = ConcurrentHashMap<String, RoomGroundState>()
+    private val revealedHiddenBySession = ConcurrentHashMap<String, MutableSet<String>>()
 
     init {
         // Seed a couple of atmospheric starter items at Silvermere East Gate so players can immediately test get/equip/drop
@@ -568,15 +570,88 @@ class RoomGroundRepository(
         }
     }
 
-    fun takeItem(roomId: String, query: String): ItemInstance? {
+    fun addHiddenItem(roomId: String, item: ItemInstance, nowMs: Long = System.currentTimeMillis()) {
+        if (!item.isPermanent && item.droppedAtMs == 0L) {
+            item.droppedAtMs = nowMs
+        }
+        val state = getOrCreate(roomId)
+        synchronized(state) {
+            if (state.hiddenItems.size < MAX_GROUND_ITEMS_PER_ROOM) {
+                state.hiddenItems.add(item)
+            }
+        }
+    }
+
+    /**
+     * Reveals up to [maxToReveal] not-yet-seen hidden items in [roomId] for [sessionId].
+     * Calling this across multiple searches progressively reveals additional hidden items.
+     */
+    fun revealNextHiddenItems(sessionId: String, roomId: String, maxToReveal: Int = 1): List<ItemInstance> {
+        val state = groundByRoom[roomId] ?: return emptyList()
+        val revealedSet = revealedHiddenBySession.computeIfAbsent(sessionId) { ConcurrentHashMap.newKeySet() }
+        val newlyRevealed = mutableListOf<ItemInstance>()
+        synchronized(state) {
+            for (item in state.hiddenItems) {
+                if (newlyRevealed.size >= maxToReveal) break
+                if (revealedSet.add(item.instanceId)) {
+                    newlyRevealed.add(item)
+                }
+            }
+        }
+        return newlyRevealed
+    }
+
+    /**
+     * Marks a specific hidden item instance as revealed for [sessionId].
+     */
+    fun markHiddenItemRevealed(sessionId: String, instanceId: String) {
+        revealedHiddenBySession.computeIfAbsent(sessionId) { ConcurrentHashMap.newKeySet() }.add(instanceId)
+    }
+
+    /**
+     * Returns all hidden items currently in [roomId] that [sessionId] has revealed during this visit.
+     */
+    fun getRevealedHiddenItems(sessionId: String, roomId: String): List<ItemInstance> {
+        val state = groundByRoom[roomId] ?: return emptyList()
+        val revealedSet = revealedHiddenBySession[sessionId] ?: return emptyList()
+        synchronized(state) {
+            return state.hiddenItems.filter { it.instanceId in revealedSet }
+        }
+    }
+
+    /**
+     * Clears all revealed hidden items for [sessionId] (called when leaving a room or disconnecting).
+     */
+    fun clearRevealedHiddenForSession(sessionId: String) {
+        revealedHiddenBySession.remove(sessionId)
+    }
+
+    fun takeItem(roomId: String, query: String, sessionId: String? = null): ItemInstance? {
         val state = groundByRoom[roomId] ?: return null
         val q = query.trim().lowercase()
         synchronized(state) {
             val idx = state.items.indexOfFirst { it.template.name.equals(q, ignoreCase = true) }
                 .takeIf { it >= 0 }
                 ?: state.items.indexOfFirst { it.template.name.contains(q, ignoreCase = true) }
-            if (idx < 0) return null
-            return state.items.removeAt(idx)
+            if (idx >= 0) return state.items.removeAt(idx)
+
+            if (sessionId != null) {
+                val revealedSet = revealedHiddenBySession[sessionId]
+                if (!revealedSet.isNullOrEmpty()) {
+                    val hIdx = state.hiddenItems.indexOfFirst {
+                        it.instanceId in revealedSet && it.template.name.equals(q, ignoreCase = true)
+                    }.takeIf { it >= 0 }
+                        ?: state.hiddenItems.indexOfFirst {
+                            it.instanceId in revealedSet && it.template.name.contains(q, ignoreCase = true)
+                        }
+                    if (hIdx >= 0) {
+                        val taken = state.hiddenItems.removeAt(hIdx)
+                        revealedSet.remove(taken.instanceId)
+                        return taken
+                    }
+                }
+            }
+            return null
         }
     }
 

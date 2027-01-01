@@ -100,7 +100,7 @@ public sealed class NetWebSocketClient : IWebSocketClient
                     result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancellationToken);
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
-                        Disconnected?.Invoke("Server closed connection.");
+                        Disconnected?.Invoke("Lost connection to server");
                         return;
                     }
 
@@ -117,9 +117,9 @@ public sealed class NetWebSocketClient : IWebSocketClient
         {
             // Clean cancellation
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            Disconnected?.Invoke(ex.Message);
+            Disconnected?.Invoke("Lost connection to server");
         }
     }
 

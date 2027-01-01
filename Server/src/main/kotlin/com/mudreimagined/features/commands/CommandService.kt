@@ -330,7 +330,10 @@ class CommandService(
             "exits" -> handleExits(player)
             "sea", "search" -> {
                 if (skillService != null) {
-                    skillService.performSearch(player)
+                    val searchRes = skillService.performSearch(player)
+                    if (searchRes.revealedCaches.isNotEmpty() || searchRes.revealedHiddenItems.isNotEmpty()) {
+                        publishRoomGroundUpdate(player.roomId, player.realmId)
+                    }
                 } else {
                     handleDiscoverExit(player, "search")
                 }
@@ -1553,7 +1556,7 @@ class CommandService(
         val (requestedCount, itemQuery) = parseCountAndQuery(q)
         val pickedItems = mutableListOf<ItemInstance>()
         repeat(requestedCount) {
-            val taken = groundRepository.takeItem(player.roomId, itemQuery) ?: return@repeat
+            val taken = groundRepository.takeItem(player.roomId, itemQuery, player.sessionId) ?: return@repeat
             player.inventory.add(taken)
             pickedItems.add(taken)
         }

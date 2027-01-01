@@ -7,6 +7,7 @@ import com.mudreimagined.features.commands.MudColorRole
 import com.mudreimagined.features.commands.TerminalEmitter
 import com.mudreimagined.features.items.CurrencyHelper
 import com.mudreimagined.features.items.ItemCatalogRepository
+import com.mudreimagined.features.items.ItemInstance
 import com.mudreimagined.features.items.RoomGroundRepository
 import com.mudreimagined.features.items.WeaponStyle
 import com.mudreimagined.features.monsters.MonsterInstance
@@ -74,9 +75,11 @@ data class SearchResult(
     val revealedExits: List<HiddenExitDefinition> = emptyList(),
     val revealedTraps: List<Pair<LockableObject, TrapState>> = emptyList(),
     val revealedCaches: List<HiddenRoomCache> = emptyList(),
+    val revealedHiddenItems: List<ItemInstance> = emptyList(),
 ) {
     val foundAnything: Boolean
-        get() = revealedExits.isNotEmpty() || revealedTraps.isNotEmpty() || revealedCaches.isNotEmpty()
+        get() = revealedExits.isNotEmpty() || revealedTraps.isNotEmpty() ||
+            revealedCaches.isNotEmpty() || revealedHiddenItems.isNotEmpty()
 }
 
 /**
@@ -454,7 +457,8 @@ class SkillService(
             }
             for (itemId in cache.itemIds) {
                 itemCatalog.createInstance(itemId)?.let { inst ->
-                    groundRepository.addItem(player.roomId, inst)
+                    groundRepository.addHiddenItem(player.roomId, inst)
+                    groundRepository.markHiddenItemRevealed(player.sessionId, inst.instanceId)
                     parts += inst.template.name
                 }
             }
@@ -467,11 +471,23 @@ class SkillService(
             )
         }
 
+        // 4. Hidden room items already concealed in the room (progressively revealed on repeated searches)
+        val newlyRevealedHidden = groundRepository.revealNextHiddenItems(player.sessionId, player.roomId, maxToReveal = 1)
+        for (hiddenItem in newlyRevealedHidden) {
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You spot a hidden ${hiddenItem.template.name} concealed here!",
+                MudColorRole.COMBAT_GOOD,
+                "loot",
+            )
+        }
+
         val result = SearchResult(
             perceptionRoll = roll,
             revealedExits = revealedExits,
             revealedTraps = revealedTraps,
             revealedCaches = revealedCaches,
+            revealedHiddenItems = newlyRevealedHidden,
         )
         if (!result.foundAnything) {
             terminal.sendLineToSession(

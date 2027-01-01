@@ -213,6 +213,7 @@ data class AlmanacMonsterSummary(
     val undead: Boolean = false,
     val combatSpells: List<String> = emptyList(),
     val offRoundSpells: List<String> = emptyList(),
+    val spellTooltips: Map<String, String> = emptyMap(),
     val description: String = "",
 )
 
@@ -235,4 +236,5 @@ data class AlmanacSpellSummary(
     val maxBase: Int,
     val durationTicks: Int,
     val castMessage: String,
+    val abilities: List<String> = emptyList(),
 )

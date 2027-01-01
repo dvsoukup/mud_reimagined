@@ -63,6 +63,7 @@ class DefaultAlmanacService(
 ) : AlmanacService {
 
     private val cachedDatabaseMonsters: List<AlmanacMonsterSummary> by lazy { loadMonstersFromDatabase() }
+    private val cachedSpellAbilities: Map<Int, List<Pair<Int, Int>>> by lazy { loadSpellAbilitiesFromDatabase() }
     private val cachedDatabaseRooms: List<AlmanacRoomSummary> by lazy { loadRoomsFromDatabase() }
 
     override fun searchItems(query: AlmanacQuery): AlmanacPage<AlmanacItemSummary> {
@@ -145,23 +146,21 @@ class DefaultAlmanacService(
     override fun searchSpells(query: AlmanacQuery): AlmanacPage<AlmanacSpellSummary> {
         val searchTerm = query.query.trim()
         val filterType = query.filterType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val exactOnly = filterType == "exact"
 
         val filtered = spellCatalog.allSpells()
             .asSequence()
             .map { toSpellSummary(it) }
             .filter { spell ->
-                matchesSearch(
-                    searchTerm,
-                    spell.name,
-                    spell.shortName,
-                    spell.school,
-                    spell.element,
-                    spell.effectKind,
-                    spell.castMessage,
-                )
+                if (exactOnly && searchTerm.isNotEmpty()) {
+                    spell.name.equals(searchTerm, ignoreCase = true) ||
+                        spell.shortName.equals(searchTerm, ignoreCase = true)
+                } else {
+                    matchesSpellName(searchTerm, spell.name, spell.shortName)
+                }
             }
             .filter { spell ->
-                filterType == null ||
+                exactOnly || filterType == null ||
                     spell.school.lowercase() == filterType ||
                     spell.element.lowercase() == filterType ||
                     spell.effectKind.lowercase() == filterType
@@ -171,6 +170,18 @@ class DefaultAlmanacService(
 
         val sorted = sortSpells(filtered, query.sortBy, query.sortDir)
         return paginate(sorted, query.page, query.pageSize)
+    }
+
+    private fun matchesSpellName(searchTerm: String, name: String, shortName: String): Boolean {
+        if (searchTerm.isBlank()) return true
+        val lowerQuery = searchTerm.trim().lowercase()
+        val lowerName = name.lowercase()
+        val lowerShort = shortName.lowercase()
+        if (lowerName.contains(lowerQuery) || (lowerShort.isNotEmpty() && lowerShort.contains(lowerQuery))) {
+            return true
+        }
+        val tokens = lowerQuery.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+        return tokens.size > 1 && tokens.all { lowerName.contains(it) }
     }
 
     override fun searchProto(request: AlmanacSearchRequest): AlmanacSearchResponse {
@@ -232,7 +243,7 @@ class DefaultAlmanacService(
             else -> ""
         }
         val teachesName = template.teachesSpellId?.let { id ->
-            spellCatalog.getById(id)?.name ?: "Spell #$id"
+            spellCatalog.getById(id)?.name
         } ?: ""
         val classNames = template.allowedClassIds.sorted().map { id ->
             characterCatalog?.getClass(id)?.name ?: "Class #$id"
@@ -412,7 +423,161 @@ class DefaultAlmanacService(
         maxBase = spell.maxBase,
         durationTicks = spell.durationTicks,
         castMessage = spell.castMessage,
+        abilities = formatSpellAbilities(spell.id, spell.minBase, spell.maxBase),
     )
+
+    private fun loadSpellAbilitiesFromDatabase(): Map<Int, List<Pair<Int, Int>>> {
+        val provider = dataSourceProvider ?: return emptyMap()
+        return runCatching {
+            val map = mutableMapOf<Int, MutableList<Pair<Int, Int>>>()
+            provider.getConnection().use { conn ->
+                conn.prepareStatement(
+                    """
+                    SELECT spell_id, ability_id, COALESCE(ability_value, 0) AS ability_value
+                    FROM content.spell_abilities
+                    ORDER BY spell_id, slot_index
+                    """.trimIndent(),
+                ).use { stmt ->
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val spellId = rs.getInt("spell_id")
+                            val abilId = rs.getInt("ability_id")
+                            val abilVal = rs.getInt("ability_value")
+                            if (abilId > 0) {
+                                map.getOrPut(spellId) { mutableListOf() }.add(abilId to abilVal)
+                            }
+                        }
+                    }
+                }
+            }
+            map
+        }.onFailure { ex ->
+            logger.warn("Failed to load content.spell_abilities for Almanac", ex)
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun formatSpellAbilities(spellId: Int, minVal: Int, maxVal: Int): List<String> {
+        val rows = cachedSpellAbilities[spellId].orEmpty()
+        if (rows.isEmpty()) return emptyList()
+        val out = linkedSetOf<String>()
+        for ((abilId, rawVal) in rows) {
+            val formatted = formatSingleSpellAbility(abilId, rawVal, minVal, maxVal)
+            if (formatted != null) out.add(formatted)
+        }
+        return out.toList()
+    }
+
+    private fun formatSingleSpellAbility(abilId: Int, value: Int, minVal: Int, maxVal: Int): String? {
+        // Skip internal messages, flags, quest markers, and follow-on/chained spell triggers
+        if (abilId in IGNORED_SPELL_ABILITY_IDS) return null
+
+        fun signed(v: Int): String = if (v >= 0) "+$v" else "$v"
+        fun rangeText(): String? = when {
+            value != 0 -> "$value"
+            minVal != 0 && maxVal != 0 && minVal != maxVal -> "$minVal-$maxVal"
+            minVal != 0 -> "$minVal"
+            maxVal != 0 -> "$maxVal"
+            else -> null
+        }
+        fun withRange(label: String, unit: String = ""): String {
+            val r = rangeText() ?: return label
+            val suffix = if (unit.isNotEmpty()) " $unit" else ""
+            return "$label: $r$suffix"
+        }
+        fun rangeOrSigned(label: String): String = when {
+            value != 0 -> "${signed(value)} $label"
+            minVal != 0 && maxVal != 0 && minVal != maxVal -> "$minVal to $maxVal $label"
+            minVal != 0 -> "${signed(minVal)} $label"
+            maxVal != 0 -> "${signed(maxVal)} $label"
+            else -> label
+        }
+
+        return when (abilId) {
+            1 -> withRange("Damage (Ignores Armor)")
+            2 -> rangeOrSigned("AC")
+            3 -> rangeOrSigned("Cold Def")
+            4 -> rangeOrSigned("Dmg")
+            5 -> rangeOrSigned("Fire Def")
+            6 -> if (value != 0) "Charm / Enslave (Lvl $value)" else "Charm / Enslave"
+            7 -> rangeOrSigned("DR")
+            8 -> withRange("Steal HP")
+            9 -> "Shadow Stealth"
+            10 -> rangeOrSigned("Shield")
+            11 -> rangeOrSigned("Energy")
+            12 -> "Summon Creature"
+            13, 14, 54 -> rangeOrSigned("Light")
+            17 -> withRange("Damage (vs Armor)")
+            18 -> withRange("Heal", "HP")
+            19 -> withRange("Poison")
+            20 -> "Cure Poison"
+            21 -> "Poison Immunity"
+            22, 105, 106 -> rangeOrSigned("Acc")
+            23 -> withRange("Kill Undead")
+            24 -> rangeOrSigned("Def vs Evil")
+            25 -> rangeOrSigned("Def vs Good")
+            26 -> "Detect Magic"
+            27 -> rangeOrSigned("Stealth")
+            34 -> rangeOrSigned("Dodge")
+            36 -> rangeOrSigned("MR")
+            44 -> rangeOrSigned("INT")
+            45 -> rangeOrSigned("WIL")
+            46 -> rangeOrSigned("STR")
+            47 -> rangeOrSigned("HLT")
+            48 -> rangeOrSigned("AGI")
+            49 -> rangeOrSigned("CHM")
+            51 -> rangeOrSigned("Anti-Magic")
+            52 -> rangeOrSigned("Evil in Combat")
+            53 -> "Blinding Light"
+            57 -> "See Hidden"
+            58 -> rangeOrSigned("Crit")
+            60 -> "Fear / Flee"
+            65 -> rangeOrSigned("Resist Stone")
+            66 -> rangeOrSigned("Resist Lightning")
+            67 -> if (value != 0) "${signed(value)} Quickness" else "+Quickness"
+            68 -> if (value != 0) "${signed(value)} Slowness" else "+Slowness"
+            69 -> rangeOrSigned("Mana")
+            70 -> rangeOrSigned("Spellcasting")
+            71 -> if (value != 0) "Confusion ($value)" else "Confusion"
+            72 -> withRange("Damage Shield")
+            73 -> "Dispel Magic"
+            74 -> if (value != 0) "Hold Person ($value)" else "Hold Person"
+            75 -> if (value != 0) "Paralyze ($value)" else "Paralyze"
+            76 -> "Mute"
+            77 -> rangeOrSigned("Perception")
+            79 -> "Magebind"
+            81 -> "Freedom"
+            82 -> "Curse"
+            83 -> "Major Curse"
+            84 -> "Remove Curse"
+            85 -> "Shatter"
+            87 -> rangeOrSigned("Energy Cost")
+            88 -> rangeOrSigned("Max HP")
+            95 -> "Slay"
+            96 -> rangeOrSigned("Encumbrance")
+            99 -> rangeOrSigned("DR%")
+            104 -> rangeOrSigned("Defence")
+            107 -> "Blind"
+            122 -> "Remove Spell"
+            123 -> rangeOrSigned("HP Regen")
+            139 -> "Spell Immunity"
+            140, 141 -> "Teleport"
+            145 -> rangeOrSigned("Mana Regen")
+            147 -> rangeOrSigned("Resist Water")
+            150 -> withRange("Heal Mana", "MP")
+            153 -> "Terminate Spell"
+            159 -> "Kai Bind"
+            165 -> rangeOrSigned("Spell Dmg")
+            170 -> "Sleep"
+            171 -> "Invisibility"
+            172 -> "See Invisible"
+            173 -> "Scry"
+            174 -> withRange("Steal Mana", "MP")
+            175 -> withRange("HP to Mana")
+            176 -> withRange("Mana to HP")
+            178 -> "Shadowform"
+            else -> null
+        }
+    }
 
     private fun buildMonsterCatalog(): List<AlmanacMonsterSummary> {
         val byKey = LinkedHashMap<String, MonsterAccumulator>()
@@ -501,23 +666,103 @@ class DefaultAlmanacService(
         val provider = dataSourceProvider ?: return emptyList()
         return runCatching {
             provider.getConnection().use { conn ->
-                // Load spell name lookup directly from content.spells so monster-only spells resolve cleanly
-                val dbSpellNames = mutableMapOf<Int, String>()
+                // Load spell metadata from content.spells so monster spells resolve to real names + rich tooltips
+                data class DbSpellMeta(
+                    val id: Int,
+                    val name: String,
+                    val shortName: String,
+                    val level: Int,
+                    val mana: Int,
+                    val minValue: Int,
+                    val maxValue: Int,
+                    val energy: Int,
+                    val duration: Int,
+                    val description: String,
+                )
+                val dbSpells = mutableMapOf<Int, DbSpellMeta>()
                 runCatching {
-                    conn.prepareStatement("SELECT id, name FROM content.spells").use { stmt ->
+                    conn.prepareStatement(
+                        """
+                        SELECT id, name,
+                               COALESCE(short_name, '') AS short_name,
+                               COALESCE(level, 0) AS level,
+                               COALESCE(mana, 0) AS mana,
+                               COALESCE(min_value, 0) AS min_value,
+                               COALESCE(max_value, 0) AS max_value,
+                               COALESCE(energy, 0) AS energy,
+                               COALESCE(duration, 0) AS duration,
+                               COALESCE(description, '') AS description
+                        FROM content.spells
+                        """.trimIndent(),
+                    ).use { stmt ->
                         stmt.executeQuery().use { rs ->
                             while (rs.next()) {
                                 val sId = rs.getInt("id")
                                 val sName = rs.getString("name")?.trim()
-                                if (!sName.isNullOrEmpty()) dbSpellNames[sId] = sName
+                                if (!sName.isNullOrEmpty()) {
+                                    dbSpells[sId] = DbSpellMeta(
+                                        id = sId,
+                                        name = sName,
+                                        shortName = rs.getString("short_name")?.trim().orEmpty(),
+                                        level = rs.getInt("level"),
+                                        mana = rs.getInt("mana"),
+                                        minValue = rs.getInt("min_value"),
+                                        maxValue = rs.getInt("max_value"),
+                                        energy = rs.getInt("energy"),
+                                        duration = rs.getInt("duration"),
+                                        description = rs.getString("description")?.trim().orEmpty(),
+                                    )
+                                }
                             }
                         }
                     }
+                }.onFailure { ex -> logger.warn("Failed to load content.spells for monster tooltips", ex) }
+
+                fun resolveSpellName(spellId: Int): String? =
+                    spellCatalog.getById(spellId)?.name?.takeIf { it.isNotBlank() }
+                        ?: dbSpells[spellId]?.name?.takeIf { it.isNotBlank() }
+
+                fun buildSpellTooltip(spellId: Int): String? {
+                    val cat = spellCatalog.getById(spellId)
+                    val db = dbSpells[spellId]
+                    val name = cat?.name?.takeIf { it.isNotBlank() } ?: db?.name ?: return null
+                    val short = cat?.shortName?.takeIf { it.isNotBlank() } ?: db?.shortName.orEmpty()
+                    val header = if (short.isNotEmpty()) "$name ($short)" else name
+                    val stats = mutableListOf<String>()
+                    val lvl = cat?.minLevel?.takeIf { it > 0 } ?: db?.level ?: 0
+                    val mana = cat?.manaCost?.takeIf { it > 0 } ?: db?.mana ?: 0
+                    val minV = cat?.minBase?.takeIf { it != 0 } ?: db?.minValue ?: 0
+                    val maxV = cat?.maxBase?.takeIf { it != 0 } ?: db?.maxValue ?: 0
+                    val dur = cat?.durationTicks?.takeIf { it > 0 } ?: db?.duration ?: 0
+                    if (cat != null) {
+                        stats += cat.school.displayName
+                        if (cat.element.name != "NONE") stats += cat.element.name.lowercase().replaceFirstChar { it.uppercase() }
+                    }
+                    if (lvl > 0) stats += "Lvl $lvl"
+                    if (mana > 0) stats += "Mana $mana"
+                    if (minV != 0 || maxV != 0) stats += "Power $minV..$maxV"
+                    if (dur > 0) stats += "Dur $dur"
+                    val abilities = formatSpellAbilities(spellId, minV, maxV)
+                    val desc = db?.description?.takeIf { it.isNotBlank() }
+                        ?: cat?.castMessage?.takeIf { it.isNotBlank() }
+                        ?: ""
+                    return buildString {
+                        append(header)
+                        if (stats.isNotEmpty()) {
+                            append('\n')
+                            append(stats.joinToString(" • "))
+                        }
+                        if (abilities.isNotEmpty()) {
+                            append("\nEffects: ")
+                            append(abilities.joinToString(", "))
+                        }
+                        if (desc.isNotEmpty()) {
+                            append('\n')
+                            append(desc)
+                        }
+                        append("\n(Click to view in Spells Almanac)")
+                    }
                 }
-                fun resolveSpellName(spellId: Int): String =
-                    spellCatalog.getById(spellId)?.name
-                        ?: dbSpellNames[spellId]
-                        ?: "Spell #$spellId"
 
                 // Load monster attacks (melee accuracy/damage/energy + in-round combat spells + on-hit procs)
                 data class AttackSummary(
@@ -526,6 +771,7 @@ class DefaultAlmanacService(
                     var maxDamage: Int = 0,
                     var minMeleeEnergy: Int = Int.MAX_VALUE,
                     val combatSpells: LinkedHashSet<String> = linkedSetOf(),
+                    val spellTooltips: MutableMap<String, String> = linkedMapOf(),
                 )
                 val attacksByMonster = mutableMapOf<Int, AttackSummary>()
                 runCatching {
@@ -561,12 +807,20 @@ class DefaultAlmanacService(
                                     }
                                     2 -> { // In-round combat spell
                                         if (accOrSpell > 0) {
-                                            summary.combatSpells.add(resolveSpellName(accOrSpell))
+                                            val sName = resolveSpellName(accOrSpell)
+                                            if (sName != null) {
+                                                summary.combatSpells.add(sName)
+                                                buildSpellTooltip(accOrSpell)?.let { summary.spellTooltips[sName] = it }
+                                            }
                                         }
                                     }
                                 }
                                 if (hitSpellId > 0) {
-                                    summary.combatSpells.add("${resolveSpellName(hitSpellId)}::on-hit")
+                                    val procName = resolveSpellName(hitSpellId)
+                                    if (procName != null) {
+                                        summary.combatSpells.add("$procName::on-hit")
+                                        buildSpellTooltip(hitSpellId)?.let { summary.spellTooltips[procName] = it }
+                                    }
                                 }
                             }
                         }
@@ -575,6 +829,7 @@ class DefaultAlmanacService(
 
                 // Load off-round monster spells from content.monster_spells
                 val offRoundSpellsByMonster = mutableMapOf<Int, LinkedHashSet<String>>()
+                val offRoundTooltipsByMonster = mutableMapOf<Int, MutableMap<String, String>>()
                 runCatching {
                     conn.prepareStatement(
                         """
@@ -592,8 +847,13 @@ class DefaultAlmanacService(
                                 val castPct = rs.getInt("cast_percent")
                                 if (spellId > 0) {
                                     val sName = resolveSpellName(spellId)
-                                    val entry = if (castPct > 0) "$sName::$castPct%" else sName
-                                    offRoundSpellsByMonster.getOrPut(mobId) { linkedSetOf() }.add(entry)
+                                    if (sName != null) {
+                                        val entry = if (castPct > 0) "$sName::$castPct%" else sName
+                                        offRoundSpellsByMonster.getOrPut(mobId) { linkedSetOf() }.add(entry)
+                                        buildSpellTooltip(spellId)?.let {
+                                            offRoundTooltipsByMonster.getOrPut(mobId) { linkedMapOf() }[sName] = it
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -657,15 +917,28 @@ class DefaultAlmanacService(
                             }
 
                             val combatSpells = linkedSetOf<String>()
-                            if (atk != null) combatSpells.addAll(atk.combatSpells)
+                            val spellTooltips = linkedMapOf<String, String>()
+                            if (atk != null) {
+                                combatSpells.addAll(atk.combatSpells)
+                                spellTooltips.putAll(atk.spellTooltips)
+                            }
 
                             val offRoundSpells = linkedSetOf<String>()
                             offRoundSpellsByMonster[id]?.let { offRoundSpells.addAll(it) }
+                            offRoundTooltipsByMonster[id]?.let { spellTooltips.putAll(it) }
                             if (deathSpellId > 0) {
-                                offRoundSpells.add("${resolveSpellName(deathSpellId)}::on-death")
+                                val dName = resolveSpellName(deathSpellId)
+                                if (dName != null) {
+                                    offRoundSpells.add("$dName::on-death")
+                                    buildSpellTooltip(deathSpellId)?.let { spellTooltips[dName] = it }
+                                }
                             }
                             if (createSpellId > 0) {
-                                offRoundSpells.add("${resolveSpellName(createSpellId)}::on-spawn")
+                                val cName = resolveSpellName(createSpellId)
+                                if (cName != null) {
+                                    offRoundSpells.add("$cName::on-spawn")
+                                    buildSpellTooltip(createSpellId)?.let { spellTooltips[cName] = it }
+                                }
                             }
 
                             result.add(
@@ -694,6 +967,7 @@ class DefaultAlmanacService(
                                     undead = undead,
                                     combatSpells = combatSpells.toList(),
                                     offRoundSpells = offRoundSpells.toList(),
+                                    spellTooltips = spellTooltips,
                                     description = desc,
                                 ),
                             )
@@ -1007,6 +1281,9 @@ class DefaultAlmanacService(
         if (mob.offRoundSpells.isNotEmpty()) {
             attributes["offRoundSpells"] = mob.offRoundSpells.joinToString("|")
         }
+        for ((spellName, tip) in mob.spellTooltips) {
+            attributes["spellTip:$spellName"] = tip
+        }
     }
 
     private fun toSpellProto(spell: AlmanacSpellSummary): AlmanacEntryProto = almanacEntryProto {
@@ -1026,6 +1303,9 @@ class DefaultAlmanacService(
         attributes["targetType"] = spell.targetType
         attributes["energyCost"] = spell.energyCost.toString()
         attributes["durationTicks"] = spell.durationTicks.toString()
+        if (spell.abilities.isNotEmpty()) {
+            attributes["abilities"] = spell.abilities.joinToString(", ")
+        }
     }
 
     private data class MonsterAccumulator(
@@ -1072,6 +1352,25 @@ class DefaultAlmanacService(
 
         private const val FILTER_HOSTILE = "hostile"
         private const val FILTER_ROOM_MAP_GROUPS = "__maps__"
+
+        private val IGNORED_SPELL_ABILITY_IDS: Set<Int> = setOf(
+            42, // Link to Spell (chained follow-on)
+            43, // One Time Cast
+            50, // Quest
+            97, 98, 110, 111, 112, 113, // Alignment restriction flags
+            101, // Confuse Message
+            115, // Descriptive Message
+            119, 121, 149, 154, // Cleanup flags
+            120, // Starting Message
+            125, 126, 127, 128, 129, 130, 131, 132, 133, 134, // Quest types
+            137, // Shockshield Message
+            144, // Non Magical Spell
+            148, // Trigger Text Block
+            151, 164, // Cast on ending / chance (chained follow-on)
+            155, // Death text block
+            163, // Spell Component
+            177, // Spell Colours
+        )
 
         fun resolveMapDisplayName(mapNumber: Int): String = when (mapNumber) {
             1 -> "Silvermere"
