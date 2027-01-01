@@ -488,7 +488,7 @@ class MonsterAiService(
                 type = "combat.swing"
                 payload = swingPayload.toByteString()
                 timestampEpochMs = System.currentTimeMillis()
-                scope = "room:${target.roomId}"
+                scope = "room:${target.realmId}:${target.roomId}"
             },
         )
         characterService.publishState(target)

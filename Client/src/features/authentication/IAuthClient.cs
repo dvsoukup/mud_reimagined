@@ -332,7 +332,7 @@ public sealed class AuthClient : IAuthClient
                 ClassId = item.TryGetProperty("classId", out var cid) ? cid.GetInt32() : 1,
                 Level = item.TryGetProperty("level", out var lvl) ? lvl.GetInt32() : 1,
                 MapId = item.TryGetProperty("mapId", out var mid) ? mid.GetInt32() : 1,
-                RoomId = item.TryGetProperty("roomId", out var rm) ? rm.GetInt32() : 1382,
+                RoomId = item.TryGetProperty("roomId", out var rm) ? rm.GetInt32() : 2140,
                 RealmId = item.TryGetProperty("realmId", out var rlmId) ? rlmId.GetInt32() : CharacterCreationLogic.RealmIdSilvermere,
                 RealmName = item.TryGetProperty("realmName", out var rlmName) ? rlmName.GetString() ?? "Silvermere" : "Silvermere",
             });

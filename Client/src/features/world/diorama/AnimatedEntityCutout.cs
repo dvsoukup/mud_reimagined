@@ -290,12 +290,23 @@ public partial class AnimatedEntityCutout : Node3D
         _spriteMat?.SetShaderParameter("target_highlight", targeted ? 1.0f : 0.0f);
     }
 
-    public void PlaySwingAnimation(Vector3 directionTowardTarget, string weaponStyle, bool isCrit)
+    private string _swingVerb = "";
+
+    public void PlaySwingAnimation(Vector3 directionTowardTarget, string weaponStyle, bool isCrit, string swingVerb = "")
     {
         if (IsDying || IsDeadRemoved) return;
         _swingStyle = weaponStyle.ToLowerInvariant();
+        _swingVerb = (swingVerb ?? "").Trim().ToLowerInvariant();
         _swingCrit = isCrit;
-        _swingDuration = _swingStyle == "dagger" ? 0.24f : _swingStyle is "mace" or "axe" ? 0.40f : 0.32f;
+        _swingDuration = _swingVerb switch
+        {
+            "jumpkick" => 0.46f,
+            "kick" => 0.34f,
+            "punch" or "jab" or "palm-strike" => 0.24f,
+            "smash" or "bash" => 0.42f,
+            "backstab" => 0.24f,
+            _ => _swingStyle == "dagger" ? 0.24f : _swingStyle is "mace" or "axe" ? 0.40f : 0.32f,
+        };
         _swingTimer = _swingDuration;
         var flat = new Vector3(directionTowardTarget.X, 0f, directionTowardTarget.Z);
         _swingDir = flat.LengthSquared() > 0.001f ? flat.Normalized() : new Vector3(0.5f, 0f, -0.5f).Normalized();
@@ -420,36 +431,85 @@ public partial class AnimatedEntityCutout : Node3D
         float scaleX = (1f + woundFactor * 0.03f) - breath * 0.012f;
         var offsetPos = new Vector3(sway * (_swayAmount + woundFactor * 0.04f), MathF.Max(0f, breath) * 0.02f, 0f);
 
-        // Active attacker swing animation (lunge + weapon-specific squash/stretch/hop)
+        // Active attacker swing animation (lunge + weapon/unarmed-specific squash/stretch/hop)
         if (_swingTimer > 0f)
         {
             _swingTimer = MathF.Max(0f, _swingTimer - dt);
             float p = 1f - (_swingTimer / _swingDuration);
-            float lunge = p < 0.32f
-                ? -MathF.Sin((p / 0.32f) * Mathf.Pi * 0.5f) * 0.28f
-                : MathF.Sin(((p - 0.32f) / 0.68f) * Mathf.Pi) * (_swingCrit ? 1.35f : 0.92f);
 
-            offsetPos += _swingDir * lunge;
-            if (_swingStyle is "mace" or "axe" or "staff")
+            if (_swingVerb == "jumpkick")
             {
-                float hop = MathF.Sin(p * Mathf.Pi) * 0.42f;
-                offsetPos.Y += hop;
-                scaleY *= p < 0.45f ? 1.12f : 0.92f;
-                scaleX *= p < 0.45f ? 0.92f : 1.12f;
+                // High soaring flying-kick leap toward target with dramatic hang-time and amber flash
+                float leapLunge = p < 0.18f
+                    ? -MathF.Sin((p / 0.18f) * Mathf.Pi * 0.5f) * 0.36f
+                    : MathF.Sin(((p - 0.18f) / 0.82f) * Mathf.Pi) * (_swingCrit ? 1.75f : 1.38f);
+                offsetPos += _swingDir * leapLunge;
+                offsetPos.Y += MathF.Sin(p * Mathf.Pi) * 1.15f;
+                scaleX *= 1.0f + MathF.Sin(p * Mathf.Pi) * 0.24f;
+                scaleY *= 1.0f - MathF.Sin(p * Mathf.Pi) * 0.14f;
+                tint = tint.Lerp(new Color(1.25f, 0.96f, 0.52f, 1f), MathF.Sin(p * Mathf.Pi) * 0.45f);
             }
-            else if (_swingStyle == "dagger")
+            else if (_swingVerb == "kick")
             {
-                scaleX *= 1.0f + MathF.Sin(p * Mathf.Pi) * 0.16f;
+                // Snappy whipping roundhouse kick with crisp mid-air hop and forward snap
+                float kickLunge = p < 0.26f
+                    ? -MathF.Sin((p / 0.26f) * Mathf.Pi * 0.5f) * 0.24f
+                    : MathF.Sin(((p - 0.26f) / 0.74f) * Mathf.Pi) * (_swingCrit ? 1.42f : 1.08f);
+                offsetPos += _swingDir * kickLunge;
+                offsetPos.Y += MathF.Sin(p * Mathf.Pi) * 0.44f;
+                scaleX *= 1.0f + MathF.Sin(p * Mathf.Pi) * 0.22f;
+                scaleY *= p < 0.4f ? 1.08f : 0.94f;
             }
-            else if (_swingStyle == "spell")
+            else if (_swingVerb is "punch" or "jab" or "palm-strike" || (_swingStyle == "unarmed" && _swingVerb is "strike" or ""))
             {
-                offsetPos.Y += MathF.Sin(p * Mathf.Pi) * 0.35f;
-                tint = tint.Lerp(new Color(0.65f, 0.88f, 1.35f, 1f), MathF.Sin(p * Mathf.Pi) * 0.55f);
+                // Fast, crisp forward boxing jab/punch snap
+                float jabLunge = p < 0.20f
+                    ? -MathF.Sin((p / 0.20f) * Mathf.Pi * 0.5f) * 0.16f
+                    : MathF.Sin(((p - 0.20f) / 0.80f) * Mathf.Pi) * (_swingCrit ? 1.25f : 0.94f);
+                offsetPos += _swingDir * jabLunge;
+                offsetPos.Y += MathF.Sin(p * Mathf.Pi) * 0.10f;
+                scaleX *= 1.0f + MathF.Sin(p * Mathf.Pi) * 0.20f;
+                scaleY *= 1.0f - MathF.Sin(p * Mathf.Pi) * 0.06f;
+            }
+            else if (_swingVerb is "bash" or "smash")
+            {
+                // Heavy charging shoulder/weapon slam
+                float slamLunge = p < 0.36f
+                    ? -MathF.Sin((p / 0.36f) * Mathf.Pi * 0.5f) * 0.38f
+                    : MathF.Sin(((p - 0.36f) / 0.64f) * Mathf.Pi) * (_swingCrit ? 1.55f : 1.18f);
+                offsetPos += _swingDir * slamLunge;
+                offsetPos.Y += MathF.Sin(p * Mathf.Pi) * 0.48f;
+                scaleY *= p < 0.45f ? 1.15f : 0.88f;
+                scaleX *= p < 0.45f ? 0.90f : 1.18f;
             }
             else
             {
-                scaleX *= 1.0f + MathF.Sin(p * Mathf.Pi) * 0.12f;
-                offsetPos.Y += MathF.Sin(p * Mathf.Pi) * 0.14f;
+                float lunge = p < 0.32f
+                    ? -MathF.Sin((p / 0.32f) * Mathf.Pi * 0.5f) * 0.28f
+                    : MathF.Sin(((p - 0.32f) / 0.68f) * Mathf.Pi) * (_swingCrit ? 1.35f : 0.92f);
+
+                offsetPos += _swingDir * lunge;
+                if (_swingStyle is "mace" or "axe" or "staff")
+                {
+                    float hop = MathF.Sin(p * Mathf.Pi) * 0.42f;
+                    offsetPos.Y += hop;
+                    scaleY *= p < 0.45f ? 1.12f : 0.92f;
+                    scaleX *= p < 0.45f ? 0.92f : 1.12f;
+                }
+                else if (_swingStyle == "dagger" || _swingVerb == "backstab")
+                {
+                    scaleX *= 1.0f + MathF.Sin(p * Mathf.Pi) * 0.16f;
+                }
+                else if (_swingStyle == "spell")
+                {
+                    offsetPos.Y += MathF.Sin(p * Mathf.Pi) * 0.35f;
+                    tint = tint.Lerp(new Color(0.65f, 0.88f, 1.35f, 1f), MathF.Sin(p * Mathf.Pi) * 0.55f);
+                }
+                else
+                {
+                    scaleX *= 1.0f + MathF.Sin(p * Mathf.Pi) * 0.12f;
+                    offsetPos.Y += MathF.Sin(p * Mathf.Pi) * 0.14f;
+                }
             }
         }
 

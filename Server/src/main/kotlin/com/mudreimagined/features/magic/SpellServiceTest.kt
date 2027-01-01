@@ -395,7 +395,7 @@ class SpellServiceTest {
         val outcome = fixture.spellService.castSpell(caster, "hail", null, Random(DETERMINISTIC_RNG_SEED))
 
         val swingEvents = fixture.bus.published
-            .filter { it.type == "combat.swing" && it.scope == "room:$TEST_ROOM_ID" }
+            .filter { it.type == "combat.swing" && it.scope == "room:${caster.realmId}:$TEST_ROOM_ID" }
             .map { CombatSwingEvent.parseFrom(it.payload) }
         val terminalLines = fixture.bus.published
             .filter { it.type == "terminal.output" && it.scope == "session:$CASTER_SESSION_ID" }

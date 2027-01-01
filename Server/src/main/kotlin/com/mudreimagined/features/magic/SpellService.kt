@@ -491,7 +491,7 @@ class SpellService(
                 type = "combat.swing"
                 payload = swingPayload.toByteString()
                 timestampEpochMs = System.currentTimeMillis()
-                scope = "room:${caster.roomId}"
+                scope = "room:${caster.realmId}:${caster.roomId}"
             },
         )
         return SpellTargetImpact(

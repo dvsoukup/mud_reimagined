@@ -47,7 +47,7 @@ class DefaultWorldNavigationService(
 ) : WorldNavigationService {
 
     companion object {
-        const val DEFAULT_START_ROOM = "1/1382" // Silvermere East Gate (Approach A starting landmark)
+        const val DEFAULT_START_ROOM = "1/2140" // Newhaven, Village Entrance (MajorMUD starting room)
         const val STREAM_RADIUS_HOPS = 4
         private const val MILLIS_PER_SECOND = 1_000.0
         private const val MIN_REPORTED_COOLDOWN_SECONDS = 0.1

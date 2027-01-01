@@ -1320,8 +1320,8 @@ class SysopCommandService(
         target.roomId = destinationRoomId
         worldNavigationService.enterWorld(target.sessionId, destinationRoomId)
         if (context != null) {
-            context.unsubscribe("room:$oldRoomId")
-            context.subscribe("room:$destinationRoomId")
+            context.unsubscribe("room:${target.realmId}:$oldRoomId")
+            context.subscribe("room:${target.realmId}:$destinationRoomId")
         }
         characterService.publishState(target)
         roomFormatter?.emitRoomLook(target, forceVerbose = true)

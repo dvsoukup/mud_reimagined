@@ -224,6 +224,7 @@ class CommandServiceTest {
     fun `executeCommand handles combat engagement, break, and ground item pickup`() = runBlocking {
         val fixture = createFixture()
         val player = fixture.characterService.getOrCreateCharacter(SESSION_ID)
+        player.roomId = START_ROOM_ID
 
         fixture.commandService.executeCommand(fixture.context, "attack goblin")
         assertTrue(player.inCombat)
@@ -424,6 +425,86 @@ class CommandServiceTest {
 
             assertEquals(START_ROOM_ID, player.roomId)
             assertTrue(fixture.context.replies.any { it.type == "world.snapshot" })
+        } finally {
+            collectorJob.cancel()
+        }
+    }
+
+    @Test
+    fun `executeCommand supports newly added reference commands, aliases, and chat prefixes`() = runBlocking {
+        val fixture = createFixture()
+        val leader = fixture.characterService.createOrReroll(SESSION_ID, "Kael", raceId = 1, classId = 1, lawful = true)
+        val follower = fixture.characterService.createOrReroll("sess-follower", "Mira", raceId = 1, classId = 4, lawful = true)
+        leader.roomId = START_ROOM_ID
+        follower.roomId = START_ROOM_ID
+        leader.totalCopper = 100L
+        follower.totalCopper = 0L
+
+        val followerCtx = FakeClientEventContext("sess-follower")
+        val terminalLines = mutableListOf<String>()
+        val collectorJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            fixture.bus.subscribe("session:$SESSION_ID").collect { env ->
+                if (env.type == "terminal.output") {
+                    val out = TerminalOutputEvent.parseFrom(env.payload)
+                    terminalLines.add(out.segmentsList.joinToString("") { it.text })
+                }
+            }
+        }
+
+        try {
+            // Registry resolves previously unregistered & new commands
+            val registry = CommandRegistry.createDefault()
+            assertEquals("picklock", (registry.resolve("pick") as CommandResolution.Resolved).canonicalCommand)
+            assertEquals("disarm", (registry.resolve("disarm") as CommandResolution.Resolved).canonicalCommand)
+            assertEquals("put", (registry.resolve("put") as CommandResolution.Resolved).canonicalCommand)
+            assertEquals("hide", (registry.resolve("stash") as CommandResolution.Resolved).canonicalCommand)
+            assertEquals("gangpath", (registry.resolve("broadgang") as CommandResolution.Resolved).canonicalCommand)
+            assertEquals("ignore", (registry.resolve("forget") as CommandResolution.Resolved).canonicalCommand)
+
+            // Guard toggles stance
+            fixture.commandService.executeCommand(fixture.context, "guard")
+            assertTrue(leader.isGuarding)
+            fixture.commandService.executeCommand(fixture.context, "guard")
+            assertFalse(leader.isGuarding)
+
+            // Follow + auto-follow on leader move
+            fixture.commandService.executeCommand(followerCtx, "follow Kael")
+            assertEquals(leader.sessionId, follower.followingSessionId)
+            leader.isSneaking = true
+            fixture.commandService.executeCommand(fixture.context, "e")
+            assertEquals(EAST_ROOM_ID, leader.roomId)
+            assertEquals(EAST_ROOM_ID, follower.roomId)
+            fixture.commandService.executeCommand(followerCtx, "follow off")
+            assertEquals(null, follower.followingSessionId)
+
+            // Share coins splits evenly between adventurers in room
+            fixture.commandService.executeCommand(fixture.context, "share 40")
+            assertEquals(80L, leader.totalCopper)
+            assertEquals(20L, follower.totalCopper)
+
+            // Set preference updates briefMode and preferences map
+            fixture.commandService.executeCommand(fixture.context, "set brief on")
+            assertTrue(leader.briefMode)
+            assertEquals("on", leader.preferences["brief"])
+
+            // Room, Version, Action, Forgive, ? exp, ? expr, and chat prefixes (- and >)
+            terminalLines.clear()
+            fixture.commandService.executeCommand(fixture.context, "room")
+            fixture.commandService.executeCommand(fixture.context, "version")
+            fixture.commandService.executeCommand(fixture.context, "action")
+            fixture.commandService.executeCommand(fixture.context, "forgive Mira")
+            fixture.commandService.executeCommand(fixture.context, "? exp")
+            fixture.commandService.executeCommand(fixture.context, "? expr 1000")
+            fixture.commandService.executeCommand(fixture.context, "-Hello realm!")
+            fixture.commandService.executeCommand(fixture.context, ">Mira Psst!")
+            yield()
+
+            assertTrue(terminalLines.any { it.contains("Room [$EAST_ROOM_ID]") })
+            assertTrue(terminalLines.any { it.contains("MUD: Reimagined Server") })
+            assertTrue(terminalLines.any { it.contains("Available social actions:") })
+            assertTrue(terminalLines.any { it.contains("You forgive Mira") })
+            assertTrue(terminalLines.any { it.contains("Experience Progress") })
+            assertTrue(terminalLines.any { it.contains("At 1000 XP/hr") })
         } finally {
             collectorJob.cancel()
         }

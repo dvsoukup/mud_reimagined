@@ -52,11 +52,17 @@ public partial class GlobalMenuHub : Control
     /// <summary>Emitted whenever the global drawer expands or collapses.</summary>
     public event Action<bool>? ExpandedChanged;
 
+    /// <summary>Emitted when a global tab (such as Commands) requests executing a terminal command on the active character.</summary>
+    public event Action<string>? CommandRequested;
+
     /// <summary>Built-in Atlas (Almanac) tab.</summary>
     public AlmanacHubTab AtlasTab { get; }
 
     /// <summary>Built-in Global UI configuration tab.</summary>
     public GlobalUiHubTab UiTab { get; }
+
+    /// <summary>Built-in Game Commands reference tab.</summary>
+    public CommandsHubTab CommandsTab { get; }
 
     /// <summary>Whether the global menu drawer is currently expanded.</summary>
     public bool IsExpanded => _isExpanded;
@@ -66,20 +72,27 @@ public partial class GlobalMenuHub : Control
 
     public GlobalMenuHub() : this(ObsidianGlassStyleFactory.Default) { }
 
-    public GlobalMenuHub(IObsidianGlassTheme theme, AlmanacHubTab? atlasTab = null, GlobalUiHubTab? uiTab = null)
+    public GlobalMenuHub(
+        IObsidianGlassTheme theme,
+        AlmanacHubTab? atlasTab = null,
+        GlobalUiHubTab? uiTab = null,
+        CommandsHubTab? commandsTab = null)
     {
         _theme = theme;
         AtlasTab = atlasTab ?? new AlmanacHubTab(theme);
         UiTab = uiTab ?? new GlobalUiHubTab(theme);
+        CommandsTab = commandsTab ?? new CommandsHubTab(theme);
 
         Name = "GlobalMenuHub";
         MouseFilter = MouseFilterEnum.Ignore;
 
         AtlasTab.OnAlmanacSearchRequested += req => OnAlmanacSearchRequested?.Invoke(req);
         UiTab.TabDisplayOptionsChanged += opts => TabDisplayOptionsChanged?.Invoke(opts);
+        CommandsTab.CommandRequested += cmd => CommandRequested?.Invoke(cmd);
 
         RegisterTab(AtlasTab);
         RegisterTab(UiTab);
+        RegisterTab(CommandsTab);
     }
 
     /// <summary>Sets the top-right button control beneath which the floating drawer anchors.</summary>

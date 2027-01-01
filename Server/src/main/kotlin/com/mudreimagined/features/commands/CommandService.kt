@@ -255,7 +255,7 @@ class CommandService(
             }
         }
 
-        // MajorMUD chat prefix shortcuts (., ", /, ')
+        // MajorMUD chat prefix shortcuts (., ", /, >, ', -)
         when {
             effectiveInput.startsWith(".") -> {
                 chatService.sendChat(sessionId, "say", "", effectiveInput.drop(1))
@@ -265,17 +265,17 @@ class CommandService(
                 chatService.sendChat(sessionId, "yell", "", effectiveInput.drop(1))
                 return
             }
-            effectiveInput.startsWith("/") -> {
+            effectiveInput.startsWith("/") || effectiveInput.startsWith(">") -> {
                 val rest = effectiveInput.drop(1).trim()
                 val spaceIdx = rest.indexOf(' ')
                 if (spaceIdx > 0) {
                     chatService.sendChat(sessionId, "telepath", rest.substring(0, spaceIdx), rest.substring(spaceIdx + 1))
                 } else {
-                    terminal.sendLineToSession(sessionId, "Usage: /<player> <message>", MudColorRole.DEFAULT, "system")
+                    terminal.sendLineToSession(sessionId, "Usage: /<player> <message> or ><player> <message>", MudColorRole.DEFAULT, "system")
                 }
                 return
             }
-            effectiveInput.startsWith("'") -> {
+            effectiveInput.startsWith("'") || (effectiveInput.startsWith("-") && effectiveInput.length > 1) -> {
                 chatService.sendChat(sessionId, "broadcast", "", effectiveInput.drop(1))
                 return
             }
@@ -334,12 +334,14 @@ class CommandService(
                     ?: terminal.sendLineToSession(sessionId, "There is no trap here to disarm.", MudColorRole.DEFAULT, "system")
             }
             "push", "press", "pull", "open" -> handleDiscoverExit(player, "button")
-            "close" -> terminal.sendLineToSession(sessionId, "There is nothing open here that needs closing.", MudColorRole.DEFAULT, "room")
-            "go", "enter" -> {
-                val targetDir = DIRECTION_ALIASES[args.lowercase()]
-                if (targetDir != null) handleMoveCommand(context, player, targetDir)
-                else terminal.sendLineToSession(sessionId, "Go which direction? (n, s, e, w, ne, nw, se, sw, u, d)", MudColorRole.DEFAULT, "system")
-            }
+            "close" -> handleClose(player, args)
+            "lock" -> handleLock(player, args)
+            "go", "enter", "borrow", "row", "climb", "crawl" -> handleGoOrTextExit(context, player, verb, args)
+            "follow" -> handleFollow(player, args)
+            "drag" -> handleDrag(context, player, args)
+            "home" -> handleHome(context, player)
+            "room" -> handleRoomInfo(player)
+            "version" -> handleVersion(player)
             "flee", "run" -> handleFlee(context, player)
             "track" -> {
                 if (skillService != null) {
@@ -369,6 +371,8 @@ class CommandService(
             "p", "punch" -> combatService.engageTarget(player, args, PendingCombatAction.PUNCH)
             "kick" -> combatService.engageTarget(player, args, PendingCombatAction.KICK)
             "jumpkick" -> combatService.engageTarget(player, args, PendingCombatAction.JUMPKICK)
+            "guard" -> handleGuard(player)
+            "rob" -> handleRob(player, args)
             "break", "stop" -> combatService.breakCombat(player)
             "con", "consider" -> handleConsider(player, args)
 
@@ -387,6 +391,7 @@ class CommandService(
                 }
             }
             "sp", "spells", "powers" -> handleSpellsList(player)
+            "purge" -> handlePurge(player, args)
 
             // =================================================================
             // Items, Inventory, Lights, Shops & Banking
@@ -395,6 +400,7 @@ class CommandService(
             "put" -> handlePut(player, args)
             "drop" -> handleDrop(player, args)
             "give" -> handleGive(player, args)
+            "share" -> handleShareCoins(player, args)
             "eq", "equip", "wear", "wield", "arm", "ready" -> {
                 val res = characterService.equipItem(player, args)
                 res.onSuccess { item ->
@@ -430,6 +436,7 @@ class CommandService(
             "list" -> handleShopList(player)
             "buy" -> handleShopBuy(player, args)
             "sell" -> handleShopSell(player, args)
+            "stock", "unstock", "markup" -> handleGangShopCommand(player, verb, args)
             "deposit", "dep" -> handleBankDeposit(player, args)
             "withdraw", "with" -> handleBankWithdraw(player, args)
             "balance", "bal", "bankbook" -> handleBankBalance(player)
@@ -437,7 +444,7 @@ class CommandService(
             // =================================================================
             // Character Info, Stealth, Rest & Progression
             // =================================================================
-            "st", "sta", "stat", "stats", "status" -> handleStat(player)
+            "st", "sta", "stat", "stats", "status" -> handleStat(player, args)
             "he", "health" -> handleHealth(player)
             "we", "wealth" -> handleWealth(player)
             "ab", "abilities", "skills" -> handleAbilities(player)
@@ -484,14 +491,15 @@ class CommandService(
                     characterService.publishState(player)
                 }
             }
-            "sneak", "hide" -> {
+            "sneak", "hide", "stash" -> {
                 if (skillService != null) {
-                    skillService.attemptStealth(player, isHide = verb == "hide")
+                    skillService.attemptStealth(player, isHide = verb == "hide" || verb == "stash")
                     characterService.publishState(player)
                 } else {
-                    handleSneakOrHide(player, verb)
+                    handleSneakOrHide(player, if (verb == "stash") "hide" else verb)
                 }
             }
+            "set" -> handleSetPreference(player, args)
             "train" -> handleTrain(player, args)
             "alloc", "allocate" -> handleAllocateStat(player, args)
             "reroll" -> handleReroll(player, args)
@@ -526,6 +534,20 @@ class CommandService(
             }
             "xprate" -> socialCommandHandler?.handleXpRate(player)
             "party" -> socialCommandHandler?.handleParty(player, args)
+            "join" -> socialCommandHandler?.handleParty(player, if (args.isBlank()) "join" else "join $args")
+                ?: terminal.sendLineToSession(sessionId, "Party system is not available.", MudColorRole.DEFAULT, "system")
+            "invite" -> socialCommandHandler?.handleParty(player, "invite $args")
+                ?: terminal.sendLineToSession(sessionId, "Party system is not available.", MudColorRole.DEFAULT, "system")
+            "uninvite" -> socialCommandHandler?.handleParty(player, "kick $args")
+                ?: terminal.sendLineToSession(sessionId, "Party system is not available.", MudColorRole.DEFAULT, "system")
+            "leave" -> socialCommandHandler?.handleParty(player, "leave")
+                ?: terminal.sendLineToSession(sessionId, "Party system is not available.", MudColorRole.DEFAULT, "system")
+            "frontrank" -> socialCommandHandler?.handleParty(player, "rank front")
+                ?: terminal.sendLineToSession(sessionId, "Party system is not available.", MudColorRole.DEFAULT, "system")
+            "midrank" -> socialCommandHandler?.handleParty(player, "rank mid")
+                ?: terminal.sendLineToSession(sessionId, "Party system is not available.", MudColorRole.DEFAULT, "system")
+            "backrank" -> socialCommandHandler?.handleParty(player, "rank back")
+                ?: terminal.sendLineToSession(sessionId, "Party system is not available.", MudColorRole.DEFAULT, "system")
             "ptell", "psay" -> {
                 if (socialCommandHandler != null) {
                     socialCommandHandler.handlePartyChat(player, args)
@@ -534,17 +556,26 @@ class CommandService(
                 }
             }
             "gang" -> socialCommandHandler?.handleGang(player, args)
-            "ignore" -> socialCommandHandler?.handleIgnore(player, args)
+            "create" -> socialCommandHandler?.handleGang(player, "create $args")
+                ?: terminal.sendLineToSession(sessionId, "Gang system is not available.", MudColorRole.DEFAULT, "system")
+            "disband" -> socialCommandHandler?.handleGang(player, "disband")
+                ?: terminal.sendLineToSession(sessionId, "Gang system is not available.", MudColorRole.DEFAULT, "system")
+            "promote" -> socialCommandHandler?.handleGang(player, "promote $args")
+                ?: terminal.sendLineToSession(sessionId, "Gang system is not available.", MudColorRole.DEFAULT, "system")
+            "demote" -> socialCommandHandler?.handleGang(player, "demote $args")
+                ?: terminal.sendLineToSession(sessionId, "Gang system is not available.", MudColorRole.DEFAULT, "system")
+            "ignore", "forget" -> socialCommandHandler?.handleIgnore(player, args)
             "unignore" -> socialCommandHandler?.handleUnignore(player, args)
             "ignores" -> socialCommandHandler?.handleIgnoresList(player)
+            "forgive" -> handleForgive(player, args)
             "toggle" -> socialCommandHandler?.handleToggle(player, args)
-            "top", "topten" -> handleTopTen(sessionId)
+            "top", "topten", "hall", "halloffame" -> handleTopTen(sessionId, args)
             "say" -> chatService.sendChat(sessionId, "say", "", args)
             "yell" -> chatService.sendChat(sessionId, "yell", "", args)
             "gossip", "gos" -> chatService.sendChat(sessionId, "gossip", "", args)
             "auction", "auc" -> chatService.sendChat(sessionId, "auction", "", args)
             "broadcast", "br" -> chatService.sendChat(sessionId, "broadcast", "", args)
-            "gangpath", "bg", "gb" -> chatService.sendChat(sessionId, "gangpath", "", args)
+            "gangpath", "bg", "gb", "broadgang" -> chatService.sendChat(sessionId, "gangpath", "", args)
             "telepath", "tell", "whisper" -> {
                 val tp = args.split(Regex("\\s+"), limit = 2)
                 if (tp.size < 2) {
@@ -553,7 +584,9 @@ class CommandService(
                     chatService.sendChat(sessionId, "telepath", tp[0], tp[1])
                 }
             }
-            "greet" -> handleSocial(player, "wave", args)
+            "greet" -> handleGreet(player, args)
+            "ask" -> handleAsk(player, args)
+            "action" -> handleAction(player, args)
             "quest", "quests" -> questCommandHandler?.handleQuestsCommand(player, args)
             "accept" -> questCommandHandler?.handleAccept(player, args)
             "complete" -> questCommandHandler?.handleComplete(player, args)
@@ -567,7 +600,7 @@ class CommandService(
                 sysopCommandService?.execute(context, player, args)
                     ?: terminal.sendLineToSession(sessionId, "Sysop tools are not enabled on this server.", MudColorRole.COMBAT_HIT, "system")
             }
-            "help", "?" -> handleHelp(sessionId, args)
+            "help", "?" -> handleHelp(player, args)
 
             else -> {
                 // 1. Check social emotes (wave, bow, smile, laugh, cheer, etc.)
@@ -1234,15 +1267,36 @@ class CommandService(
         WhoFormatter.emitWhoList(terminal, sessionId, WhoFormatter.entriesFromCharacters(online), "system")
     }
 
-    private suspend fun handleTopTen(sessionId: String) {
+    private suspend fun handleTopTen(sessionId: String, rawArgs: String = "") {
         val viewerRealmId = characterService.getCharacter(sessionId)?.realmId
         val candidates = if (viewerRealmId != null) {
             characterService.charactersInRealm(viewerRealmId)
         } else {
             characterService.allCharacters()
         }
-        val ranked = candidates.sortedWith(compareByDescending<PlayerCharacter> { it.level }.thenByDescending { it.experience }).take(10)
-        terminal.sendLineToSession(sessionId, "=== Top Adventurers in the Realm ===", MudColorRole.ROOM_NAME, "system")
+        val tokens = rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        var limit = 10
+        var classFilter: String? = null
+        for (tok in tokens) {
+            val asInt = tok.toIntOrNull()
+            if (asInt != null) {
+                limit = asInt.coerceIn(1, 50)
+            } else if (!tok.equals("player", ignoreCase = true) && !tok.equals("players", ignoreCase = true)) {
+                classFilter = tok
+            }
+        }
+        val filtered = if (classFilter != null) {
+            candidates.filter { it.charClass.name.startsWith(classFilter, ignoreCase = true) }
+        } else {
+            candidates
+        }
+        val ranked = filtered.sortedWith(compareByDescending<PlayerCharacter> { it.level }.thenByDescending { it.experience }).take(limit)
+        val header = if (classFilter != null) "=== Top $limit ($classFilter) Adventurers ===" else "=== Top $limit Adventurers in the Realm ==="
+        terminal.sendLineToSession(sessionId, header, MudColorRole.ROOM_NAME, "system")
+        if (ranked.isEmpty()) {
+            terminal.sendLineToSession(sessionId, "  No matching adventurers online.", MudColorRole.DEFAULT, "system")
+            return
+        }
         ranked.forEachIndexed { idx, p ->
             terminal.sendLineToSession(
                 sessionId,
@@ -1299,6 +1353,7 @@ class CommandService(
                 player.roomId = newRoomId
                 player.isResting = false
                 player.isMeditating = false
+                player.isGuarding = false
                 if (player.inCombat) {
                     player.inCombat = false
                     player.combatTargetInstanceId = null
@@ -1339,6 +1394,7 @@ class CommandService(
                 if (oldRoomId != newRoomId) {
                     monsterAiService?.onPlayerLeftRoom(player, oldRoomId, newRoomId, dir)
                     monsterAiService?.onPlayerEnteredRoom(player, newRoomId)
+                    propagateFollowers(player, oldRoomId, newRoomId, dir)
                 }
                 characterService.publishState(player)
             }
@@ -1504,7 +1560,35 @@ class CommandService(
         )
     }
 
-    private suspend fun handleStat(player: PlayerCharacter) {
+    private suspend fun handleStat(player: PlayerCharacter, rawTarget: String = "") {
+        val targetQuery = rawTarget.trim()
+        if (targetQuery.isNotEmpty() && !targetQuery.equals("self", ignoreCase = true) && !targetQuery.equals(player.name, ignoreCase = true)) {
+            val other = characterService.charactersInRoom(player.roomId, player.realmId)
+                .firstOrNull { it.sessionId != player.sessionId && it.name.startsWith(targetQuery, ignoreCase = true) }
+            if (other != null) {
+                val hpPct = if (other.maxHp > 0) (other.currentHp * 100) / other.maxHp else 0
+                terminal.sendLineToSession(
+                    player.sessionId,
+                    "${other.name} — Level ${other.level} ${other.race.name} ${other.charClass.name} (${other.title}) | Health: $hpPct%",
+                    MudColorRole.STAT_VALUE,
+                    "system",
+                )
+                return
+            }
+            val mob = monsterService.findMonsterInRoom(player.roomId, targetQuery)
+            if (mob != null) {
+                val hpPct = if (mob.maxHp > 0) (mob.currentHp * 100) / mob.maxHp else 0
+                terminal.sendLineToSession(
+                    player.sessionId,
+                    "${mob.name} — Level ${mob.level} (${if (mob.hostile) "Hostile" else "Neutral"}) | Health: $hpPct%",
+                    MudColorRole.STAT_VALUE,
+                    "system",
+                )
+                return
+            }
+            terminal.sendLineToSession(player.sessionId, "You don't see '$targetQuery' here.", MudColorRole.DEFAULT, "system")
+            return
+        }
         val base = player.baseStats
         val stats = player.effectiveStats()
         val ac = CharacterFormulas.calculateArmorClass(player)
@@ -1755,37 +1839,82 @@ class CommandService(
         }
     }
 
-    private suspend fun handleHelp(sessionId: String, topic: String) {
-        val lines = when (topic.lowercase()) {
+    private suspend fun handleHelp(player: PlayerCharacter, rawTopic: String) {
+        val sessionId = player.sessionId
+        val trimmed = rawTopic.trim()
+        val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val topic = tokens.firstOrNull()?.lowercase().orEmpty()
+
+        if (topic == "exp" || topic == "experience") {
+            val nextExp = CharacterFormulas.getTotalExpForLevel(player.level + 1, player.race, player.charClass)
+            val needed = (nextExp - player.experience).coerceAtLeast(0L)
+            terminal.sendLineToSession(sessionId, "=== Experience Progress ===", MudColorRole.ROOM_NAME, "system")
+            terminal.sendLineToSession(
+                sessionId,
+                "Level ${player.level} ${player.race.name} ${player.charClass.name}: ${player.experience} / $nextExp XP ($needed needed for level ${player.level + 1})",
+                MudColorRole.STAT_VALUE,
+                "system",
+            )
+            return
+        }
+        if (topic == "expr") {
+            val rate = tokens.getOrNull(1)?.toLongOrNull()
+            if (rate == null || rate <= 0L) {
+                terminal.sendLineToSession(sessionId, "Usage: ? expr <xp_per_hour>  (calculates time to next level)", MudColorRole.DEFAULT, "system")
+                return
+            }
+            val nextExp = CharacterFormulas.getTotalExpForLevel(player.level + 1, player.race, player.charClass)
+            val needed = (nextExp - player.experience).coerceAtLeast(0L)
+            val hours = needed.toDouble() / rate.toDouble()
+            val wholeHours = hours.toLong()
+            val mins = ((hours - wholeHours) * 60.0).toInt()
+            terminal.sendLineToSession(
+                sessionId,
+                "At $rate XP/hr, $needed XP to level ${player.level + 1} will take ~${wholeHours}h ${mins}m.",
+                MudColorRole.STAT_VALUE,
+                "system",
+            )
+            return
+        }
+
+        val lines = when (topic) {
             "combat" -> listOf(
                 "=== Combat Commands ===",
                 "a/attack <mob>, bs/backstab <mob>, aa/bash <mob>, smash <mob>",
-                "punch/kick/jumpkick <mob>, break/stop, consider <mob>, flee",
+                "p/punch <mob>, kick <mob>, jumpkick <mob>, guard, rob <target>",
+                "break/stop, consider <mob>, flee/run",
             )
             "items", "shop" -> listOf(
                 "=== Item, Shop & Bank Commands ===",
-                "get/take <item|coins|all>, drop <item>, give <item> <player>, appraise <item>",
-                "equip/wear/wield <item>, remove <item>, use/drink/eat/read <item>, light/extinguish",
-                "inv, keys, list, buy <item|healing|cure poison>, sell <item>, deposit/withdraw/balance",
+                "get/take <item|coins|all>, put <item> in <bag>, drop <item>, give <item> <player>, share <coins>",
+                "equip/wear/wield <item>, remove <item>, use/drink/eat/read <item>, light/extinguish, appraise <item>",
+                "inv, keys, list, buy <item|healing|cure poison>, sell <item>, stock/unstock/markup, deposit/withdraw/balance",
             )
             "world", "explore" -> listOf(
                 "=== Exploration Commands ===",
-                "n/s/e/w/ne/nw/se/sw/u/d, look [dir|mob|player|item|spell], exits, map",
-                "search (sea), push/open, track [mob], sneak, hide, brief, verbose, aid [player]",
+                "n/s/e/w/ne/nw/se/sw/u/d, go/enter/climb/crawl <dir|exit>, look [dir|mob|player|item|spell], exits, map, room",
+                "search (sea), picklock/unlock <dir>, disarm, push/open, close, lock, track [mob]",
+                "follow [player|off], drag <player> <dir>, home, sneak, hide/stash, brief, verbose, aid [player]",
             )
-            "social", "chat" -> listOf(
-                "=== Social & Chat Commands ===",
-                "say (.), yell (\"), gossip (gos), telepath (/name msg), auction, broadcast ('), gangpath",
-                "who/scan, top, emotes: wave, bow, smile, laugh, cheer, nod, shrug, dance, salute, taunt...",
+            "social", "chat", "party", "gang" -> listOf(
+                "=== Social, Party, Gang & Chat Commands ===",
+                "say (.), yell (\"), gossip (gos), telepath (/name msg or >name msg), auction, broadcast (' or -), gangpath (bg/gb)",
+                "party [invite|accept|decline|kick|leave|rank|say], join, invite, uninvite, leave, frontrank/midrank/backrank",
+                "gang [create|disband|invite|promote|demote|...], create, disband, promote, demote, forgive <player>",
+                "who/scan, xprate, top/topten/hall, greet/ask <npc>, ignore/unignore/ignores, toggle, action [emote]",
+            )
+            "magic" -> listOf(
+                "=== Magic Commands ===",
+                "cast/c/invoke <spell> [target] (or type spell shortname directly), spells/powers, purge [spell|all], meditate",
             )
             else -> listOf(
-                "=== MUD: Reimagined Commands (type 'help combat|items|world|social') ===",
-                "World:  n/s/e/w/ne/nw/se/sw/u/d, look [target|dir], exits, search, push, track, map, brief/verbose",
-                "Combat: a <mob>, bs, bash, smash, punch/kick, consider <mob>, flee, break",
-                "Magic:  cast <spell> [target] (or type spell shortname), spells",
-                "Items:  get, drop, give, eq, rem, use, light, appraise, inv, keys, list/buy/sell, deposit/withdraw/bal",
-                "Hero:   stat, health, exp, wealth, abilities, profile, rest, med, sneak/hide, train, alloc, reroll, races, classes",
-                "Social: say (.), yell (\"), gossip, telepath (/name msg), auction, broadcast ('), who, top, wave/bow/cheer...",
+                "=== MUD: Reimagined Commands (type 'help combat|items|world|social|magic' or '? exp') ===",
+                "World:  n/s/e/w/ne/nw/se/sw/u/d, look, exits, search, pick, disarm, open/close/lock, follow, drag, home, room, map",
+                "Combat: a <mob>, bs, bash, smash, punch/kick/jumpkick, guard, rob, consider, flee, break",
+                "Magic:  cast <spell> [target] (or spell shortname), spells, purge",
+                "Items:  get, put, drop, give, share, eq, rem, use/read, light, appraise, inv, keys, list/buy/sell, deposit/withdraw/bal",
+                "Hero:   stat [target], health, exp, wealth, abilities, profile, rest, med, sneak/hide, train, alloc, set, version, quit",
+                "Social: say (.), yell (\"), gos, tell (/ or >), br (' or -), bg, who, top, party, gang, greet, ask, action, alias, queue",
             )
         }
         lines.forEachIndexed { idx, line ->
@@ -1796,6 +1925,411 @@ class CommandService(
                 "system",
             )
         }
+    }
+
+    // =========================================================================
+    // Additional Reference Commands (Follow, Drag, Home, Room, Guard, Rob, etc.)
+    // =========================================================================
+    private suspend fun propagateFollowers(leader: PlayerCharacter, oldRoomId: String, newRoomId: String, dir: String) {
+        val followers = characterService.charactersInRoom(oldRoomId, leader.realmId)
+            .filter { it.sessionId != leader.sessionId && it.followingSessionId == leader.sessionId }
+        for (follower in followers) {
+            if (follower.inCombat || follower.isUnconscious || follower.isDead || follower.smashKnockdownTicks > 0) {
+                terminal.sendLineToSession(follower.sessionId, "You are unable to follow ${leader.name}!", MudColorRole.COMBAT_HIT, "room")
+                continue
+            }
+            follower.roomId = newRoomId
+            follower.isResting = false
+            follower.isMeditating = false
+            follower.isGuarding = false
+            worldNavigationService.enterWorld(follower.sessionId, newRoomId)
+            publishPlayerRoomEvent(oldRoomId, "departed", follower)
+            publishPlayerRoomEvent(newRoomId, "appeared", follower)
+            terminal.sendLineToSession(follower.sessionId, "You follow ${leader.name} ($dir).", MudColorRole.DEFAULT, "room")
+            roomFormatter.emitRoomLook(follower, forceVerbose = false)
+            characterService.publishState(follower)
+        }
+    }
+
+    private suspend fun handleFollow(player: PlayerCharacter, rawArgs: String) {
+        val query = rawArgs.trim()
+        if (query.isEmpty() || query.equals("off", ignoreCase = true) || query.equals("stop", ignoreCase = true) || query.equals("none", ignoreCase = true)) {
+            if (player.followingSessionId == null) {
+                terminal.sendLineToSession(player.sessionId, "You are not following anyone. Usage: follow <player>", MudColorRole.DEFAULT, "system")
+            } else {
+                val prev = characterService.getCharacter(player.followingSessionId!!)?.name ?: "your leader"
+                player.followingSessionId = null
+                terminal.sendLineToSession(player.sessionId, "You stop following $prev.", MudColorRole.DEFAULT, "system")
+            }
+            return
+        }
+        val target = characterService.charactersInRoom(player.roomId, player.realmId)
+            .firstOrNull { it.sessionId != player.sessionId && it.name.startsWith(query, ignoreCase = true) }
+        if (target == null) {
+            terminal.sendLineToSession(player.sessionId, "You don't see '$query' here to follow.", MudColorRole.DEFAULT, "system")
+            return
+        }
+        player.followingSessionId = target.sessionId
+        terminal.sendLineToSession(player.sessionId, "You begin following ${target.name}.", MudColorRole.COMBAT_GOOD, "system")
+        terminal.sendLineToSession(target.sessionId, "${player.name} begins following you.", MudColorRole.DEFAULT, "room")
+    }
+
+    private suspend fun handleDrag(context: ClientEventContext, player: PlayerCharacter, rawArgs: String) {
+        val tokens = rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.size < 2) {
+            terminal.sendLineToSession(player.sessionId, "Usage: drag <player> <direction>", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val dir = DIRECTION_ALIASES[tokens.last().lowercase()]
+        if (dir == null) {
+            terminal.sendLineToSession(player.sessionId, "Drag which direction? (n, s, e, w, ne, nw, se, sw, u, d)", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val targetQuery = tokens.dropLast(1).joinToString(" ")
+        val target = characterService.charactersInRoom(player.roomId, player.realmId)
+            .firstOrNull { it.sessionId != player.sessionId && it.name.startsWith(targetQuery, ignoreCase = true) }
+        if (target == null) {
+            terminal.sendLineToSession(player.sessionId, "You don't see '$targetQuery' here to drag.", MudColorRole.DEFAULT, "system")
+            return
+        }
+        if (!target.isUnconscious && !target.isDead && !target.isResting) {
+            terminal.sendLineToSession(player.sessionId, "${target.name} is standing and refuses to be dragged.", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val oldRoomId = player.roomId
+        handleMoveCommand(context, player, dir)
+        if (player.roomId != oldRoomId) {
+            target.roomId = player.roomId
+            worldNavigationService.enterWorld(target.sessionId, player.roomId)
+            publishPlayerRoomEvent(oldRoomId, "departed", target)
+            publishPlayerRoomEvent(player.roomId, "appeared", target)
+            terminal.sendLineToSession(player.sessionId, "You drag ${target.name} along with you ($dir).", MudColorRole.COMBAT_GOOD, "room")
+            terminal.sendLineToSession(target.sessionId, "${player.name} drags you $dir!", MudColorRole.DEFAULT, "room")
+            characterService.publishState(target)
+        }
+    }
+
+    private suspend fun handleHome(context: ClientEventContext, player: PlayerCharacter) {
+        if (player.inCombat || combatService.isPlayerInActiveCombat(player)) {
+            terminal.sendLineToSession(player.sessionId, "You cannot return home while in combat!", MudColorRole.COMBAT_HIT, "combat")
+            return
+        }
+        val oldRoomId = player.roomId
+        val homeRoomId = com.mudreimagined.features.character.DefaultCharacterService.SPAWN_ROOM_ID
+        val snapshot = worldNavigationService.enterWorld(player.sessionId, homeRoomId)
+        player.roomId = snapshot.currentRoomId
+        player.isResting = false
+        player.isMeditating = false
+        player.isGuarding = false
+        if (oldRoomId != player.roomId) {
+            context.unsubscribe("room:${player.realmId}:$oldRoomId")
+            publishPlayerRoomEvent(oldRoomId, "departed", player)
+            context.subscribe("room:${player.realmId}:${player.roomId}")
+            publishPlayerRoomEvent(player.roomId, "appeared", player)
+        }
+        context.reply(
+            eventEnvelope {
+                type = "world.snapshot"
+                payload = snapshot.toByteString()
+                timestampEpochMs = System.currentTimeMillis()
+            },
+        )
+        terminal.sendLineToSession(player.sessionId, "You return home to Newhaven, Village Entrance.", MudColorRole.SPELL_BENEFICIAL, "room")
+        roomFormatter.emitRoomLook(player, forceVerbose = true)
+        characterService.publishState(player)
+    }
+
+    private suspend fun handleRoomInfo(player: PlayerCharacter) {
+        val room = worldRepository.getRoom(player.roomId)
+        if (room == null) {
+            terminal.sendLineToSession(player.sessionId, "Room ID: ${player.roomId} (unknown metadata)", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val safeTag = if (SafeRoomPolicy.isSafeRoom(worldRepository, room.id)) "Safe Room" else "Combat Allowed"
+        val exitList = room.exits.entries.joinToString(", ") { (d, e) -> "$d->${e.targetRoomId}" }.ifEmpty { "none" }
+        terminal.sendLineToSession(
+            player.sessionId,
+            "Room [${room.id}] ${room.name} | Biome: ${room.biome} | $safeTag | Exits: $exitList",
+            MudColorRole.STAT_VALUE,
+            "system",
+        )
+    }
+
+    private suspend fun handleVersion(player: PlayerCharacter) {
+        terminal.sendLineToSession(
+            player.sessionId,
+            "MUD: Reimagined Server v1.0 (Realm: ${player.realmName}) — MajorMUD-faithful engine",
+            MudColorRole.ROOM_NAME,
+            "system",
+        )
+    }
+
+    private suspend fun handleClose(player: PlayerCharacter, args: String) {
+        val target = args.trim()
+        val room = worldRepository.getRoom(player.roomId)
+        val hasDoorExit = room?.exits?.values?.any { it.isDoor } == true
+        if (hasDoorExit) {
+            val label = target.ifEmpty { "the door" }
+            terminal.sendLineToSession(player.sessionId, "You pull $label shut.", MudColorRole.DEFAULT, "room")
+        } else {
+            terminal.sendLineToSession(player.sessionId, "There is nothing open here that needs closing.", MudColorRole.DEFAULT, "room")
+        }
+    }
+
+    private suspend fun handleLock(player: PlayerCharacter, args: String) {
+        val keys = player.inventory.filter { it.template.itemType == ItemType.KEY }
+        if (keys.isEmpty()) {
+            terminal.sendLineToSession(player.sessionId, "You aren't carrying any keys to lock anything.", MudColorRole.DEFAULT, "room")
+            return
+        }
+        val room = worldRepository.getRoom(player.roomId)
+        val hasDoor = room?.exits?.values?.any { it.isDoor } == true
+        if (!hasDoor) {
+            terminal.sendLineToSession(player.sessionId, "There is no lockable door here.", MudColorRole.DEFAULT, "room")
+            return
+        }
+        val target = args.trim().ifEmpty { "the door" }
+        terminal.sendLineToSession(player.sessionId, "You turn ${keys.first().template.name} in $target.", MudColorRole.STAT_VALUE, "room")
+    }
+
+    private suspend fun handleGoOrTextExit(context: ClientEventContext, player: PlayerCharacter, verb: String, rawArgs: String) {
+        val query = rawArgs.trim().lowercase()
+        val targetDir = DIRECTION_ALIASES[query]
+        if (targetDir != null) {
+            handleMoveCommand(context, player, targetDir)
+            return
+        }
+        val room = worldRepository.getRoom(player.roomId)
+        if (room != null && query.isNotEmpty()) {
+            val matchedExit = room.exits.entries.firstOrNull { (dirKey, exit) ->
+                dirKey.equals(query, ignoreCase = true) ||
+                    (worldRepository.getRoom(exit.targetRoomId)?.name?.contains(query, ignoreCase = true) == true)
+            }
+            if (matchedExit != null) {
+                handleMoveCommand(context, player, matchedExit.key)
+                return
+            }
+        }
+        val prompt = if (verb == "go" || verb == "enter") {
+            "Go which direction? (n, s, e, w, ne, nw, se, sw, u, d)"
+        } else {
+            "You cannot $verb '${rawArgs.ifBlank { "there" }}' from here."
+        }
+        terminal.sendLineToSession(player.sessionId, prompt, MudColorRole.DEFAULT, "system")
+    }
+
+    private suspend fun handleGuard(player: PlayerCharacter) {
+        player.isGuarding = !player.isGuarding
+        if (player.isGuarding) {
+            player.isResting = false
+            player.isMeditating = false
+        }
+        terminal.sendLineToSession(
+            player.sessionId,
+            if (player.isGuarding) "You brace yourself and assume a defensive guard stance." else "You lower your guard.",
+            MudColorRole.STAT_VALUE,
+            "combat",
+        )
+        characterService.publishState(player)
+    }
+
+    private suspend fun handleRob(player: PlayerCharacter, rawArgs: String) {
+        val targetQuery = rawArgs.trim()
+        if (targetQuery.isEmpty()) {
+            terminal.sendLineToSession(player.sessionId, "Rob whom? Usage: rob <target>", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val thievery = CharacterFormulas.calculateThievery(player, player.effectiveStats())
+        if (thievery <= 0 && !player.charClass.hasClassStealth) {
+            terminal.sendLineToSession(player.sessionId, "You lack the sleight of hand to rob anyone.", MudColorRole.COMBAT_HIT, "system")
+            return
+        }
+        val mob = monsterService.findMonsterInRoom(player.roomId, targetQuery)
+        if (mob != null) {
+            val roll = kotlin.random.Random.nextInt(1, 101)
+            val chance = (25 + thievery / 2 - mob.level * 3).coerceIn(5, 85)
+            if (roll <= chance) {
+                val stolen = kotlin.random.Random.nextLong(1L, (mob.level * 5L).coerceAtLeast(3L))
+                player.totalCopper += stolen
+                terminal.sendLineToSession(player.sessionId, "You deftly lift $stolen copper from ${mob.name}!", MudColorRole.COMBAT_GOOD, "loot")
+                characterService.publishState(player)
+            } else {
+                terminal.sendLineToSession(player.sessionId, "${mob.name} catches your hand in the act!", MudColorRole.COMBAT_HIT, "combat")
+                combatService.engageTarget(player, mob.name, PendingCombatAction.ATTACK)
+            }
+            return
+        }
+        val other = characterService.charactersInRoom(player.roomId, player.realmId)
+            .firstOrNull { it.sessionId != player.sessionId && it.name.startsWith(targetQuery, ignoreCase = true) }
+        if (other != null) {
+            terminal.sendLineToSession(player.sessionId, "You eye ${other.name}'s pockets, but stealing from fellow adventurers is forbidden in this realm.", MudColorRole.DEFAULT, "system")
+            return
+        }
+        terminal.sendLineToSession(player.sessionId, "You don't see '$targetQuery' here to rob.", MudColorRole.DEFAULT, "system")
+    }
+
+    private suspend fun handlePurge(player: PlayerCharacter, rawArgs: String) {
+        val query = rawArgs.trim()
+        if (player.activeSpells.isEmpty()) {
+            terminal.sendLineToSession(player.sessionId, "You have no active spell effects to purge.", MudColorRole.DEFAULT, "spell")
+            return
+        }
+        if (query.isEmpty() || query.equals("all", ignoreCase = true)) {
+            val count = player.activeSpells.size
+            player.activeSpells.clear()
+            terminal.sendLineToSession(player.sessionId, "You purge $count active spell effect(s) from yourself.", MudColorRole.SPELL_BENEFICIAL, "spell")
+            characterService.publishState(player)
+            return
+        }
+        val removed = player.activeSpells.removeIf { it.name.contains(query, ignoreCase = true) }
+        if (removed) {
+            terminal.sendLineToSession(player.sessionId, "You dispel '$query' from yourself.", MudColorRole.SPELL_BENEFICIAL, "spell")
+            characterService.publishState(player)
+        } else {
+            terminal.sendLineToSession(player.sessionId, "No active spell matching '$query' was found.", MudColorRole.DEFAULT, "spell")
+        }
+    }
+
+    private suspend fun handleShareCoins(player: PlayerCharacter, rawArgs: String) {
+        val amount = rawArgs.trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull()
+        if (amount == null || amount <= 0L) {
+            terminal.sendLineToSession(player.sessionId, "Usage: share <copper_amount>", MudColorRole.DEFAULT, "loot")
+            return
+        }
+        if (player.totalCopper < amount) {
+            terminal.sendLineToSession(player.sessionId, "You don't have $amount copper to share.", MudColorRole.COMBAT_HIT, "loot")
+            return
+        }
+        val peers = characterService.charactersInRoom(player.roomId, player.realmId)
+            .filter { it.sessionId != player.sessionId }
+        if (peers.isEmpty()) {
+            terminal.sendLineToSession(player.sessionId, "There is no one else here to share coins with.", MudColorRole.DEFAULT, "loot")
+            return
+        }
+        val totalRecipients = peers.size + 1
+        val each = amount / totalRecipients
+        if (each <= 0L) {
+            terminal.sendLineToSession(player.sessionId, "$amount copper is too small to split among $totalRecipients adventurers.", MudColorRole.DEFAULT, "loot")
+            return
+        }
+        val distributed = each * peers.size
+        player.totalCopper -= distributed
+        for (peer in peers) {
+            peer.totalCopper += each
+            terminal.sendLineToSession(peer.sessionId, "${player.name} shares $each copper with you.", MudColorRole.COMBAT_GOOD, "loot")
+            characterService.publishState(peer)
+        }
+        terminal.sendLineToSession(player.sessionId, "You share $each copper each with ${peers.size} adventurer(s) (keeping ${amount - distributed}).", MudColorRole.COMBAT_GOOD, "loot")
+        characterService.publishState(player)
+    }
+
+    private suspend fun handleGangShopCommand(player: PlayerCharacter, verb: String, args: String) {
+        terminal.sendLineToSession(
+            player.sessionId,
+            "You are not standing in a gang-owned shop (cannot '$verb'${if (args.isNotBlank()) " '$args'" else ""}).",
+            MudColorRole.DEFAULT,
+            "system",
+        )
+    }
+
+    private suspend fun handleGreet(player: PlayerCharacter, rawArgs: String) {
+        val query = rawArgs.trim()
+        if (query.isNotEmpty()) {
+            val mob = monsterService.findMonsterInRoom(player.roomId, query)
+            if (mob != null) {
+                if (mob.hostile) {
+                    terminal.sendLineToSession(player.sessionId, "${mob.name} snarls at your greeting!", MudColorRole.MONSTER_HOSTILE, "room")
+                } else {
+                    terminal.sendLineToSession(player.sessionId, "${mob.name} nods in greeting. (Try 'ask ${mob.name} <topic>' or 'quests'.)", MudColorRole.MONSTER_PEACEFUL, "room")
+                }
+                return
+            }
+        }
+        handleSocial(player, "wave", rawArgs)
+    }
+
+    private suspend fun handleAsk(player: PlayerCharacter, rawArgs: String) {
+        val tokens = rawArgs.trim().split(Regex("\\s+"), limit = 2)
+        if (tokens.isEmpty() || tokens[0].isBlank()) {
+            terminal.sendLineToSession(player.sessionId, "Usage: ask <npc> [topic]", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val mob = monsterService.findMonsterInRoom(player.roomId, tokens[0])
+        if (mob == null) {
+            terminal.sendLineToSession(player.sessionId, "You don't see '${tokens[0]}' here to ask.", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val topic = tokens.getOrElse(1) { "rumors" }.ifBlank { "rumors" }
+        if (mob.hostile) {
+            terminal.sendLineToSession(player.sessionId, "${mob.name} ignores your question about '$topic' and glares menacingly!", MudColorRole.MONSTER_HOSTILE, "room")
+        } else {
+            terminal.sendLineToSession(player.sessionId, "${mob.name} considers your question about '$topic', but has nothing further to share right now.", MudColorRole.MONSTER_PEACEFUL, "room")
+        }
+    }
+
+    private suspend fun handleAction(player: PlayerCharacter, rawArgs: String) {
+        val trimmed = rawArgs.trim()
+        if (trimmed.isEmpty()) {
+            val allEmotes = MudDescriptionHelper.SOCIALS.keys.sorted().joinToString(", ")
+            terminal.sendLineToSession(player.sessionId, "Available social actions: $allEmotes", MudColorRole.STAT_VALUE, "system")
+            return
+        }
+        val parts = trimmed.split(Regex("\\s+"), limit = 2)
+        val emote = parts[0].lowercase()
+        val target = parts.getOrElse(1) { "" }
+        if (MudDescriptionHelper.SOCIALS.containsKey(emote)) {
+            handleSocial(player, emote, target)
+        } else {
+            terminal.sendLineToSession(player.sessionId, "Unknown action '$emote'. Type 'action' with no arguments to list emotes.", MudColorRole.DEFAULT, "system")
+        }
+    }
+
+    private suspend fun handleForgive(player: PlayerCharacter, rawArgs: String) {
+        val targetName = rawArgs.trim()
+        if (targetName.isEmpty()) {
+            terminal.sendLineToSession(player.sessionId, "Usage: forgive <player>", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val target = characterService.charactersInRealm(player.realmId)
+            .firstOrNull { it.sessionId != player.sessionId && it.name.startsWith(targetName, ignoreCase = true) }
+        if (target == null) {
+            terminal.sendLineToSession(player.sessionId, "No adventurer named '$targetName' is online in this realm.", MudColorRole.DEFAULT, "system")
+            return
+        }
+        terminal.sendLineToSession(player.sessionId, "You forgive ${target.name} for past transgressions.", MudColorRole.COMBAT_GOOD, "system")
+        terminal.sendLineToSession(target.sessionId, "${player.name} has forgiven you.", MudColorRole.COMBAT_GOOD, "system")
+    }
+
+    private suspend fun handleSetPreference(player: PlayerCharacter, rawArgs: String) {
+        val tokens = rawArgs.trim().split(Regex("\\s+"), limit = 2)
+        if (tokens.isEmpty() || tokens[0].isBlank()) {
+            val current = if (player.preferences.isEmpty()) {
+                "brief=${if (player.briefMode) "on" else "off"}"
+            } else {
+                "brief=${if (player.briefMode) "on" else "off"}, " +
+                    player.preferences.entries.sortedBy { it.key }.joinToString(", ") { "${it.key}=${it.value}" }
+            }
+            terminal.sendLineToSession(player.sessionId, "Preferences: $current", MudColorRole.STAT_VALUE, "system")
+            terminal.sendLineToSession(player.sessionId, "Usage: set <talk|receive|warning|gang|suicide|keep|mineps|look|brief|statline> <value>", MudColorRole.DEFAULT, "system")
+            return
+        }
+        val key = tokens[0].lowercase()
+        val value = tokens.getOrElse(1) { "" }.trim()
+        val allowedKeys = setOf("talk", "receive", "warning", "gang", "suicide", "keep", "mineps", "look", "brief", "style", "palette", "statline")
+        if (key !in allowedKeys) {
+            terminal.sendLineToSession(player.sessionId, "Unknown setting '$key'. Valid settings: ${allowedKeys.sorted().joinToString(", ")}", MudColorRole.DEFAULT, "system")
+            return
+        }
+        if (value.isEmpty()) {
+            val existing = if (key == "brief") (if (player.briefMode) "on" else "off") else player.preferences[key] ?: "(default)"
+            terminal.sendLineToSession(player.sessionId, "Setting '$key' is currently: $existing", MudColorRole.STAT_VALUE, "system")
+            return
+        }
+        if (key == "brief" || key == "look") {
+            player.briefMode = value.equals("on", ignoreCase = true) || value.equals("brief", ignoreCase = true) || value.equals("true", ignoreCase = true)
+        }
+        player.preferences[key] = value
+        terminal.sendLineToSession(player.sessionId, "Set '$key' to '$value'.", MudColorRole.COMBAT_GOOD, "system")
     }
 
     private suspend fun handleAlias(sessionId: String, args: String) {

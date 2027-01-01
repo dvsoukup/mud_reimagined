@@ -21,7 +21,7 @@ data class RealmGenerationOptions(
 ) {
     companion object {
         const val DEFAULT_SPAWN_MAP_ID = 1
-        const val DEFAULT_SPAWN_ROOM_ID = 1382
+        const val DEFAULT_SPAWN_ROOM_ID = 2140
         const val DEFAULT_STARTING_LIVES = 9
     }
 }

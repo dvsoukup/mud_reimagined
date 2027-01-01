@@ -213,7 +213,7 @@ class MonsterAiServiceTest {
         val hpBefore = player.currentHp
         val offensiveResult = fixture.aiService.tryMonsterCombatAction(shaman, player, listOf(shaman), alwaysZeroRng)
         val swingEvents = fixture.bus.published
-            .filter { it.type == "combat.swing" && it.scope == "room:$ROOM_A" }
+            .filter { it.type == "combat.swing" && it.scope == "room:${player.realmId}:$ROOM_A" }
             .map { CombatSwingEvent.parseFrom(it.payload) }
         assertIs<MonsterAiActionResult.CastSpell>(offensiveResult)
         assertTrue(offensiveResult.damage > 0)

@@ -283,9 +283,9 @@ class CharacterServiceTest {
             lawful = false,
         )
         assertEquals(CUSTOM_CHARACTER_NAME, rerolled.name)
-        assertEquals("1/1383", rerolled.roomId)
+        assertEquals(DefaultCharacterService.SPAWN_ROOM_ID, rerolled.roomId)
         assertFalse(rerolled.isLawful)
-        assertEquals(1, service.charactersInRoom("1/1383").size)
+        assertEquals(2, service.charactersInRoom(DefaultCharacterService.SPAWN_ROOM_ID).size)
 
         service.removeSession(SECOND_SESSION_ID)
         assertNull(service.getCharacter(SECOND_SESSION_ID))
@@ -499,6 +499,10 @@ class CharacterServiceTest {
         created.currentMana = (created.maxMana - 3).coerceAtLeast(0)
         created.totalCopper = 987L
 
+        val itemCatalog = InMemoryItemCatalogRepository()
+        val sword = itemCatalog.createInstance(2)!!
+        created.inventory.add(sword)
+        assertTrue(service.equipItem(created, sword.template.name).isSuccess)
         val initialEquippedWeapon = created.equipped["weapon"]
         assertNotNull(initialEquippedWeapon)
         val unequipRes = service.unequipItem(created, initialEquippedWeapon!!.template.name)

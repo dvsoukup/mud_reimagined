@@ -41,7 +41,8 @@ class WorldNavigationTransport(
             val request = EnterWorldRequest.parseFrom(envelope.payload)
             val player = characterService.getOrCreateCharacter(context.sessionId)
             val oldRoomId = player.roomId
-            val snapshot = navigationService.enterWorld(context.sessionId, request.roomId)
+            val targetRoomId = request.roomId.ifBlank { player.roomId }
+            val snapshot = navigationService.enterWorld(context.sessionId, targetRoomId)
 
             player.roomId = snapshot.currentRoomId
             player.inCombat = false

@@ -42,7 +42,7 @@ public partial class AuthOverlayPanel : Control
     private const int FontSizeCaptionPx = 12;
     private const int FontSizeQrTokenPx = 15;
     private const double QrPollIntervalSeconds = 2.0;
-    private const string NewhavenSpawnRoomId = "1/1382";
+    private const string NewhavenSpawnRoomId = "1/2140";
 
     private readonly IObsidianGlassTheme _theme;
     private readonly CharacterCreationLogic _logic;

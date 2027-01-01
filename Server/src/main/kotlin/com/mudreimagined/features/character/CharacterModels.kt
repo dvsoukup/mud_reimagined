@@ -164,9 +164,9 @@ class PlayerCharacter(
     var maxMana: Int,
     var evilPoints: Int = 0,
     var isLawful: Boolean = false,
-    var totalCopper: Long = 100L,
-    var roomId: String = "1/1382",
-    var deathRoomId: String = "1/1382",
+    var totalCopper: Long = 0L,
+    var roomId: String = "1/2140",
+    var deathRoomId: String = "1/2140",
     var appearance: CharacterAppearance = CharacterAppearance(),
     var accountId: Int? = null,
     var persistedPlayerId: UUID? = null,
@@ -197,6 +197,9 @@ class PlayerCharacter(
     var isMeditating: Boolean = false
     var meditateFastTickCounter: Int = 0
     var isSneaking: Boolean = false
+    var isGuarding: Boolean = false
+    var followingSessionId: String? = null
+    val preferences: MutableMap<String, String> = ConcurrentHashMap()
     var isAided: Boolean = false
     var poisonLevel: Int = 0
     var poisonSourceName: String = ""

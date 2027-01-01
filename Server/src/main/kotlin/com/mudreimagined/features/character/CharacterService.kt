@@ -199,13 +199,8 @@ class DefaultCharacterService(
             realmName = resolvedRealm.name,
             realmSchema = resolvedRealm.schemaName,
         )
-        // Newly created account characters always spawn directly in Newhaven (1/1382);
-        // in-session rerolls preserve the active room when no accountId is supplied.
-        created.roomId = if (accountId == null) {
-            sessions[sessionId]?.roomId ?: SPAWN_ROOM_ID
-        } else {
-            SPAWN_ROOM_ID
-        }
+        // Newly created and rerolled characters always start in Newhaven (1/2140), completely naked.
+        created.roomId = SPAWN_ROOM_ID
 
         if (accountId != null && playerRepository != null) {
             persistNewCharacter(created, accountId, cleanFirst, cleanLast, resolvedRealm.id)
@@ -291,33 +286,14 @@ class DefaultCharacterService(
                 loaded.knownSpellIds.add(spell.id)
             }
         }
-        val hasPersistedItems = persisted.inventoryItems.isNotEmpty() ||
-            persisted.settings["items_initialized"]?.value.equals("true", ignoreCase = true)
-
-        if (hasPersistedItems) {
-            for (savedItem in persisted.inventoryItems) {
-                val inst = itemCatalog.createInstance(savedItem.itemTemplateId) ?: continue
-                inst.remainingUses = savedItem.usesLeft
-                val slotKey = savedItem.wornSlot?.trim()?.takeIf { it.isNotEmpty() }
-                if (slotKey != null && !loaded.equipped.containsKey(slotKey)) {
-                    loaded.equipped[slotKey] = inst
-                } else {
-                    loaded.inventory.add(inst)
-                }
-            }
-        } else {
-            // Grant starter gear only for legacy/fresh characters without persisted inventory
-            for (itemId in charClass.starterItemIds) {
-                val inst = itemCatalog.createInstance(itemId) ?: continue
-                val slot = inst.template.wearSlot
-                val targetSlotKey = slot?.let { ws ->
-                    WearSlot.candidateSlotKeys(ws).firstOrNull { !loaded.equipped.containsKey(it) }
-                }
-                if (targetSlotKey != null) {
-                    loaded.equipped[targetSlotKey] = inst
-                } else {
-                    loaded.inventory.add(inst)
-                }
+        for (savedItem in persisted.inventoryItems) {
+            val inst = itemCatalog.createInstance(savedItem.itemTemplateId) ?: continue
+            inst.remainingUses = savedItem.usesLeft
+            val slotKey = savedItem.wornSlot?.trim()?.takeIf { it.isNotEmpty() }
+            if (slotKey != null && !loaded.equipped.containsKey(slotKey)) {
+                loaded.equipped[slotKey] = inst
+            } else {
+                loaded.inventory.add(inst)
             }
         }
 
@@ -499,19 +475,8 @@ class DefaultCharacterService(
             realmSchema = realmSchema,
         )
 
-        // Grant starter gear and auto-equip wearable pieces
-        for (itemId in charClass.starterItemIds) {
-            val inst = itemCatalog.createInstance(itemId) ?: continue
-            val slot = inst.template.wearSlot
-            val targetSlotKey = slot?.let { ws ->
-                WearSlot.candidateSlotKeys(ws).firstOrNull { !player.equipped.containsKey(it) }
-            }
-            if (targetSlotKey != null) {
-                player.equipped[targetSlotKey] = inst
-            } else {
-                player.inventory.add(inst)
-            }
-        }
+        // New characters start completely naked with empty inventory, no equipment, and 0 copper
+        // (matching MajorMUD reference CharacterCreation.cs: Map 1, Room 2140, Copper = 0).
 
         // Grant starter spells for the class's magery school
         for (spell in spellCatalog.getStarterSpellsForSchool(charClass.magerySchool)) {
@@ -946,9 +911,9 @@ class DefaultCharacterService(
     }
 
     companion object {
-        const val SPAWN_ROOM_ID = "1/1382"
+        const val SPAWN_ROOM_ID = "1/2140"
         const val SPAWN_MAP_ID = 1
-        const val SPAWN_ROOM_NUMBER = 1382
+        const val SPAWN_ROOM_NUMBER = 2140
         private const val DEFAULT_CHARACTER_NAME = "Adventurer"
         private const val CHARACTER_NAME_LABEL = "Character name"
         private const val FIRST_NAME_LABEL = "First name"
@@ -957,7 +922,7 @@ class DefaultCharacterService(
         private const val DEFAULT_CLASS_ID = 6
         private const val STARTING_LEVEL = 1
         private const val STARTING_LIVES = 9
-        private const val STARTING_COPPER = 150L
+        private const val STARTING_COPPER = 0L
         private const val LAWFUL_EVIL_POINTS = -51
         private const val COPPER_CURRENCY_KEY = "copper"
     }

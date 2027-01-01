@@ -270,6 +270,7 @@ class QuestServiceTest {
         val handler = QuestCommandHandler(questService, reputationService, charService, terminal)
 
         val player = charService.getOrCreateCharacter("handler-sess-1")
+        player.roomId = InMemoryQuestRepository.NEWHAVEN_GATE_ROOM_ID
         assertEquals(ReputationTier.GOOD, reputationService.getTier(player))
 
         handler.handleQuestsCommand(player, "")

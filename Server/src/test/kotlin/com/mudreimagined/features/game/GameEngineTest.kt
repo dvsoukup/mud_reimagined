@@ -32,7 +32,10 @@ class GameEngineTest {
         assertEquals("Paladin", paladin.charClass.name)
         assertTrue(paladin.maxHp >= 30, "Paladin should start with healthy MajorMUD HP, got ${paladin.maxHp}")
         assertTrue(paladin.maxMana > 0, "Paladin should start with Priest mana pool, got ${paladin.maxMana}")
-        assertTrue(paladin.equipped.isNotEmpty(), "Starter gear should be auto-equipped")
+        assertEquals("1/2140", paladin.roomId, "New characters should always start in Newhaven, Village Entrance (1/2140)")
+        assertTrue(paladin.equipped.isEmpty(), "New characters should start completely naked with no equipped gear")
+        assertTrue(paladin.inventory.isEmpty(), "New characters should start with an empty inventory")
+        assertEquals(0L, paladin.totalCopper, "New characters should start with 0 copper")
         assertTrue(paladin.knownSpellIds.isNotEmpty(), "Paladin should know starter Priest spells")
     }
 

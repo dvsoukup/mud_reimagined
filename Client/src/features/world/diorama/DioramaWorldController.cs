@@ -30,7 +30,7 @@ public partial class DioramaWorldController : Node3D
     public string ServerWebSocketUrl { get; set; } = ServerEndpointResolver.DefaultBuildWebSocketUrl;
 
     private const float AvatarGroundY = 0.05f;
-    private const string DefaultStartRoomId = "1/224"; // Silvermere Town Square (with Sewer Grate down to 1/766)
+    private const string DefaultStartRoomId = "1/2140"; // Newhaven, Village Entrance
 
     private static readonly float[] OrbitYawsDeg = { 32f, 122f, -148f, -58f };
     private static readonly string[] CardinalDirs = { "N", "E", "S", "W" };
@@ -635,6 +635,11 @@ public partial class DioramaWorldController : Node3D
                     _ = target._gameClient.SearchAlmanacAsync(req);
             };
             _globalMenuHub.TabDisplayOptionsChanged += OnCharacterTabDisplayOptionsChanged;
+            _globalMenuHub.CommandRequested += cmd =>
+            {
+                var target = _activeTabController ?? this;
+                target.OnTerminalCommandSubmitted(cmd);
+            };
             _globalMenuHub.ExpandedChanged += expanded => _realmTabBar.SetGlobalMenuOpen(expanded);
             _overlayThemeRoot.AddChild(_globalMenuHub);
 
@@ -981,7 +986,7 @@ public partial class DioramaWorldController : Node3D
         child._childPendingNewReq = request;
         child._childPendingRealmId = request.RealmId > 0 ? request.RealmId : CharacterCreationLogic.RealmIdSilvermere;
         child._childPendingRealmName = string.IsNullOrWhiteSpace(realmName) ? "Silvermere" : realmName;
-        child._childPendingRoomId = "1/1382";
+        child._childPendingRoomId = "1/2140";
         _ = child.ConnectAndResumeForChildAsync(token);
     }
 
@@ -1292,8 +1297,8 @@ public partial class DioramaWorldController : Node3D
 
             var targetPos = targetCutout?.Position ?? (_playerPos + new Vector3(2.2f, 0f, -2.2f));
 
-            // 1. Animate player avatar visible swing lunge toward target!
-            _playerAvatar.PlaySwingAnimation(targetPos - _playerPos, swing.WeaponStyle, isCrit);
+            // 1. Animate player avatar visible swing lunge toward target (with distinct unarmed punch/kick/jumpkick motion)!
+            _playerAvatar.PlaySwingAnimation(targetPos - _playerPos, swing.WeaponStyle, isCrit, swing.SwingVerb);
 
             // 2. Spawn weapon-specific 3D hit VFX & floating left/right damage numbers (or dramatic CRIT banner)!
             if (swing.IsAoe && !string.IsNullOrEmpty(swing.TargetId))
@@ -1301,7 +1306,7 @@ public partial class DioramaWorldController : Node3D
                 CombatVfxOverlay.TriggerAoeHighlight(new[] { swing.TargetId });
                 RefreshTargetHighlights();
             }
-            CombatVfxOverlay.SpawnWeaponImpactVfx(_worldViewport, _playerPos, targetPos, swing.WeaponStyle, swing.Outcome, isCrit);
+            CombatVfxOverlay.SpawnWeaponImpactVfx(_worldViewport, _playerPos, targetPos, swing.WeaponStyle, swing.Outcome, isCrit, swing.SwingVerb);
             CombatVfxOverlay.SpawnFloatingDamageNumber(_worldViewport, targetPos, swing.Outcome, swing.SwingVerb, swing.Damage, swing.SwingIndex, isPlayerTarget: false, targetKey: swing.TargetId);
 
             // 3. Target recoil, immediate HP bar drop + 0.5s yellow trail slide, and death removal when killed!
@@ -1339,14 +1344,14 @@ public partial class DioramaWorldController : Node3D
                  e.EntityName.Equals(swing.AttackerName, StringComparison.OrdinalIgnoreCase)));
 
             var attackerPos = attackerCutout?.Position ?? (_playerPos + new Vector3(2.2f, 0f, -2.2f));
-            attackerCutout?.PlaySwingAnimation(_playerPos - attackerPos, swing.WeaponStyle, isCrit);
+            attackerCutout?.PlaySwingAnimation(_playerPos - attackerPos, swing.WeaponStyle, isCrit, swing.SwingVerb);
             _playerAvatar.PlayHitReaction(swing.WeaponStyle, swing.Outcome);
             if (swing.TargetMaxHp > 0 && swing.Damage > 0)
             {
                 _playerAvatar.SetHealth(swing.TargetCurrentHp, swing.TargetMaxHp, animateTrail: true);
             }
 
-            CombatVfxOverlay.SpawnWeaponImpactVfx(_worldViewport, attackerPos, _playerPos, swing.WeaponStyle, swing.Outcome, isCrit);
+            CombatVfxOverlay.SpawnWeaponImpactVfx(_worldViewport, attackerPos, _playerPos, swing.WeaponStyle, swing.Outcome, isCrit, swing.SwingVerb);
             CombatVfxOverlay.SpawnFloatingDamageNumber(_worldViewport, _playerPos, swing.Outcome, swing.SwingVerb, swing.Damage, swing.SwingIndex, isPlayerTarget: true, targetKey: "local_player");
         }
     }

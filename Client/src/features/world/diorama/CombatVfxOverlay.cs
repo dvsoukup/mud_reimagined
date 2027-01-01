@@ -56,10 +56,11 @@ public static partial class CombatVfxOverlay
         Vector3 targetPos,
         string weaponStyle,
         string outcome,
-        bool isCrit)
+        bool isCrit,
+        string swingVerb = "")
     {
         var fx = new WeaponImpactNode();
-        fx.Configure(attackerPos, targetPos, weaponStyle, outcome, isCrit);
+        fx.Configure(attackerPos, targetPos, weaponStyle, outcome, isCrit, swingVerb);
         parent.AddChild(fx);
     }
 
@@ -203,19 +204,70 @@ public static partial class CombatVfxOverlay
         private float _duration = 0.42f;
         private bool _isCrit;
 
-        public void Configure(Vector3 attackerPos, Vector3 targetPos, string weaponStyle, string outcome, bool isCrit)
+        public void Configure(Vector3 attackerPos, Vector3 targetPos, string weaponStyle, string outcome, bool isCrit, string swingVerb = "")
         {
             string style = weaponStyle.ToLowerInvariant();
+            string verb = (swingVerb ?? "").Trim().ToLowerInvariant();
             _isCrit = isCrit;
-            _duration = isCrit ? 0.56f : 0.40f;
+            _duration = verb == "jumpkick" ? (isCrit ? 0.62f : 0.48f) : (isCrit ? 0.56f : 0.40f);
 
-            Position = targetPos + new Vector3(0f, 1.32f, 0f);
+            Position = targetPos + new Vector3(0f, verb == "jumpkick" ? 1.55f : 1.32f, 0f);
             _sharedSlashShader ??= GD.Load<Shader>("res://src/features/world/diorama/combat_slash_arc.gdshader");
 
             bool isMiss = outcome is "miss" or "dodged" or "glanced";
-            var (coreCol, edgeCol) = GetArcColors(style, isCrit, isMiss);
+            string colorKey = verb is "punch" or "jab" or "palm-strike" or "kick" or "jumpkick" or "bash" or "smash" or "backstab"
+                ? verb
+                : style;
+            var (coreCol, edgeCol) = GetArcColors(colorKey, isCrit, isMiss);
 
-            switch (style)
+            if (verb == "jumpkick")
+            {
+                // Explosive soaring flying-kick shockwave ring + sweeping diagonal dive arc + slam follow-through
+                AddArcQuad(size: isCrit ? 4.1f : 3.3f, span: Mathf.Tau, innerR: 0.20f, outerR: 0.48f, isRing: true,
+                    rotDeg: new Vector3(58f, 0f, -18f), coreCol, edgeCol, delay: 0f, speed: 1.05f);
+                AddArcQuad(size: isCrit ? 3.8f : 3.1f, span: 2.65f, innerR: 0.19f, outerR: 0.47f, isRing: false,
+                    rotDeg: new Vector3(0f, 0f, -52f), coreCol, edgeCol, delay: 0.03f, speed: 1.2f);
+                AddArcQuad(size: isCrit ? 3.4f : 2.7f, span: 2.2f, innerR: 0.22f, outerR: 0.46f, isRing: false,
+                    rotDeg: new Vector3(0f, 0f, 132f), coreCol, edgeCol, delay: 0.08f, speed: 1.25f);
+            }
+            else if (verb == "kick")
+            {
+                // Sweeping horizontal roundhouse crescent arc + crisp shockwave burst ring
+                AddArcQuad(size: isCrit ? 3.6f : 2.95f, span: 2.45f, innerR: 0.22f, outerR: 0.47f, isRing: false,
+                    rotDeg: new Vector3(48f, 0f, -14f), coreCol, edgeCol, delay: 0f, speed: 1.25f);
+                AddArcQuad(size: isCrit ? 3.1f : 2.45f, span: Mathf.Tau, innerR: 0.26f, outerR: 0.46f, isRing: true,
+                    rotDeg: new Vector3(64f, 0f, 0f), coreCol, edgeCol, delay: 0.04f, speed: 1.3f);
+            }
+            else if (verb is "punch" or "jab" or "palm-strike" || style == "unarmed")
+            {
+                // High-speed concussive fist impact ring + crisp jab/cross burst arcs
+                AddArcQuad(size: isCrit ? 2.85f : 2.15f, span: Mathf.Tau, innerR: 0.24f, outerR: 0.47f, isRing: true,
+                    rotDeg: new Vector3(12f, 0f, 0f), coreCol, edgeCol, delay: 0f, speed: 1.5f);
+                AddArcQuad(size: isCrit ? 2.9f : 2.35f, span: 1.75f, innerR: 0.28f, outerR: 0.47f, isRing: false,
+                    rotDeg: new Vector3(0f, 0f, 14f), coreCol, edgeCol, delay: 0.03f, speed: 1.45f);
+                if (isCrit)
+                {
+                    AddArcQuad(size: 3.1f, span: 2.1f, innerR: 0.24f, outerR: 0.47f, isRing: false,
+                        rotDeg: new Vector3(0f, 0f, 166f), coreCol, edgeCol, delay: 0.07f, speed: 1.35f);
+                }
+            }
+            else if (verb is "bash" or "smash")
+            {
+                // Heavy concussive bash/smash shockwave + downward impact arc
+                AddArcQuad(size: isCrit ? 4.0f : 3.2f, span: Mathf.Tau, innerR: 0.20f, outerR: 0.48f, isRing: true,
+                    rotDeg: new Vector3(72f, 0f, 0f), coreCol, edgeCol, delay: 0f, speed: 1.0f);
+                AddArcQuad(size: isCrit ? 3.5f : 2.8f, span: 2.35f, innerR: 0.19f, outerR: 0.47f, isRing: false,
+                    rotDeg: new Vector3(0f, 0f, -72f), coreCol, edgeCol, delay: 0.04f, speed: 1.15f);
+            }
+            else if (verb == "backstab")
+            {
+                // Razor-sharp twin X-cross stealth strike arcs
+                AddArcQuad(size: isCrit ? 3.4f : 2.75f, span: 1.85f, innerR: 0.28f, outerR: 0.48f, isRing: false,
+                    rotDeg: new Vector3(0f, 0f, 38f), coreCol, edgeCol, delay: 0f, speed: 1.45f);
+                AddArcQuad(size: isCrit ? 3.4f : 2.75f, span: 1.85f, innerR: 0.28f, outerR: 0.48f, isRing: false,
+                    rotDeg: new Vector3(0f, 0f, 142f), coreCol, edgeCol, delay: 0.05f, speed: 1.45f);
+            }
+            else switch (style)
             {
                 case "mace":
                 case "staff":
@@ -249,12 +301,6 @@ public static partial class CombatVfxOverlay
                     // Glowing arcane energy ring + sweeping outer arc
                     AddArcQuad(size: 3.4f, span: Mathf.Tau, innerR: 0.24f, outerR: 0.46f, isRing: true,
                         rotDeg: new Vector3(0f, 0f, 0f), coreCol, edgeCol, delay: 0f, speed: 1.0f);
-                    break;
-
-                case "unarmed":
-                    // Crisp curved scarlet-amber strike arc
-                    AddArcQuad(size: 2.5f, span: 1.95f, innerR: 0.26f, outerR: 0.46f, isRing: false,
-                        rotDeg: new Vector3(0f, 0f, 18f), coreCol, edgeCol, delay: 0f, speed: 1.25f);
                     break;
 
                 default: // "sword"
@@ -363,6 +409,11 @@ public static partial class CombatVfxOverlay
                 "axe" => (new Color(1.0f, 0.62f, 0.36f), new Color(0.84f, 0.06f, 0.08f)),
                 "staff" => (new Color(1.0f, 0.86f, 0.52f), new Color(0.88f, 0.28f, 0.12f)),
                 "spell" => (new Color(0.76f, 0.96f, 1.0f), new Color(0.22f, 0.62f, 1.0f)),
+                "jumpkick" => (new Color(1.0f, 0.92f, 0.52f), new Color(1.0f, 0.36f, 0.08f)),
+                "kick" => (new Color(1.0f, 0.86f, 0.48f), new Color(0.96f, 0.30f, 0.10f)),
+                "punch" or "jab" or "palm-strike" or "unarmed" => (new Color(1.0f, 0.84f, 0.58f), new Color(0.94f, 0.24f, 0.14f)),
+                "bash" or "smash" => (new Color(1.0f, 0.78f, 0.38f), new Color(0.92f, 0.20f, 0.06f)),
+                "backstab" => (new Color(0.95f, 0.55f, 0.78f), new Color(0.72f, 0.04f, 0.28f)),
                 _ => (new Color(1.0f, 0.82f, 0.62f), new Color(0.90f, 0.18f, 0.16f)),
             };
         }

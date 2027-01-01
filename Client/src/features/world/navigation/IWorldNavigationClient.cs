@@ -13,7 +13,7 @@ public interface IWorldNavigationClient : IDisposable
     event Action<GlobalMapResponse>? GlobalMapReceived;
     event Action<FindPathResponse>? PathResultReceived;
 
-    Task EnterWorldAsync(string roomId = "1/1382", CancellationToken cancellationToken = default);
+    Task EnterWorldAsync(string roomId = "1/2140", CancellationToken cancellationToken = default);
     Task MoveAsync(string direction, CancellationToken cancellationToken = default);
     Task SearchRoomsAsync(string query, int maxResults = 12, CancellationToken cancellationToken = default);
     Task RequestGlobalMapAsync(int mapFilter = 0, bool includeHidden = false, CancellationToken cancellationToken = default);
@@ -51,7 +51,7 @@ public sealed class WorldNavigationClient : IWorldNavigationClient
         _pathResultSub = _eventBus.Subscribe("world.path_result", OnPathResultEnvelope);
     }
 
-    public Task EnterWorldAsync(string roomId = "1/1382", CancellationToken cancellationToken = default)
+    public Task EnterWorldAsync(string roomId = "1/2140", CancellationToken cancellationToken = default)
     {
         var req = new EnterWorldRequest { RoomId = roomId };
         return _eventBus.PublishAsync("world.enter", req, cancellationToken: cancellationToken);

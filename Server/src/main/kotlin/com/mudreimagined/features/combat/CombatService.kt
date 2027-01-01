@@ -329,6 +329,7 @@ class CombatService(
 
         val killedNow = !target.isAlive
         publishCombatSwing(
+            realmId = player.realmId,
             roomId = targetRoomId,
             attackerType = "player",
             attackerId = player.sessionId,
@@ -904,6 +905,7 @@ class CombatService(
 
         val killedNow = !target.isAlive
         publishCombatSwing(
+            realmId = player.realmId,
             roomId = player.roomId,
             attackerType = "player",
             attackerId = player.sessionId,
@@ -1026,6 +1028,7 @@ class CombatService(
             }
         }
         publishCombatSwing(
+            realmId = target.realmId,
             roomId = monster.roomId,
             attackerType = "monster",
             attackerId = monster.instanceId,
@@ -1144,6 +1147,7 @@ class CombatService(
     }
 
     private suspend fun publishCombatSwing(
+        realmId: Int,
         roomId: String,
         attackerType: String,
         attackerId: String,
@@ -1182,7 +1186,7 @@ class CombatService(
                 type = "combat.swing"
                 this.payload = payload.toByteString()
                 timestampEpochMs = System.currentTimeMillis()
-                scope = "room:$roomId"
+                scope = "room:$realmId:$roomId"
             },
         )
     }

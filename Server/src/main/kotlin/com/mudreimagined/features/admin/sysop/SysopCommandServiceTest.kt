@@ -70,7 +70,7 @@ class SysopCommandServiceTest {
         private const val TARGET_SESSION = "player-sess-2"
         private const val MOD_SESSION = "mod-sess-3"
         private const val GM_SESSION = "gm-sess-4"
-        private const val START_ROOM_ID = "1/1382"
+        private const val START_ROOM_ID = "1/2140"
         private const val EAST_ROOM_ID = "1/1383"
         private const val VAULT_ROOM_ID = "2/10"
         private const val GOBLIN_ENTITY_ID = 50
@@ -330,14 +330,14 @@ class SysopCommandServiceTest {
         sysop.inCombat = true
         sysop.combatTargetName = "Gate Goblin"
         val ctx = FakeClientEventContext(SYSOP_SESSION)
-        ctx.subscribedScopes.add("room:$START_ROOM_ID")
+        ctx.subscribedScopes.add("room:${sysop.realmId}:$START_ROOM_ID")
 
         val selfResult = fx.sysopService.execute(ctx, sysop, "goto $VAULT_ROOM_ID")
         assertTrue(selfResult.success)
         assertEquals(VAULT_ROOM_ID, sysop.roomId)
         assertFalse(sysop.inCombat)
-        assertTrue(ctx.subscribedScopes.contains("room:$VAULT_ROOM_ID"))
-        assertFalse(ctx.subscribedScopes.contains("room:$START_ROOM_ID"))
+        assertTrue(ctx.subscribedScopes.contains("room:${sysop.realmId}:$VAULT_ROOM_ID"))
+        assertFalse(ctx.subscribedScopes.contains("room:${sysop.realmId}:$START_ROOM_ID"))
 
         val targetResult = fx.sysopService.execute(ctx, sysop, "teleport Bram $EAST_ROOM_ID")
         assertTrue(targetResult.success)
