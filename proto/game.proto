@@ -83,7 +83,7 @@ message AuthLoginResponse {
   bool success = 1;
   string error_message = 2;
   string session_token = 3;
-  int32 account_id = 4;
+  string account_id = 4;
   bool totp_required = 5;
   bool totp_enabled = 6;
   repeated AccountCharacterSummaryProto characters = 7;
@@ -193,6 +193,7 @@ message InventoryItemProto {
   int32 remaining_uses = 16;
   int32 max_uses = 17;
   bool is_lit = 18;
+  repeated string requirements = 19;
 }
 
 message SpellSummaryProto {

@@ -3,6 +3,7 @@ package com.mudreimagined.features.authentication
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -76,10 +77,11 @@ class PhoneTwoFactorServiceTest {
         val sms = CapturingSmsSender(isDevMode = true)
         val service = DefaultPhoneTwoFactorService(sms, mutableClock)
 
-        val receipt = service.issueCode(1, "+15551234567")
+        val accountId = UUID.randomUUID()
+        val receipt = service.issueCode(accountId, "+15551234567")
         now = now.plusSeconds(PhoneTwoFactorService.CODE_TTL_SECONDS + 1)
 
-        val result = service.verifyCode(1, receipt.devCodeHint!!)
+        val result = service.verifyCode(accountId, receipt.devCodeHint!!)
         assertTrue(result.isFailure)
     }
 }

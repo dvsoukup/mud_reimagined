@@ -63,6 +63,8 @@ message GroundItemProto {
   int32 max_uses = 14;
   bool is_lit = 15;
   bool two_handed = 16;
+  int32 str_req = 17;
+  repeated string requirements = 18;
 }
 
 message RoomNodeProto {

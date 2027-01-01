@@ -99,7 +99,7 @@ interface RealmCatalogRepository {
     fun findRealm(slugOrName: String): RealmDefinition?
 
     /** Permanently binds [playerId] (owned by [accountId]) to [realmId]. */
-    fun assignPlayerToRealm(playerId: UUID, accountId: Int, realmId: Int): Result<RealmDefinition>
+    fun assignPlayerToRealm(playerId: UUID, accountId: UUID, realmId: Int): Result<RealmDefinition>
 
     /** Returns the [RealmDefinition] assigned to [playerId], or `null` if unassigned. */
     fun findPlayerRealm(playerId: UUID): RealmDefinition?
@@ -190,7 +190,7 @@ class InMemoryRealmCatalogRepository(
         }
     }
 
-    override fun assignPlayerToRealm(playerId: UUID, accountId: Int, realmId: Int): Result<RealmDefinition> {
+    override fun assignPlayerToRealm(playerId: UUID, accountId: UUID, realmId: Int): Result<RealmDefinition> {
         val realm = realmsById[realmId]
             ?: return Result.failure(IllegalArgumentException("Unknown realm ID: $realmId."))
         val existing = playerToRealmId.putIfAbsent(playerId, realmId)
@@ -243,7 +243,7 @@ class PostgresRealmCatalogRepository(
         return match(currentRealms()) ?: match(currentRealms(forceRefresh = true))
     }
 
-    override fun assignPlayerToRealm(playerId: UUID, accountId: Int, realmId: Int): Result<RealmDefinition> {
+    override fun assignPlayerToRealm(playerId: UUID, accountId: UUID, realmId: Int): Result<RealmDefinition> {
         val realm = getRealm(realmId)
             ?: return Result.failure(IllegalArgumentException("Unknown realm ID: $realmId."))
 
@@ -256,7 +256,7 @@ class PostgresRealmCatalogRepository(
             dataSourceProvider.getConnection().use { conn ->
                 conn.prepareStatement(sql).use { stmt ->
                     stmt.setObject(1, playerId)
-                    stmt.setInt(2, accountId)
+                    stmt.setObject(2, accountId)
                     stmt.setInt(3, realmId)
                     stmt.executeUpdate()
                 }

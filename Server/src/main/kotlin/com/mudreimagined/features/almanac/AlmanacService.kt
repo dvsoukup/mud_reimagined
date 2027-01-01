@@ -1,7 +1,10 @@
 package com.mudreimagined.features.almanac
 
+import com.mudreimagined.features.character.CharacterCatalogRepository
 import com.mudreimagined.features.items.ItemCatalogRepository
 import com.mudreimagined.features.items.ItemTemplate
+import com.mudreimagined.features.items.ItemType
+import com.mudreimagined.features.items.WeaponStyle
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.magic.SpellDefinition
 import com.mudreimagined.features.monsters.MobType
@@ -13,6 +16,7 @@ import com.mudreimagined.protocol.AlmanacSearchResponse
 import com.mudreimagined.protocol.almanacEntryProto
 import com.mudreimagined.protocol.almanacSearchResponse
 import com.mudreimagined.shared.database.DataSourceProvider
+import org.slf4j.LoggerFactory
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -55,9 +59,11 @@ class DefaultAlmanacService(
     private val worldRepository: WorldRepository,
     private val spellCatalog: SpellCatalogRepository,
     private val dataSourceProvider: DataSourceProvider? = null,
+    private val characterCatalog: CharacterCatalogRepository? = null,
 ) : AlmanacService {
 
     private val cachedDatabaseMonsters: List<AlmanacMonsterSummary> by lazy { loadMonstersFromDatabase() }
+    private val cachedDatabaseRooms: List<AlmanacRoomSummary> by lazy { loadRoomsFromDatabase() }
 
     override fun searchItems(query: AlmanacQuery): AlmanacPage<AlmanacItemSummary> {
         val searchTerm = query.query.trim()
@@ -66,9 +72,7 @@ class DefaultAlmanacService(
         val filtered = itemCatalog.allItems()
             .asSequence()
             .map { toItemSummary(it) }
-            .filter { item ->
-                matchesSearch(searchTerm, item.name, item.description, item.itemType, item.wearSlot, item.id.toString())
-            }
+            .filter { item -> matchesItemName(searchTerm, item.name) }
             .filter { item ->
                 filterType == null ||
                     item.itemType.lowercase() == filterType ||
@@ -85,16 +89,24 @@ class DefaultAlmanacService(
         val searchTerm = query.query.trim()
         val filterType = query.filterType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
-        val filtered = worldRepository.allRooms()
+        val allRooms = buildRoomCatalog()
+        val filtered = allRooms
             .asSequence()
-            .map { toRoomSummary(it) }
             .filter { room ->
-                matchesSearch(searchTerm, room.name, room.roomId, room.biome, room.mapNumber.toString())
+                matchesSearch(
+                    searchTerm,
+                    room.name,
+                    room.roomId,
+                    room.biome,
+                    room.mapNumber.toString(),
+                    resolveMapDisplayName(room.mapNumber),
+                )
             }
             .filter { room ->
                 filterType == null ||
                     room.biome.lowercase() == filterType ||
-                    room.mapNumber.toString() == filterType
+                    room.mapNumber.toString() == filterType ||
+                    resolveMapDisplayName(room.mapNumber).lowercase().contains(filterType)
             }
             .filter { room -> matchesLevelBounds(room.recommendedLevel, query.minLevel, query.maxLevel) }
             .toList()
@@ -181,8 +193,12 @@ class DefaultAlmanacService(
                 buildSearchResponse(category, query.query, page) { item -> toItemProto(item) }
             }
             AlmanacCategory.ROOMS -> {
-                val page = searchRooms(query)
-                buildSearchResponse(category, query.query, page) { room -> toRoomProto(room) }
+                if (request.filterType.equals(FILTER_ROOM_MAP_GROUPS, ignoreCase = true) && query.query.isBlank()) {
+                    buildRoomMapGroupsResponse(query)
+                } else {
+                    val page = searchRooms(query)
+                    buildSearchResponse(category, query.query, page) { room -> toRoomProto(room) }
+                }
             }
             AlmanacCategory.MONSTERS -> {
                 val page = searchMonsters(query)
@@ -199,6 +215,31 @@ class DefaultAlmanacService(
         val ac = template.armorClassTenths / TENTHS_DIVISOR
         val dr = template.damageResistTenths / TENTHS_DIVISOR
         val derivedLevel = deriveItemLevel(template)
+        val isWeaponLike = template.itemType == ItemType.WEAPON ||
+            template.itemType == ItemType.EDGED ||
+            template.maxDamage > 0 ||
+            template.isRanged
+        val styleLabel = if (isWeaponLike && template.weaponStyle != WeaponStyle.UNARMED) {
+            template.weaponStyle.wireKey.replaceFirstChar { it.uppercase() }
+        } else {
+            ""
+        }
+        val armorTypeLabel = when (template.armorType) {
+            in 1..2 -> "Cloth/Leather"
+            in 3..6 -> "Chain"
+            in 7..8 -> "Scale"
+            9 -> "Plate"
+            else -> ""
+        }
+        val teachesName = template.teachesSpellId?.let { id ->
+            spellCatalog.getById(id)?.name ?: "Spell #$id"
+        } ?: ""
+        val classNames = template.allowedClassIds.sorted().map { id ->
+            characterCatalog?.getClass(id)?.name ?: "Class #$id"
+        }
+        val raceNames = template.allowedRaceIds.sorted().map { id ->
+            characterCatalog?.getRace(id)?.name ?: "Race #$id"
+        }
         return AlmanacItemSummary(
             id = template.id,
             name = template.name,
@@ -216,6 +257,25 @@ class DefaultAlmanacService(
             isRanged = template.isRanged,
             isJunk = template.isJunk,
             isLoyal = template.isLoyal,
+            accuracy = template.accuracy,
+            speed = if (isWeaponLike) template.speed else 0,
+            twoHanded = template.twoHanded,
+            weaponStyle = styleLabel,
+            armorType = armorTypeLabel,
+            canBackstab = template.canBackstab,
+            isNotDroppable = template.isNotDroppable,
+            maxUses = template.maxUses,
+            lightBonus = template.lightBonus,
+            healAmount = template.healAmount,
+            manaAmount = template.manaAmount,
+            curesPoison = template.curesPoison,
+            teachesSpell = teachesName,
+            statBonuses = template.statBonuses,
+            allowedClasses = classNames,
+            allowedRaces = raceNames,
+            maxRangeRooms = template.maxRangeRooms,
+            ammoType = template.ammoType ?: "",
+            containerCapacityWeight = template.containerCapacityWeight,
         )
     }
 
@@ -227,6 +287,95 @@ class DefaultAlmanacService(
             template.priceCopper >= HIGH_TIER_ITEM_COPPER -> HIGH_TIER_ITEM_LEVEL
             template.priceCopper >= MID_TIER_ITEM_COPPER -> MID_TIER_ITEM_LEVEL
             else -> MIN_ITEM_LEVEL
+        }
+    }
+
+    private fun buildRoomCatalog(): List<AlmanacRoomSummary> =
+        if (cachedDatabaseRooms.isNotEmpty()) cachedDatabaseRooms else worldRepository.allRooms().map { toRoomSummary(it) }
+
+    private fun loadRoomsFromDatabase(): List<AlmanacRoomSummary> {
+        val ds = dataSourceProvider ?: return emptyList()
+        return runCatching {
+            val result = mutableListOf<AlmanacRoomSummary>()
+            ds.getConnection().use { conn ->
+                conn.prepareStatement(
+                    """
+                    SELECT map_number,
+                           room_number,
+                           COALESCE(name, '') AS name,
+                           COALESCE(light, 0) AS light,
+                           COALESCE(shop_number, 0) AS shop_number,
+                           COALESCE(perm_npc_id, 0) AS perm_npc_id
+                    FROM content.rooms
+                    ORDER BY map_number, room_number
+                    """.trimIndent(),
+                ).use { stmt ->
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val mapNum = rs.getInt("map_number")
+                            val roomNum = rs.getInt("room_number")
+                            val roomId = "$mapNum/$roomNum"
+                            val liveRoom = worldRepository.getRoom(roomId)
+                            if (liveRoom != null) {
+                                result.add(toRoomSummary(liveRoom))
+                            } else {
+                                val rawName = rs.getString("name").orEmpty().trim()
+                                val displayName = rawName.ifEmpty { "Room $roomId" }
+                                result.add(
+                                    AlmanacRoomSummary(
+                                        roomId = roomId,
+                                        mapNumber = mapNum,
+                                        roomNumber = roomNum,
+                                        name = displayName,
+                                        biome = inferBiomeFromMapNumber(mapNum),
+                                        light = rs.getInt("light"),
+                                        shopId = rs.getInt("shop_number"),
+                                        npcId = rs.getInt("perm_npc_id"),
+                                        exitCount = 0,
+                                        monsterCount = 0,
+                                        recommendedLevel = 1,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            result
+        }.getOrDefault(emptyList())
+    }
+
+    private fun buildRoomMapGroupsResponse(query: AlmanacQuery): AlmanacSearchResponse {
+        val allRooms = buildRoomCatalog()
+            .filter { room -> matchesLevelBounds(room.recommendedLevel, query.minLevel, query.maxLevel) }
+        val countsByMap = allRooms.groupingBy { it.mapNumber }.eachCount()
+        val sortedMaps = countsByMap.keys.sorted()
+
+        return almanacSearchResponse {
+            category = AlmanacCategory.ROOMS.name
+            this.query = ""
+            page = 1
+            pageSize = sortedMaps.size.coerceAtLeast(1)
+            totalItems = allRooms.size
+            totalPages = 1
+            entries.addAll(
+                sortedMaps.map { mapNum ->
+                    val mapName = resolveMapDisplayName(mapNum)
+                    val count = countsByMap[mapNum] ?: 0
+                    almanacEntryProto {
+                        id = "map:$mapNum"
+                        category = AlmanacCategory.ROOMS.name
+                        name = mapName
+                        subtitle = "$count rooms"
+                        description = "Map $mapNum — $mapName ($count rooms)"
+                        mapNumber = mapNum
+                        value = count.toLong()
+                        attributes["is_map_group"] = "true"
+                        attributes["map_name"] = mapName
+                        attributes["room_count"] = count.toString()
+                    }
+                },
+            )
         }
     }
 
@@ -287,6 +436,9 @@ class DefaultAlmanacService(
                 val maxDmg = BASE_MAX_DMG + level * MAX_DMG_PER_LEVEL
                 val exp = BASE_EXP + level * EXP_PER_LEVEL
                 val mobType = MobType.infer(entity.name, room.biome).displayName
+                val accuracy = 45 + level * 4
+                val magicResist = level * 2
+                val defaultSwings = if (isBoss || isElite || level >= 8) 2 else 1
 
                 byKey[key] = MonsterAccumulator(
                     summary = AlmanacMonsterSummary(
@@ -305,14 +457,29 @@ class DefaultAlmanacService(
                         mapNumber = room.mapNumber,
                         sampleRoomId = room.id,
                         spawnRoomCount = 1,
+                        accuracy = accuracy,
+                        magicResist = magicResist,
+                        swingsPerRound = defaultSwings,
+                        undead = mobType.equals("Undead", ignoreCase = true),
                     ),
                     spawnRoomCount = 1,
                 )
             }
         }
 
+        val dbById = cachedDatabaseMonsters.associateBy { it.entityId }
         val worldMonsters = byKey.values.map { acc ->
-            acc.summary.copy(spawnRoomCount = acc.spawnRoomCount)
+            val base = acc.summary.copy(spawnRoomCount = acc.spawnRoomCount)
+            val db = dbById[base.entityId]
+            if (db != null) {
+                db.copy(
+                    mapNumber = base.mapNumber,
+                    sampleRoomId = base.sampleRoomId,
+                    spawnRoomCount = base.spawnRoomCount,
+                )
+            } else {
+                base
+            }
         }
         if (cachedDatabaseMonsters.isEmpty()) {
             return worldMonsters
@@ -333,12 +500,123 @@ class DefaultAlmanacService(
     private fun loadMonstersFromDatabase(): List<AlmanacMonsterSummary> {
         val provider = dataSourceProvider ?: return emptyList()
         return runCatching {
-            val result = mutableListOf<AlmanacMonsterSummary>()
             provider.getConnection().use { conn ->
+                // Load spell name lookup directly from content.spells so monster-only spells resolve cleanly
+                val dbSpellNames = mutableMapOf<Int, String>()
+                runCatching {
+                    conn.prepareStatement("SELECT id, name FROM content.spells").use { stmt ->
+                        stmt.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                val sId = rs.getInt("id")
+                                val sName = rs.getString("name")?.trim()
+                                if (!sName.isNullOrEmpty()) dbSpellNames[sId] = sName
+                            }
+                        }
+                    }
+                }
+                fun resolveSpellName(spellId: Int): String =
+                    spellCatalog.getById(spellId)?.name
+                        ?: dbSpellNames[spellId]
+                        ?: "Spell #$spellId"
+
+                // Load monster attacks (melee accuracy/damage/energy + in-round combat spells + on-hit procs)
+                data class AttackSummary(
+                    var bestAccuracy: Int = 0,
+                    var minDamage: Int = Int.MAX_VALUE,
+                    var maxDamage: Int = 0,
+                    var minMeleeEnergy: Int = Int.MAX_VALUE,
+                    val combatSpells: LinkedHashSet<String> = linkedSetOf(),
+                )
+                val attacksByMonster = mutableMapOf<Int, AttackSummary>()
+                runCatching {
+                    conn.prepareStatement(
+                        """
+                        SELECT monster_id,
+                               COALESCE(attack_type, 0) AS attack_type,
+                               COALESCE(accuracy_spell, 0) AS accuracy_spell,
+                               COALESCE(min_hit_cast_percent, 0) AS min_hit,
+                               COALESCE(max_hit_cast_level, 0) AS max_hit,
+                               COALESCE(energy, 0) AS atk_energy,
+                               COALESCE(hit_spell_id, 0) AS hit_spell_id
+                        FROM content.monster_attacks
+                        ORDER BY monster_id, slot_index
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                val mobId = rs.getInt("monster_id")
+                                val atkType = rs.getInt("attack_type")
+                                val accOrSpell = rs.getInt("accuracy_spell")
+                                val minHit = rs.getInt("min_hit")
+                                val maxHit = rs.getInt("max_hit")
+                                val atkEnergy = rs.getInt("atk_energy")
+                                val hitSpellId = rs.getInt("hit_spell_id")
+                                val summary = attacksByMonster.getOrPut(mobId) { AttackSummary() }
+                                when (atkType) {
+                                    1 -> { // Melee
+                                        if (accOrSpell > summary.bestAccuracy) summary.bestAccuracy = accOrSpell
+                                        if (minHit > 0 && minHit < summary.minDamage) summary.minDamage = minHit
+                                        if (maxHit > summary.maxDamage) summary.maxDamage = maxHit
+                                        if (atkEnergy > 0 && atkEnergy < summary.minMeleeEnergy) summary.minMeleeEnergy = atkEnergy
+                                    }
+                                    2 -> { // In-round combat spell
+                                        if (accOrSpell > 0) {
+                                            summary.combatSpells.add(resolveSpellName(accOrSpell))
+                                        }
+                                    }
+                                }
+                                if (hitSpellId > 0) {
+                                    summary.combatSpells.add("${resolveSpellName(hitSpellId)}::on-hit")
+                                }
+                            }
+                        }
+                    }
+                }.onFailure { ex -> logger.warn("Failed to load content.monster_attacks for Almanac", ex) }
+
+                // Load off-round monster spells from content.monster_spells
+                val offRoundSpellsByMonster = mutableMapOf<Int, LinkedHashSet<String>>()
+                runCatching {
+                    conn.prepareStatement(
+                        """
+                        SELECT monster_id,
+                               COALESCE(spell_id, 0) AS spell_id,
+                               COALESCE(cast_percent, 0) AS cast_percent
+                        FROM content.monster_spells
+                        ORDER BY monster_id, slot_index
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                val mobId = rs.getInt("monster_id")
+                                val spellId = rs.getInt("spell_id")
+                                val castPct = rs.getInt("cast_percent")
+                                if (spellId > 0) {
+                                    val sName = resolveSpellName(spellId)
+                                    val entry = if (castPct > 0) "$sName::$castPct%" else sName
+                                    offRoundSpellsByMonster.getOrPut(mobId) { linkedSetOf() }.add(entry)
+                                }
+                            }
+                        }
+                    }
+                }.onFailure { ex -> logger.warn("Failed to load content.monster_spells for Almanac", ex) }
+
+                val result = mutableListOf<AlmanacMonsterSummary>()
                 conn.prepareStatement(
                     """
-                    SELECT id, name, COALESCE(hp, 20) AS hp, COALESCE(ac, 10) AS ac,
-                           COALESCE(exp, 50) AS exp, COALESCE(align, 1) AS align
+                    SELECT id, name,
+                           COALESCE(hit_points, 20) AS hit_points,
+                           COALESCE(ac, 10) AS ac,
+                           COALESCE(dr, 0) AS dr,
+                           COALESCE(mr, 0) AS mr,
+                           COALESCE(energy, 1000) AS energy,
+                           COALESCE(hp_regen, 0) AS hp_regen,
+                           COALESCE(follow, 0) AS follow_pct,
+                           COALESCE(undead, 0) AS undead,
+                           COALESCE(exp, 50) AS exp,
+                           COALESCE(alignment, 1) AS alignment,
+                           COALESCE(death_spell_id, 0) AS death_spell_id,
+                           COALESCE(create_spell_id, 0) AS create_spell_id,
+                           COALESCE(description, '') AS description
                     FROM content.monsters
                     ORDER BY id
                     """.trimIndent(),
@@ -347,24 +625,59 @@ class DefaultAlmanacService(
                         while (rs.next()) {
                             val id = rs.getInt("id")
                             val name = rs.getString("name")?.takeIf { it.isNotBlank() } ?: continue
-                            val hp = rs.getInt("hp").coerceAtLeast(1)
+                            val hp = rs.getInt("hit_points").coerceAtLeast(1)
                             val ac = rs.getInt("ac")
+                            val dr = rs.getInt("dr")
+                            val mr = rs.getInt("mr")
+                            val energy = rs.getInt("energy").coerceAtLeast(0)
+                            val hpRegen = rs.getInt("hp_regen")
+                            val followPct = rs.getInt("follow_pct")
+                            val undead = rs.getInt("undead") != 0
                             val exp = rs.getLong("exp").coerceAtLeast(0L)
-                            val align = rs.getInt("align")
+                            val align = rs.getInt("alignment")
+                            val deathSpellId = rs.getInt("death_spell_id")
+                            val createSpellId = rs.getInt("create_spell_id")
+                            val desc = rs.getString("description") ?: ""
+
                             val lower = name.lowercase()
                             val isBoss = isBossName(lower)
                             val isElite = !isBoss && isEliteName(lower)
                             val level = ((hp - BASE_MONSTER_HP) / HP_PER_LEVEL).coerceAtLeast(MIN_MONSTER_LEVEL)
+                            val atk = attacksByMonster[id]
+                            val minDmg = atk?.minDamage?.takeIf { it != Int.MAX_VALUE }
+                                ?: (BASE_MIN_DMG + level).coerceAtLeast(MIN_MONSTER_DAMAGE)
+                            val maxDmg = atk?.maxDamage?.takeIf { it > 0 }
+                                ?: (BASE_MAX_DMG + level * MAX_DMG_PER_LEVEL)
+                            val accuracy = atk?.bestAccuracy?.takeIf { it > 0 } ?: (45 + level * 4)
+                            val meleeCost = atk?.minMeleeEnergy?.takeIf { it != Int.MAX_VALUE && it > 0 }
+                            val swingsPerRound = if (energy > 0 && meleeCost != null) {
+                                (energy / meleeCost).coerceIn(1, 10)
+                            } else {
+                                1
+                            }
+
+                            val combatSpells = linkedSetOf<String>()
+                            if (atk != null) combatSpells.addAll(atk.combatSpells)
+
+                            val offRoundSpells = linkedSetOf<String>()
+                            offRoundSpellsByMonster[id]?.let { offRoundSpells.addAll(it) }
+                            if (deathSpellId > 0) {
+                                offRoundSpells.add("${resolveSpellName(deathSpellId)}::on-death")
+                            }
+                            if (createSpellId > 0) {
+                                offRoundSpells.add("${resolveSpellName(createSpellId)}::on-spawn")
+                            }
+
                             result.add(
                                 AlmanacMonsterSummary(
                                     entityId = id,
                                     name = name,
-                                    mobType = MobType.infer(name, DEFAULT_BIOME).displayName,
+                                    mobType = if (undead) "Undead" else MobType.infer(name, DEFAULT_BIOME).displayName,
                                     level = level,
                                     maxHp = hp,
                                     armorClass = ac,
-                                    minDamage = (BASE_MIN_DMG + level).coerceAtLeast(MIN_MONSTER_DAMAGE),
-                                    maxDamage = BASE_MAX_DMG + level * MAX_DMG_PER_LEVEL,
+                                    minDamage = minDmg,
+                                    maxDamage = maxDmg,
                                     expReward = exp,
                                     hostile = align == ALIGNMENT_HOSTILE || align == ALIGNMENT_HOSTILE_ALT,
                                     isBoss = isBoss,
@@ -372,13 +685,25 @@ class DefaultAlmanacService(
                                     mapNumber = DEFAULT_MAP_NUMBER,
                                     sampleRoomId = "",
                                     spawnRoomCount = 0,
+                                    damageResist = dr,
+                                    magicResist = mr,
+                                    accuracy = accuracy,
+                                    swingsPerRound = swingsPerRound,
+                                    hpRegen = hpRegen,
+                                    followPercent = followPct,
+                                    undead = undead,
+                                    combatSpells = combatSpells.toList(),
+                                    offRoundSpells = offRoundSpells.toList(),
+                                    description = desc,
                                 ),
                             )
                         }
                     }
                 }
+                result
             }
-            result
+        }.onFailure { ex ->
+            logger.warn("Failed to load content.monsters for Almanac", ex)
         }.getOrDefault(emptyList())
     }
 
@@ -437,6 +762,15 @@ class DefaultAlmanacService(
      * Checks whether [searchTerm] matches any of [fields] via case-insensitive substring,
      * multi-token match, or ordered character-subsequence fuzzy match.
      */
+    private fun matchesItemName(searchTerm: String, itemName: String): Boolean {
+        if (searchTerm.isBlank()) return true
+        val lowerQuery = searchTerm.trim().lowercase()
+        val lowerName = itemName.lowercase()
+        if (lowerName.contains(lowerQuery)) return true
+        val tokens = lowerQuery.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
+        return tokens.size > 1 && tokens.all { lowerName.contains(it) }
+    }
+
     internal fun matchesSearch(searchTerm: String, vararg fields: String): Boolean {
         if (searchTerm.isBlank()) return true
         val lowerQuery = searchTerm.trim().lowercase()
@@ -573,7 +907,12 @@ class DefaultAlmanacService(
         id = item.id.toString()
         category = AlmanacCategory.ITEMS.name
         name = item.name
-        subtitle = item.itemType
+        val subParts = mutableListOf(item.itemType)
+        if (item.weaponStyle.isNotEmpty()) subParts.add(item.weaponStyle)
+        if (item.armorType.isNotEmpty()) subParts.add(item.armorType)
+        if (item.twoHanded) subParts.add("2H")
+        if (item.wearSlot.isNotEmpty() && item.wearSlot != SLOT_NONE) subParts.add(item.wearSlot)
+        subtitle = subParts.joinToString(" • ")
         description = item.description
         level = item.level
         value = item.priceCopper
@@ -587,6 +926,32 @@ class DefaultAlmanacService(
         attributes["isRanged"] = item.isRanged.toString()
         attributes["isJunk"] = item.isJunk.toString()
         attributes["isLoyal"] = item.isLoyal.toString()
+        if (item.speed > 0) attributes["speed"] = item.speed.toString()
+        if (item.accuracy != 0) attributes["accuracy"] = item.accuracy.toString()
+        if (item.twoHanded) attributes["twoHanded"] = "true"
+        if (item.weaponStyle.isNotEmpty()) attributes["weaponStyle"] = item.weaponStyle
+        if (item.armorType.isNotEmpty()) attributes["armorType"] = item.armorType
+        if (item.canBackstab) attributes["canBackstab"] = "true"
+        if (item.isNotDroppable) attributes["isNotDroppable"] = "true"
+        if (item.maxUses > 0) attributes["maxUses"] = item.maxUses.toString()
+        if (item.lightBonus > 0) attributes["lightBonus"] = item.lightBonus.toString()
+        if (item.healAmount > 0) attributes["healAmount"] = item.healAmount.toString()
+        if (item.manaAmount > 0) attributes["manaAmount"] = item.manaAmount.toString()
+        if (item.curesPoison) attributes["curesPoison"] = "true"
+        if (item.teachesSpell.isNotEmpty()) attributes["teachesSpell"] = item.teachesSpell
+        if (item.statBonuses.isNotEmpty()) {
+            attributes["statBonuses"] = item.statBonuses.entries
+                .joinToString(", ") { (k, v) -> "$k ${if (v >= 0) "+$v" else "$v"}" }
+        }
+        if (item.allowedClasses.isNotEmpty()) {
+            attributes["allowedClasses"] = item.allowedClasses.joinToString(", ")
+        }
+        if (item.allowedRaces.isNotEmpty()) {
+            attributes["allowedRaces"] = item.allowedRaces.joinToString(", ")
+        }
+        if (item.maxRangeRooms > 0) attributes["maxRangeRooms"] = item.maxRangeRooms.toString()
+        if (item.ammoType.isNotEmpty()) attributes["ammoType"] = item.ammoType
+        if (item.containerCapacityWeight > 0) attributes["containerCapacity"] = item.containerCapacityWeight.toString()
     }
 
     private fun toRoomProto(room: AlmanacRoomSummary): AlmanacEntryProto = almanacEntryProto {
@@ -604,14 +969,19 @@ class DefaultAlmanacService(
         attributes["npcId"] = room.npcId.toString()
         attributes["exitCount"] = room.exitCount.toString()
         attributes["monsterCount"] = room.monsterCount.toString()
+        attributes["map_name"] = resolveMapDisplayName(room.mapNumber)
     }
 
     private fun toMonsterProto(mob: AlmanacMonsterSummary): AlmanacEntryProto = almanacEntryProto {
         id = mob.entityId.toString()
         category = AlmanacCategory.MONSTERS.name
         name = mob.name
-        subtitle = mob.mobType
-        description = "Level ${mob.level} ${mob.mobType} (${mob.maxHp} HP)"
+        val tags = mutableListOf(mob.mobType)
+        tags.add(if (mob.hostile) "Hostile" else "Peaceful")
+        if (mob.isBoss) tags.add("Boss") else if (mob.isElite) tags.add("Elite")
+        if (mob.undead && !mob.mobType.equals("Undead", ignoreCase = true)) tags.add("Undead")
+        subtitle = tags.joinToString(" • ")
+        description = mob.description.ifBlank { "Level ${mob.level} ${mob.mobType} (${mob.maxHp} HP)" }
         level = mob.level
         value = mob.expReward
         minDamage = mob.minDamage
@@ -619,11 +989,24 @@ class DefaultAlmanacService(
         armorClass = mob.armorClass
         mapNumber = mob.mapNumber
         attributes["maxHp"] = mob.maxHp.toString()
+        attributes["damageResist"] = mob.damageResist.toString()
+        attributes["magicResist"] = mob.magicResist.toString()
+        attributes["accuracy"] = mob.accuracy.toString()
+        attributes["swingsPerRound"] = mob.swingsPerRound.toString()
+        attributes["hpRegen"] = mob.hpRegen.toString()
+        attributes["followPercent"] = mob.followPercent.toString()
+        attributes["undead"] = mob.undead.toString()
         attributes["hostile"] = mob.hostile.toString()
         attributes["isBoss"] = mob.isBoss.toString()
         attributes["isElite"] = mob.isElite.toString()
         attributes["sampleRoomId"] = mob.sampleRoomId
         attributes["spawnRoomCount"] = mob.spawnRoomCount.toString()
+        if (mob.combatSpells.isNotEmpty()) {
+            attributes["combatSpells"] = mob.combatSpells.joinToString("|")
+        }
+        if (mob.offRoundSpells.isNotEmpty()) {
+            attributes["offRoundSpells"] = mob.offRoundSpells.joinToString("|")
+        }
     }
 
     private fun toSpellProto(spell: AlmanacSpellSummary): AlmanacEntryProto = almanacEntryProto {
@@ -651,6 +1034,7 @@ class DefaultAlmanacService(
     )
 
     companion object {
+        private val logger = LoggerFactory.getLogger(DefaultAlmanacService::class.java)
         private const val TENTHS_DIVISOR = 10
         private const val SLOT_NONE = "None"
         private const val STR_REQ_LEVEL_DIVISOR = 10
@@ -687,6 +1071,45 @@ class DefaultAlmanacService(
         private const val MIN_FUZZY_QUERY_LENGTH = 3
 
         private const val FILTER_HOSTILE = "hostile"
+        private const val FILTER_ROOM_MAP_GROUPS = "__maps__"
+
+        fun resolveMapDisplayName(mapNumber: Int): String = when (mapNumber) {
+            1 -> "Silvermere"
+            2 -> "Highlands & Mountains"
+            3 -> "Mossy Caverns"
+            4 -> "Tournament Arena"
+            5 -> "Shadowmere"
+            6 -> "Volcanic Crater"
+            7 -> "Stone Passages"
+            8 -> "Black Caves"
+            9 -> "Sewers"
+            10 -> "Frozen Caverns"
+            11 -> "Crimson Sanctum"
+            12 -> "Scorching Desert"
+            13 -> "Ancient Temple"
+            14 -> "Albion"
+            15 -> "Deep Passages"
+            16 -> "Tasloi Jungle"
+            17 -> "Wildlands"
+            else -> "Map $mapNumber"
+        }
+
+        private fun inferBiomeFromMapNumber(mapNumber: Int): String = when (mapNumber) {
+            1 -> "town"
+            2 -> "mountain"
+            3, 7, 8, 15 -> "cave"
+            4 -> "arena"
+            5 -> "shadowmere"
+            6 -> "volcanic"
+            9 -> "sewer"
+            10 -> "tundra"
+            11, 13 -> "dungeon"
+            12 -> "desert"
+            14 -> "city"
+            16 -> "forest"
+            17 -> "plains"
+            else -> "wilderness"
+        }
         private const val FILTER_PEACEFUL = "peaceful"
         private const val FILTER_BOSS = "boss"
         private const val FILTER_ELITE = "elite"

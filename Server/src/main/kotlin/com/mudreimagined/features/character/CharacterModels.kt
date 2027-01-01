@@ -168,7 +168,7 @@ class PlayerCharacter(
     var roomId: String = "1/2140",
     var deathRoomId: String = "1/2140",
     var appearance: CharacterAppearance = CharacterAppearance(),
-    var accountId: Int? = null,
+    var accountId: UUID? = null,
     var persistedPlayerId: UUID? = null,
     var realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
     var realmName: String = DEFAULT_REALM_NAME,

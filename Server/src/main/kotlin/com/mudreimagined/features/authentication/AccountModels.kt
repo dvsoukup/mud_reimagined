@@ -7,7 +7,7 @@ import java.util.UUID
  * Core player account entity backing email login, 2FA, and up to 20 characters.
  */
 data class Account(
-    val id: Int,
+    val id: UUID,
     val email: String,
     val passwordHash: String,
     val displayName: String = "",
@@ -42,7 +42,7 @@ data class TwoFactorSetup(
  */
 data class AccountSession(
     val id: Int,
-    val accountId: Int,
+    val accountId: UUID,
     val playerId: UUID?,
     val sessionToken: String,
     val ipAddress: String?,
@@ -56,7 +56,7 @@ data class AccountSession(
  */
 data class AccountCharacterSummary(
     val playerId: UUID,
-    val accountId: Int,
+    val accountId: UUID,
     val firstName: String,
     val lastName: String,
     val raceId: Int,

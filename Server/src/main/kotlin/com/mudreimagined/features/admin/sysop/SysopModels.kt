@@ -1,5 +1,7 @@
 package com.mudreimagined.features.admin.sysop
 
+import java.util.UUID
+
 /**
  * Hierarchical administrative privilege levels for F-022 Sysop & World Tools.
  *
@@ -77,7 +79,7 @@ data class SysopAuditEntry(
     val timestampEpochMs: Long = System.currentTimeMillis(),
     val actorSessionId: String,
     val actorName: String,
-    val actorAccountId: Int? = null,
+    val actorAccountId: UUID? = null,
     val actorRole: SysopRole,
     val command: String,
     val arguments: String,

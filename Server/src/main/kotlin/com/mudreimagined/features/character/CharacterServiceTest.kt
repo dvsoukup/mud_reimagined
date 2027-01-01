@@ -48,7 +48,7 @@ class CharacterServiceTest {
         private const val EXPECTED_CHARACTER_STATE_EVENT = "character.state"
         private const val EVENT_TIMEOUT_MS = 2_000L
         private const val EXPECTED_INITIAL_RACE_COUNT = 11
-        private const val TEST_ACCOUNT_ID = 42
+        private val TEST_ACCOUNT_ID = UUID.fromString("00000000-0000-0000-0000-000000000042")
         private val PERSISTED_PLAYER_ID = UUID.fromString("00000000-0000-0000-0000-000000000700")
     }
 
@@ -60,7 +60,7 @@ class CharacterServiceTest {
 
         override fun findById(playerId: UUID, realmId: Int?, realmSchema: String?): PersistedPlayer? = createdPlayers.firstOrNull { it.id == playerId }
 
-        override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> =
+        override fun findByAccountId(accountId: UUID, realmId: Int?, realmSchema: String?): List<PersistedPlayer> =
             createdPlayers.filter { it.accountId == accountId }
 
         override fun createPlayer(player: PersistedPlayer, realmId: Int?, realmSchema: String?): Result<PersistedPlayer> {
@@ -494,7 +494,7 @@ class CharacterServiceTest {
             raceId = HUMAN_RACE_ID,
             classId = PALADIN_CLASS_ID,
             lawful = true,
-            accountId = 42,
+            accountId = TEST_ACCOUNT_ID,
         )
         val playerId = created.persistedPlayerId!!
 
@@ -519,7 +519,7 @@ class CharacterServiceTest {
         service.removeSession(FIRST_SESSION_ID)
 
         // Reload the character on a fresh session and assert all state was persisted
-        val reloaded = service.loadExistingCharacter("session-relogin", accountId = 42, playerId = playerId).getOrThrow()
+        val reloaded = service.loadExistingCharacter("session-relogin", accountId = TEST_ACCOUNT_ID, playerId = playerId).getOrThrow()
         assertEquals("2/415", reloaded.roomId)
         assertEquals(1_250L, reloaded.experience)
         assertEquals(4, reloaded.kills)
@@ -541,7 +541,7 @@ class CharacterServiceTest {
             raceId = HUMAN_RACE_ID,
             classId = PALADIN_CLASS_ID,
             lawful = true,
-            accountId = 42,
+            accountId = TEST_ACCOUNT_ID,
         )
         val playerId = created.persistedPlayerId!!
 

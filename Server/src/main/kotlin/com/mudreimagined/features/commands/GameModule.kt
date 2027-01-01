@@ -3,16 +3,16 @@ package com.mudreimagined.features.commands
 import com.mudreimagined.features.character.CharacterCatalogRepository
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.character.DefaultCharacterService
-import com.mudreimagined.features.character.InMemoryCharacterCatalogRepository
 import com.mudreimagined.features.character.PlayerRepository
+import com.mudreimagined.features.character.PostgresCharacterCatalogRepository
 import com.mudreimagined.features.character.PostgresPlayerRepository
 import com.mudreimagined.features.character.RealmLogoutService
 import com.mudreimagined.features.chat.ChatService
 import com.mudreimagined.features.combat.CombatService
 import com.mudreimagined.features.combat.CorpseRepository
 import com.mudreimagined.features.combat.CorpseService
-import com.mudreimagined.features.combat.InMemoryCorpseRepository
 import com.mudreimagined.features.combat.InterleavedRoundScheduler
+import com.mudreimagined.features.combat.PostgresCorpseRepository
 import com.mudreimagined.features.items.ContainerService
 import com.mudreimagined.features.items.DefaultContainerService
 import com.mudreimagined.features.items.ItemCatalogRepository
@@ -34,7 +34,7 @@ val gameEngineModule = module {
     single<ContainerService> { DefaultContainerService() }
     single { RoomGroundRepository(get()) }
     single<SpellCatalogRepository> { PostgresSpellCatalogRepository(get()) }
-    single<CharacterCatalogRepository> { InMemoryCharacterCatalogRepository() }
+    single<CharacterCatalogRepository> { PostgresCharacterCatalogRepository(get()) }
     single<PlayerRepository> { PostgresPlayerRepository(get(), getOrNull()) }
     single<MessageCatalogRepository> { PostgresMessageCatalogRepository(get()) }
 
@@ -44,7 +44,7 @@ val gameEngineModule = module {
     single { MonsterService(get(), get(), get(), get()) }
     single { MonsterAiService(get(), get(), get(), get(), get(), get(), get(), get()) }
     single { SpellService(get(), get(), get(), get(), get(), get(), getOrNull()) }
-    single<CorpseRepository> { InMemoryCorpseRepository() }
+    single<CorpseRepository> { PostgresCorpseRepository(get(), get(), getOrNull()) }
     single { InterleavedRoundScheduler() }
     single { CorpseService(get(), get(), get(), get(), realmRulesetService = getOrNull()) }
     single {

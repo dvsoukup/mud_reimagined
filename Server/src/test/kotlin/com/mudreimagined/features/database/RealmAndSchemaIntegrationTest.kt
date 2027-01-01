@@ -273,7 +273,7 @@ class RealmAndSchemaIntegrationTest {
                     }
                 }
                 conn.prepareStatement("DELETE FROM global.accounts WHERE id = ?").use { stmt ->
-                    stmt.setInt(1, account.id)
+                    stmt.setObject(1, account.id)
                     stmt.executeUpdate()
                 }
             }

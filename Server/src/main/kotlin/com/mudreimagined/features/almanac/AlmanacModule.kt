@@ -12,6 +12,7 @@ val almanacModule = module {
             worldRepository = get(),
             spellCatalog = get(),
             dataSourceProvider = getOrNull(),
+            characterCatalog = getOrNull(),
         )
     }
     single { AlmanacTransport(get(), get()) }

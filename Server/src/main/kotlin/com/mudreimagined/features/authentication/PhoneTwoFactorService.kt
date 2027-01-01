@@ -4,6 +4,7 @@ import org.slf4j.LoggerFactory
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -118,13 +119,13 @@ interface PhoneTwoFactorService {
      * Generates a fresh 6-digit code for [accountId], sends it to [normalizedPhone] via [SmsSender],
      * and returns a [PhoneChallengeReceipt].
      */
-    fun issueCode(accountId: Int, normalizedPhone: String): PhoneChallengeReceipt
+    fun issueCode(accountId: UUID, normalizedPhone: String): PhoneChallengeReceipt
 
     /**
      * Verifies [submittedCode] against the active pending challenge for [accountId],
      * consuming the code on success and enforcing expiry and attempt caps.
      */
-    fun verifyCode(accountId: Int, submittedCode: String): Result<Unit>
+    fun verifyCode(accountId: UUID, submittedCode: String): Result<Unit>
 
     companion object {
         const val CODE_LENGTH = 6
@@ -148,9 +149,9 @@ class DefaultPhoneTwoFactorService(
     )
 
     private val random = SecureRandom()
-    private val activeChallenges = ConcurrentHashMap<Int, PendingPhoneCode>()
+    private val activeChallenges = ConcurrentHashMap<UUID, PendingPhoneCode>()
 
-    override fun issueCode(accountId: Int, normalizedPhone: String): PhoneChallengeReceipt {
+    override fun issueCode(accountId: UUID, normalizedPhone: String): PhoneChallengeReceipt {
         val codeInt = random.nextInt(CODE_MODULUS)
         val code = codeInt.toString().padStart(PhoneTwoFactorService.CODE_LENGTH, '0')
         val expiresAt = clock.instant().plusSeconds(PhoneTwoFactorService.CODE_TTL_SECONDS)
@@ -168,7 +169,7 @@ class DefaultPhoneTwoFactorService(
         )
     }
 
-    override fun verifyCode(accountId: Int, submittedCode: String): Result<Unit> {
+    override fun verifyCode(accountId: UUID, submittedCode: String): Result<Unit> {
         val trimmed = submittedCode.trim()
         if (trimmed.length != PhoneTwoFactorService.CODE_LENGTH || !trimmed.all { it.isDigit() }) {
             return Result.failure(

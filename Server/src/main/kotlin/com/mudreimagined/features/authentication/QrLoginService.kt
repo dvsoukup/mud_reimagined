@@ -26,7 +26,7 @@ data class QrLoginChallenge(
     val createdAt: Instant,
     val expiresAt: Instant,
     val status: QrChallengeStatus,
-    val approvedAccountId: Int? = null,
+    val approvedAccountId: UUID? = null,
     val session: AccountSession? = null,
 )
 
@@ -52,7 +52,7 @@ interface QrLoginService {
      */
     fun approveQrChallenge(
         token: String,
-        accountId: Int,
+        accountId: UUID,
         ipAddress: String? = null,
     ): Result<QrLoginChallenge>
 
@@ -99,7 +99,7 @@ class DefaultQrLoginService(
 
     override fun approveQrChallenge(
         token: String,
-        accountId: Int,
+        accountId: UUID,
         ipAddress: String?,
     ): Result<QrLoginChallenge> {
         val current = challenges[token]

@@ -48,7 +48,7 @@ data class PlayerRuntimeStateUpdate(
 
 data class PersistedPlayer(
     val id: UUID,
-    val accountId: Int,
+    val accountId: UUID,
     val firstName: String,
     val lastName: String,
     val raceId: Int,
@@ -85,7 +85,7 @@ data class PersistedPlayer(
 
 interface PlayerRepository {
     fun findById(playerId: UUID, realmId: Int? = null, realmSchema: String? = null): PersistedPlayer?
-    fun findByAccountId(accountId: Int, realmId: Int? = null, realmSchema: String? = null): List<PersistedPlayer>
+    fun findByAccountId(accountId: UUID, realmId: Int? = null, realmSchema: String? = null): List<PersistedPlayer>
     fun createPlayer(player: PersistedPlayer, realmId: Int? = null, realmSchema: String? = null): Result<PersistedPlayer>
     fun savePlayerRuntimeState(update: PlayerRuntimeStateUpdate, realmSchema: String? = null) {}
     fun upsertSetting(playerId: UUID, key: String, value: String, valueType: String = "string", realmSchema: String? = null)
@@ -132,7 +132,7 @@ class PostgresPlayerRepository(
         }
     }
 
-    override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> {
+    override fun findByAccountId(accountId: UUID, realmId: Int?, realmSchema: String?): List<PersistedPlayer> {
         val schemas = when {
             !realmSchema.isNullOrBlank() -> listOf(validateExplicitSchema(realmSchema))
             realmId != null -> listOf(resolveForRealm(realmId))
@@ -143,7 +143,7 @@ class PostgresPlayerRepository(
             for (schema in schemas) {
                 val ids = mutableListOf<UUID>()
                 conn.prepareStatement("SELECT id FROM $schema.players WHERE account_id = ? ORDER BY id").use { stmt ->
-                    stmt.setInt(1, accountId)
+                    stmt.setObject(1, accountId)
                     stmt.executeQuery().use { rs ->
                         while (rs.next()) ids.add(rs.getObject("id", UUID::class.java))
                     }
@@ -173,7 +173,7 @@ class PostgresPlayerRepository(
                     """.trimIndent()
 
                     val newId = conn.prepareStatement(insertCore).use { stmt ->
-                        stmt.setInt(1, player.accountId)
+                        stmt.setObject(1, player.accountId)
                         stmt.setString(2, player.firstName)
                         stmt.setString(3, player.lastName)
                         stmt.setInt(4, player.raceId)
@@ -605,7 +605,7 @@ class PostgresPlayerRepository(
                 if (!rs.next()) return null
                 core = PersistedPlayer(
                     id = rs.getObject("id", UUID::class.java),
-                    accountId = rs.getInt("account_id"),
+                    accountId = rs.getObject("account_id", UUID::class.java),
                     firstName = rs.getString("first_name") ?: "",
                     lastName = rs.getString("last_name") ?: "",
                     raceId = rs.getInt("race_id"),

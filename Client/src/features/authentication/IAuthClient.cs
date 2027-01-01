@@ -26,7 +26,7 @@ public sealed record QrChallengeInfo(
     QrChallengeStatus Status,
     string ExpiresAt,
     string? SessionToken = null,
-    int? AccountId = null,
+    string? AccountId = null,
     string? ErrorMessage = null);
 
 /// <summary>
@@ -386,8 +386,8 @@ public sealed class AuthClient : IAuthClient
         string statusStr = root.TryGetProperty("status", out var statusProp) ? statusProp.GetString() ?? string.Empty : string.Empty;
         string expiresAt = root.TryGetProperty("expiresAt", out var expProp) ? expProp.GetString() ?? string.Empty : string.Empty;
         string? sessionToken = root.TryGetProperty("sessionToken", out var sessProp) ? sessProp.GetString() : null;
-        int? accountId = root.TryGetProperty("accountId", out var accProp) && accProp.ValueKind == JsonValueKind.Number
-            ? accProp.GetInt32()
+        string? accountId = root.TryGetProperty("accountId", out var accProp) && accProp.ValueKind == JsonValueKind.String
+            ? accProp.GetString()
             : null;
 
         var status = statusStr.ToUpperInvariant() switch

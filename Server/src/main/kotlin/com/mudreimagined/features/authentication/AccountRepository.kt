@@ -22,18 +22,18 @@ interface AccountRepository {
         phone2faEnabled: Boolean = false,
     ): Account
 
-    fun findById(accountId: Int): Account?
+    fun findById(accountId: UUID): Account?
     fun findByEmail(email: String): Account?
-    fun updateLastLogin(accountId: Int, ipAddress: String?)
-    fun updateTwoFactorSecret(accountId: Int, secret: String?, enabled: Boolean)
-    fun markPhoneVerified(accountId: Int)
-    fun countCharacters(accountId: Int): Int
-    fun listCharacters(accountId: Int): List<AccountCharacterSummary>
-    fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession
-    fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession>
+    fun updateLastLogin(accountId: UUID, ipAddress: String?)
+    fun updateTwoFactorSecret(accountId: UUID, secret: String?, enabled: Boolean)
+    fun markPhoneVerified(accountId: UUID)
+    fun countCharacters(accountId: UUID): Int
+    fun listCharacters(accountId: UUID): List<AccountCharacterSummary>
+    fun createSession(accountId: UUID, sessionToken: String, ipAddress: String?): AccountSession
+    fun enterRealm(sessionToken: String, accountId: UUID, playerId: UUID): Result<AccountSession>
     fun leaveRealm(sessionToken: String)
     fun disconnectSession(sessionToken: String)
-    fun findActiveRealmSession(accountId: Int): AccountSession?
+    fun findActiveRealmSession(accountId: UUID): AccountSession?
     fun findActiveSessionByPlayerId(playerId: UUID): AccountSession?
     fun findSessionByToken(sessionToken: String): AccountSession?
 }
@@ -53,7 +53,7 @@ class PostgresAccountRepository(
     )
 
     // In-memory metadata overlay for fields not yet present on legacy global.accounts tables.
-    private val securityMetadataByAccountId = ConcurrentHashMap<Int, AccountSecurityMetadata>()
+    private val securityMetadataByAccountId = ConcurrentHashMap<UUID, AccountSecurityMetadata>()
 
     override fun createAccount(
         email: String,
@@ -86,7 +86,7 @@ class PostgresAccountRepository(
         }
     }
 
-    override fun findById(accountId: Int): Account? {
+    override fun findById(accountId: UUID): Account? {
         val sql = """
             SELECT id, email, password_hash, phone_number, phone_verified, phone_2fa_enabled,
                    status, is_sysop, last_known_ip, created_at, updated_at, last_login_at
@@ -95,7 +95,7 @@ class PostgresAccountRepository(
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, accountId)
+                stmt.setObject(1, accountId)
                 stmt.executeQuery().use { rs ->
                     return if (rs.next()) mapAccount(rs) else null
                 }
@@ -120,7 +120,7 @@ class PostgresAccountRepository(
         }
     }
 
-    override fun updateLastLogin(accountId: Int, ipAddress: String?) {
+    override fun updateLastLogin(accountId: UUID, ipAddress: String?) {
         val sql = """
             UPDATE global.accounts
             SET last_login_at = now(), last_known_ip = COALESCE(?, last_known_ip), updated_at = now()
@@ -129,13 +129,13 @@ class PostgresAccountRepository(
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
                 if (ipAddress != null) stmt.setString(1, ipAddress) else stmt.setNull(1, Types.VARCHAR)
-                stmt.setInt(2, accountId)
+                stmt.setObject(2, accountId)
                 stmt.executeUpdate()
             }
         }
     }
 
-    override fun updateTwoFactorSecret(accountId: Int, secret: String?, enabled: Boolean) {
+    override fun updateTwoFactorSecret(accountId: UUID, secret: String?, enabled: Boolean) {
         securityMetadataByAccountId.compute(accountId) { _, existing ->
             (existing ?: AccountSecurityMetadata()).copy(
                 totpSecret = secret,
@@ -144,7 +144,7 @@ class PostgresAccountRepository(
         }
     }
 
-    override fun markPhoneVerified(accountId: Int) {
+    override fun markPhoneVerified(accountId: UUID) {
         val sql = """
             UPDATE global.accounts
             SET phone_verified = true, updated_at = now()
@@ -152,17 +152,17 @@ class PostgresAccountRepository(
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, accountId)
+                stmt.setObject(1, accountId)
                 stmt.executeUpdate()
             }
         }
     }
 
-    override fun countCharacters(accountId: Int): Int {
+    override fun countCharacters(accountId: UUID): Int {
         val sql = "SELECT count(*) FROM global.player_realms WHERE account_id = ?"
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, accountId)
+                stmt.setObject(1, accountId)
                 stmt.executeQuery().use { rs ->
                     rs.next()
                     return rs.getInt(1)
@@ -171,7 +171,7 @@ class PostgresAccountRepository(
         }
     }
 
-    override fun listCharacters(accountId: Int): List<AccountCharacterSummary> {
+    override fun listCharacters(accountId: UUID): List<AccountCharacterSummary> {
         val result = mutableListOf<AccountCharacterSummary>()
         dataSourceProvider.getConnection().use { conn ->
             val realms = mutableListOf<Triple<Int, String, String>>()
@@ -205,13 +205,13 @@ class PostgresAccountRepository(
                     ORDER BY p.id
                 """.trimIndent()
                 conn.prepareStatement(sql).use { stmt ->
-                    stmt.setInt(1, accountId)
+                    stmt.setObject(1, accountId)
                     stmt.executeQuery().use { rs ->
                         while (rs.next()) {
                             result.add(
                                 AccountCharacterSummary(
                                     playerId = rs.getObject("id", UUID::class.java),
-                                    accountId = rs.getInt("account_id"),
+                                    accountId = rs.getObject("account_id", UUID::class.java),
                                     firstName = rs.getString("first_name") ?: "",
                                     lastName = rs.getString("last_name") ?: "",
                                     raceId = rs.getInt("race_id"),
@@ -231,7 +231,7 @@ class PostgresAccountRepository(
         return result
     }
 
-    override fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession {
+    override fun createSession(accountId: UUID, sessionToken: String, ipAddress: String?): AccountSession {
         val sql = """
             INSERT INTO global.account_sessions (account_id, session_token, ip_address)
             VALUES (?, ?, ?)
@@ -239,7 +239,7 @@ class PostgresAccountRepository(
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, accountId)
+                stmt.setObject(1, accountId)
                 stmt.setString(2, sessionToken)
                 if (ipAddress != null) stmt.setString(3, ipAddress) else stmt.setNull(3, Types.VARCHAR)
                 stmt.executeQuery().use { rs ->
@@ -250,7 +250,7 @@ class PostgresAccountRepository(
         }
     }
 
-    override fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession> {
+    override fun enterRealm(sessionToken: String, accountId: UUID, playerId: UUID): Result<AccountSession> {
         val sql = """
             UPDATE global.account_sessions
             SET player_id = ?, last_activity_at = now()
@@ -262,7 +262,7 @@ class PostgresAccountRepository(
                 conn.prepareStatement(sql).use { stmt ->
                     stmt.setObject(1, playerId)
                     stmt.setString(2, sessionToken)
-                    stmt.setInt(3, accountId)
+                    stmt.setObject(3, accountId)
                     stmt.executeQuery().use { rs ->
                         if (rs.next()) {
                             Result.success(mapSession(rs))
@@ -313,7 +313,7 @@ class PostgresAccountRepository(
         }
     }
 
-    override fun findActiveRealmSession(accountId: Int): AccountSession? {
+    override fun findActiveRealmSession(accountId: UUID): AccountSession? {
         val sql = """
             SELECT id, account_id, player_id, session_token, ip_address, connected_at, last_activity_at, disconnected_at
             FROM global.account_sessions
@@ -321,7 +321,7 @@ class PostgresAccountRepository(
         """.trimIndent()
         dataSourceProvider.getConnection().use { conn ->
             conn.prepareStatement(sql).use { stmt ->
-                stmt.setInt(1, accountId)
+                stmt.setObject(1, accountId)
                 stmt.executeQuery().use { rs ->
                     return if (rs.next()) mapSession(rs) else null
                 }
@@ -363,7 +363,7 @@ class PostgresAccountRepository(
     }
 
     private fun mapAccount(rs: ResultSet): Account {
-        val id = rs.getInt("id")
+        val id = rs.getObject("id", UUID::class.java)
         val metadata = securityMetadataByAccountId[id]
         return Account(
             id = id,
@@ -388,7 +388,7 @@ class PostgresAccountRepository(
         val pid = rs.getObject("player_id", UUID::class.java)
         return AccountSession(
             id = rs.getInt("id"),
-            accountId = rs.getInt("account_id"),
+            accountId = rs.getObject("account_id", UUID::class.java),
             playerId = pid,
             sessionToken = rs.getString("session_token"),
             ipAddress = rs.getString("ip_address"),
@@ -410,11 +410,10 @@ class PostgresAccountRepository(
  * Enforces unique case-insensitive emails, character ownership, and the single active realm character rule.
  */
 class InMemoryAccountRepository : AccountRepository {
-    private val nextAccountId = AtomicInteger(1)
     private val nextSessionId = AtomicInteger(1)
-    private val accountsById = ConcurrentHashMap<Int, Account>()
+    private val accountsById = ConcurrentHashMap<UUID, Account>()
     private val sessionsByToken = ConcurrentHashMap<String, AccountSession>()
-    private val charactersByAccountId = ConcurrentHashMap<Int, MutableList<AccountCharacterSummary>>()
+    private val charactersByAccountId = ConcurrentHashMap<UUID, MutableList<AccountCharacterSummary>>()
 
     /**
      * Registers a character summary under an account for offline development and unit testing.
@@ -428,7 +427,7 @@ class InMemoryAccountRepository : AccountRepository {
     /**
      * Updates an account's status (e.g. "suspended", "banned") for testing or moderation flows.
      */
-    fun updateAccountStatus(accountId: Int, status: String) {
+    fun updateAccountStatus(accountId: UUID, status: String) {
         accountsById.computeIfPresent(accountId) { _, existing ->
             existing.copy(status = status, updatedAt = Instant.now())
         }
@@ -449,7 +448,7 @@ class InMemoryAccountRepository : AccountRepository {
             }
             val now = Instant.now()
             val account = Account(
-                id = nextAccountId.getAndIncrement(),
+                id = UUID.randomUUID(),
                 email = normalized,
                 passwordHash = passwordHash,
                 displayName = displayName,
@@ -465,12 +464,12 @@ class InMemoryAccountRepository : AccountRepository {
         }
     }
 
-    override fun findById(accountId: Int): Account? = accountsById[accountId]
+    override fun findById(accountId: UUID): Account? = accountsById[accountId]
 
     override fun findByEmail(email: String): Account? =
         accountsById.values.firstOrNull { it.email.equals(email.trim(), ignoreCase = true) }
 
-    override fun updateLastLogin(accountId: Int, ipAddress: String?) {
+    override fun updateLastLogin(accountId: UUID, ipAddress: String?) {
         accountsById.computeIfPresent(accountId) { _, existing ->
             val now = Instant.now()
             existing.copy(
@@ -481,7 +480,7 @@ class InMemoryAccountRepository : AccountRepository {
         }
     }
 
-    override fun updateTwoFactorSecret(accountId: Int, secret: String?, enabled: Boolean) {
+    override fun updateTwoFactorSecret(accountId: UUID, secret: String?, enabled: Boolean) {
         accountsById.computeIfPresent(accountId) { _, existing ->
             existing.copy(
                 totpSecret = secret,
@@ -491,7 +490,7 @@ class InMemoryAccountRepository : AccountRepository {
         }
     }
 
-    override fun markPhoneVerified(accountId: Int) {
+    override fun markPhoneVerified(accountId: UUID) {
         accountsById.computeIfPresent(accountId) { _, existing ->
             existing.copy(
                 phoneVerified = true,
@@ -500,13 +499,13 @@ class InMemoryAccountRepository : AccountRepository {
         }
     }
 
-    override fun countCharacters(accountId: Int): Int =
+    override fun countCharacters(accountId: UUID): Int =
         charactersByAccountId[accountId]?.size ?: 0
 
-    override fun listCharacters(accountId: Int): List<AccountCharacterSummary> =
+    override fun listCharacters(accountId: UUID): List<AccountCharacterSummary> =
         charactersByAccountId[accountId]?.toList() ?: emptyList()
 
-    override fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession {
+    override fun createSession(accountId: UUID, sessionToken: String, ipAddress: String?): AccountSession {
         val now = Instant.now()
         val session = AccountSession(
             id = nextSessionId.getAndIncrement(),
@@ -522,7 +521,7 @@ class InMemoryAccountRepository : AccountRepository {
         return session
     }
 
-    override fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession> {
+    override fun enterRealm(sessionToken: String, accountId: UUID, playerId: UUID): Result<AccountSession> {
         synchronized(sessionsByToken) {
             val session = sessionsByToken[sessionToken]
             if (session == null || session.accountId != accountId || session.disconnectedAt != null) {
@@ -571,7 +570,7 @@ class InMemoryAccountRepository : AccountRepository {
         }
     }
 
-    override fun findActiveRealmSession(accountId: Int): AccountSession? =
+    override fun findActiveRealmSession(accountId: UUID): AccountSession? =
         sessionsByToken.values.firstOrNull {
             it.accountId == accountId && it.disconnectedAt == null && it.playerId != null
         }

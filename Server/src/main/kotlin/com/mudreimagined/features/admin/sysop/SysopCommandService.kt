@@ -39,6 +39,7 @@ import com.mudreimagined.shared.bus.MessageBus
 import com.mudreimagined.shared.config.ServerConfig
 import java.time.Instant
 import java.util.ArrayDeque
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
@@ -78,7 +79,7 @@ class SysopCommandService(
     private val serverConfig: ServerConfig? = null,
 ) {
     private val moderationByPlayerName = ConcurrentHashMap<String, PlayerModerationState>()
-    private val bannedAccountIds = ConcurrentHashMap<Int, PlayerModerationState>()
+    private val bannedAccountIds = ConcurrentHashMap<UUID, PlayerModerationState>()
     private val arenaCombatModeFlag = AtomicBoolean(false)
 
     val isArenaCombatMode: Boolean get() = arenaCombatModeFlag.get()
@@ -190,7 +191,7 @@ class SysopCommandService(
     /**
      * Returns whether an account with [accountId] is currently banned.
      */
-    fun isAccountBanned(accountId: Int): Boolean =
+    fun isAccountBanned(accountId: UUID): Boolean =
         bannedAccountIds[accountId]?.isBanned == true
 
     /**
@@ -1302,7 +1303,7 @@ class SysopCommandService(
                 }
             }!!
 
-            val accountId = targetOnline?.accountId ?: parts[0].toIntOrNull()
+            val accountId = targetOnline?.accountId ?: runCatching { UUID.fromString(parts[0]) }.getOrNull()
             if (accountId != null) {
                 if (ban) {
                     bannedAccountIds[accountId] = updated

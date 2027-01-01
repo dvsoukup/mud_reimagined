@@ -55,7 +55,7 @@ interface AccountService {
      * @param accountId Account identifier.
      * @return [Result.success] with [TwoFactorSetup], or [Result.failure] if account not found.
      */
-    fun enableTwoFactor(accountId: Int): Result<TwoFactorSetup>
+    fun enableTwoFactor(accountId: UUID): Result<TwoFactorSetup>
 
     /**
      * Verifies a 6-digit TOTP [code] against the pending secret and activates 2FA on [accountId].
@@ -64,23 +64,23 @@ interface AccountService {
      * @param code 6-digit TOTP verification code from the user's authenticator app.
      * @return [Result.success] if activated, or [Result.failure] if setup is missing or code invalid.
      */
-    fun verifyAndActivateTwoFactor(accountId: Int, code: String): Result<Unit>
+    fun verifyAndActivateTwoFactor(accountId: UUID, code: String): Result<Unit>
 
     /**
      * Lists all characters belonging to [accountId].
      */
-    fun listCharacters(accountId: Int): List<AccountCharacterSummary>
+    fun listCharacters(accountId: UUID): List<AccountCharacterSummary>
 
     /**
      * Returns `true` if [accountId] has fewer than [MAX_CHARACTERS_PER_ACCOUNT] characters.
      */
-    fun canCreateCharacter(accountId: Int): Boolean
+    fun canCreateCharacter(accountId: UUID): Boolean
 
     /**
      * Binds [sessionToken] to [playerId] so the character enters the live realm,
      * strictly enforcing at most one active realm character per account.
      */
-    fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession>
+    fun enterRealm(sessionToken: String, accountId: UUID, playerId: UUID): Result<AccountSession>
 
     /**
      * Releases the active realm character bound to [sessionToken] while keeping the session open.
@@ -253,7 +253,7 @@ class DefaultAccountService(
         return Result.success(child)
     }
 
-    override fun enableTwoFactor(accountId: Int): Result<TwoFactorSetup> {
+    override fun enableTwoFactor(accountId: UUID): Result<TwoFactorSetup> {
         val account = accountRepository.findById(accountId)
             ?: return Result.failure(IllegalArgumentException("Account $accountId not found."))
         val secret = totpAuthenticator.generateSecret()
@@ -262,7 +262,7 @@ class DefaultAccountService(
         return Result.success(TwoFactorSetup(secret = secret, provisioningUri = uri))
     }
 
-    override fun verifyAndActivateTwoFactor(accountId: Int, code: String): Result<Unit> {
+    override fun verifyAndActivateTwoFactor(accountId: UUID, code: String): Result<Unit> {
         val account = accountRepository.findById(accountId)
             ?: return Result.failure(IllegalArgumentException("Account $accountId not found."))
         val secret = account.totpSecret
@@ -274,13 +274,13 @@ class DefaultAccountService(
         return Result.success(Unit)
     }
 
-    override fun listCharacters(accountId: Int): List<AccountCharacterSummary> =
+    override fun listCharacters(accountId: UUID): List<AccountCharacterSummary> =
         accountRepository.listCharacters(accountId)
 
-    override fun canCreateCharacter(accountId: Int): Boolean =
+    override fun canCreateCharacter(accountId: UUID): Boolean =
         accountRepository.countCharacters(accountId) < AccountService.MAX_CHARACTERS_PER_ACCOUNT
 
-    override fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession> {
+    override fun enterRealm(sessionToken: String, accountId: UUID, playerId: UUID): Result<AccountSession> {
         val existingForPlayer = accountRepository.findActiveSessionByPlayerId(playerId)
         if (existingForPlayer != null &&
             existingForPlayer.accountId == accountId &&

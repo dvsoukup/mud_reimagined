@@ -123,4 +123,28 @@ public sealed class ItemArtResolverTests
         Assert.Equal(expectedTier, tier);
         Assert.Equal(expectedHex, CharacterStatsPanel.EncumbranceTierColorHex(tier));
     }
+
+    [Fact]
+    public void IsRequirementMetEvaluatesStrengthClassRaceLevelAndAlignment()
+    {
+        var hero = new CharacterStateEvent
+        {
+            Strength = 60,
+            Level = 12,
+            ClassName = "Warrior",
+            RaceName = "Human",
+            AlignmentName = "Lawful Good",
+        };
+
+        Assert.True(ItemStackingHelper.IsRequirementMet("Strength 60", hero));
+        Assert.False(ItemStackingHelper.IsRequirementMet("Strength 65", hero));
+        Assert.True(ItemStackingHelper.IsRequirementMet("Class: Warrior, Priest, Mage", hero));
+        Assert.False(ItemStackingHelper.IsRequirementMet("Class: Mage, Priest", hero));
+        Assert.True(ItemStackingHelper.IsRequirementMet("Race: Human, Elf", hero));
+        Assert.False(ItemStackingHelper.IsRequirementMet("Race: Elf", hero));
+        Assert.True(ItemStackingHelper.IsRequirementMet("Level: 12", hero));
+        Assert.False(ItemStackingHelper.IsRequirementMet("Level: 15", hero));
+        Assert.True(ItemStackingHelper.IsRequirementMet("Alignment: Good", hero));
+        Assert.False(ItemStackingHelper.IsRequirementMet("Alignment: Evil", hero));
+    }
 }

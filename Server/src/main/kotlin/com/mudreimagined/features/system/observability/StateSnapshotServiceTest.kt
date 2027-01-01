@@ -37,7 +37,7 @@ class StateSnapshotServiceTest {
         val savedSettings = mutableListOf<Triple<UUID, String, String>>()
 
         override fun findById(playerId: UUID, realmId: Int?, realmSchema: String?): PersistedPlayer? = null
-        override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> = emptyList()
+        override fun findByAccountId(accountId: UUID, realmId: Int?, realmSchema: String?): List<PersistedPlayer> = emptyList()
         override fun createPlayer(player: PersistedPlayer, realmId: Int?, realmSchema: String?): Result<PersistedPlayer> =
             Result.failure(UnsupportedOperationException("Not used in snapshot test"))
 

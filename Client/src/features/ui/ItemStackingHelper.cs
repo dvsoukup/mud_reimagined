@@ -134,23 +134,73 @@ public static class ItemStackingHelper
     /// Converts a <see cref="GroundItemProto"/> into an <see cref="InventoryItemProto"/> for
     /// unified stat inspection and side-by-side comparison tooltips.
     /// </summary>
-    public static InventoryItemProto ToInventoryItemProto(GroundItemProto ground) => new()
+    public static InventoryItemProto ToInventoryItemProto(GroundItemProto ground)
     {
-        InstanceId = ground.InstanceId,
-        ItemId = ground.ItemId,
-        Name = ground.Name,
-        ItemType = ground.ItemType,
-        WornSlot = ground.WornSlot,
-        Weight = ground.Weight,
-        ArmorClass = ground.ArmorClass,
-        DamageResist = ground.DamageResist,
-        MinDamage = ground.MinDamage,
-        MaxDamage = ground.MaxDamage,
-        Equipped = false,
-        Description = ground.Description,
-        TwoHanded = ground.TwoHanded,
-        RemainingUses = ground.RemainingUses,
-        MaxUses = ground.MaxUses,
-        IsLit = ground.IsLit,
-    };
+        var proto = new InventoryItemProto
+        {
+            InstanceId = ground.InstanceId,
+            ItemId = ground.ItemId,
+            Name = ground.Name,
+            ItemType = ground.ItemType,
+            WornSlot = ground.WornSlot,
+            Weight = ground.Weight,
+            ArmorClass = ground.ArmorClass,
+            DamageResist = ground.DamageResist,
+            MinDamage = ground.MinDamage,
+            MaxDamage = ground.MaxDamage,
+            Equipped = false,
+            Description = ground.Description,
+            TwoHanded = ground.TwoHanded,
+            StrReq = ground.StrReq,
+            RemainingUses = ground.RemainingUses,
+            MaxUses = ground.MaxUses,
+            IsLit = ground.IsLit,
+        };
+        proto.Requirements.AddRange(ground.Requirements);
+        return proto;
+    }
+
+    /// <summary>
+    /// Evaluates whether a single requirement line (e.g. <c>"Strength 60"</c>, <c>"Class: Warrior, Priest"</c>,
+    /// <c>"Race: Elf"</c>, <c>"Level: 12"</c>, <c>"Alignment: Good"</c>) is satisfied by <paramref name="character"/>.
+    /// Returns <c>null</c> when character state is unavailable or the requirement format is unrecognized.
+    /// </summary>
+    public static bool? IsRequirementMet(string? requirement, CharacterStateEvent? character)
+    {
+        if (string.IsNullOrWhiteSpace(requirement) || character is null) return null;
+        string trimmed = requirement.Trim();
+
+        if (trimmed.StartsWith("Strength", StringComparison.OrdinalIgnoreCase))
+        {
+            string numPart = trimmed.Substring("Strength".Length).TrimStart(':', ' ');
+            if (int.TryParse(numPart, out int reqStr))
+                return character.Strength >= reqStr;
+        }
+        else if (trimmed.StartsWith("Level", StringComparison.OrdinalIgnoreCase))
+        {
+            string numPart = trimmed.Substring("Level".Length).TrimStart(':', ' ');
+            if (int.TryParse(numPart, out int reqLvl))
+                return character.Level >= reqLvl;
+        }
+        else if (trimmed.StartsWith("Class:", StringComparison.OrdinalIgnoreCase))
+        {
+            string listPart = trimmed.Substring("Class:".Length);
+            var allowed = listPart.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return allowed.Any(c => c.Equals(character.ClassName, StringComparison.OrdinalIgnoreCase));
+        }
+        else if (trimmed.StartsWith("Race:", StringComparison.OrdinalIgnoreCase))
+        {
+            string listPart = trimmed.Substring("Race:".Length);
+            var allowed = listPart.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return allowed.Any(r => r.Equals(character.RaceName, StringComparison.OrdinalIgnoreCase));
+        }
+        else if (trimmed.StartsWith("Alignment:", StringComparison.OrdinalIgnoreCase))
+        {
+            string reqAlign = trimmed.Substring("Alignment:".Length).Trim();
+            return !string.IsNullOrWhiteSpace(reqAlign) &&
+                   character.AlignmentName.Contains(reqAlign, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return null;
+    }
 }

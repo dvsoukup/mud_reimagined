@@ -114,14 +114,15 @@ class AlmanacServiceTest {
         assertTrue(substringPage.totalItems >= 3)
         assertTrue(substringPage.items.all { it.itemType == "Weapon" && it.name.contains("sword", ignoreCase = true) })
 
-        // Fuzzy subsequence match ("lswd" -> "iron longsword")
-        val fuzzyPage = service.searchItems(
+        // Multi-word token match on item name only (never matches descriptions)
+        val multiTokenPage = service.searchItems(
             AlmanacQuery(
                 category = AlmanacCategory.ITEMS,
-                query = "lswd",
+                query = "iron sword",
             ),
         )
-        assertTrue(fuzzyPage.items.any { it.name.equals("iron longsword", ignoreCase = true) })
+        assertTrue(multiTokenPage.items.any { it.name.equals("iron longsword", ignoreCase = true) })
+        assertTrue(multiTokenPage.items.all { it.name.contains("iron", ignoreCase = true) && it.name.contains("sword", ignoreCase = true) })
     }
 
     @Test

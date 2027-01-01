@@ -5,6 +5,7 @@ import com.mudreimagined.features.character.PlayerCharacter
 import com.mudreimagined.shared.config.ServerConfig
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -56,7 +57,7 @@ class SysopAuthorizationService(
     private val serverConfig: ServerConfig? = null,
 ) {
     private val rolesBySessionId = ConcurrentHashMap<String, SysopRole>()
-    private val rolesByAccountId = ConcurrentHashMap<Int, SysopRole>()
+    private val rolesByAccountId = ConcurrentHashMap<UUID, SysopRole>()
     private val rolesByPlayerName = ConcurrentHashMap<String, SysopRole>()
 
     /**
@@ -73,7 +74,7 @@ class SysopAuthorizationService(
     /**
      * Assigns [role] to a persisted [accountId].
      */
-    fun assignRoleToAccount(accountId: Int, role: SysopRole) {
+    fun assignRoleToAccount(accountId: UUID, role: SysopRole) {
         if (role == SysopRole.NONE) {
             rolesByAccountId.remove(accountId)
         } else {

@@ -115,6 +115,8 @@ class CorpseService(
             items = droppedItems.toMutableList(),
             copper = droppedCopper,
             passwordHash = defaultCorpsePasswordHashes[player.sessionId],
+            ownerPlayerId = player.persistedPlayerId,
+            realmSchema = player.realmSchema,
         )
         corpseRepository.save(corpse)
 
@@ -207,9 +209,15 @@ class CorpseService(
      * @param corpse Target [PlayerCorpse].
      * @return `true` if looting is permitted, `false` if blocked by PvE loot protection.
      */
-    fun canLootCorpse(looterSessionId: String, corpse: PlayerCorpse, realmId: Int? = null): Boolean {
+    fun canLootCorpse(
+        looterSessionId: String,
+        corpse: PlayerCorpse,
+        realmId: Int? = null,
+        looterPlayerId: java.util.UUID? = null,
+    ): Boolean {
         if (!corpse.isActive) return false
         if (looterSessionId == corpse.ownerSessionId) return true
+        if (looterPlayerId != null && corpse.ownerPlayerId != null && looterPlayerId == corpse.ownerPlayerId) return true
         if (looterSessionId in corpse.authorizedSessionIds) return true
         // When multi-realm ruleset service is wired (F-049.5), enforce the realm's corpse robbing toggle
         if (realmRulesetService != null && realmId != null) {
@@ -256,7 +264,7 @@ class CorpseService(
         if (!corpse.isActive || corpse.roomId != looter.roomId) {
             return CorpseLootResult.NotFound("That corpse is not in this room.")
         }
-        if (!canLootCorpse(looter.sessionId, corpse, looter.realmId)) {
+        if (!canLootCorpse(looter.sessionId, corpse, looter.realmId, looter.persistedPlayerId)) {
             return CorpseLootResult.Denied("Corpse loot protection prevents you from looting ${corpse.ownerName}'s corpse.")
         }
 
@@ -295,7 +303,7 @@ class CorpseService(
         if (!corpse.isActive || corpse.roomId != looter.roomId) {
             return CorpseLootResult.NotFound("That corpse is not in this room.")
         }
-        if (!canLootCorpse(looter.sessionId, corpse, looter.realmId)) {
+        if (!canLootCorpse(looter.sessionId, corpse, looter.realmId, looter.persistedPlayerId)) {
             return CorpseLootResult.Denied("Corpse loot protection prevents you from looting ${corpse.ownerName}'s corpse.")
         }
 
@@ -377,6 +385,7 @@ class CorpseService(
             }
         } else {
             val isOwnerOrAuthorized = player.sessionId == corpse.ownerSessionId ||
+                (player.persistedPlayerId != null && player.persistedPlayerId == corpse.ownerPlayerId) ||
                 player.sessionId in corpse.authorizedSessionIds
             if (!isOwnerOrAuthorized) {
                 return CorpseReclaimResult.Denied("You are not authorized to reclaim ${corpse.ownerName}'s corpse.")

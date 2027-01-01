@@ -95,7 +95,7 @@ class AuthenticationTransport(
                             socketToAccountSession[ctx.sessionId] = session
                             authLoginResponse {
                                 success = true
-                                accountId = account.id
+                                accountId = account.id.toString()
                                 sessionToken = session.sessionToken
                                 totpEnabled = account.totpEnabled
                             }
@@ -104,7 +104,7 @@ class AuthenticationTransport(
                             if (loginErr is PhoneTwoFactorRequiredException) {
                                 authLoginResponse {
                                     success = false
-                                    accountId = account.id
+                                    accountId = account.id.toString()
                                     phone2FaRequired = true
                                     maskedPhone = loginErr.maskedPhone
                                     devCodeHint = loginErr.devCodeHint.orEmpty()
@@ -113,7 +113,7 @@ class AuthenticationTransport(
                             } else {
                                 authLoginResponse {
                                     success = true
-                                    accountId = account.id
+                                    accountId = account.id.toString()
                                     totpEnabled = account.totpEnabled
                                 }
                             }
@@ -153,7 +153,7 @@ class AuthenticationTransport(
                     authLoginResponse {
                         success = true
                         sessionToken = session.sessionToken
-                        accountId = session.accountId
+                        accountId = session.accountId.toString()
                         characters.addAll(
                             chars.map { c ->
                                 accountCharacterSummaryProto {
@@ -206,7 +206,7 @@ class AuthenticationTransport(
                     authLoginResponse {
                         success = true
                         sessionToken = session.sessionToken
-                        accountId = session.accountId
+                        accountId = session.accountId.toString()
                         characters.addAll(
                             chars.map { c ->
                                 accountCharacterSummaryProto {
@@ -252,7 +252,7 @@ class AuthenticationTransport(
                     authLoginResponse {
                         success = true
                         sessionToken = session.sessionToken
-                        accountId = session.accountId
+                        accountId = session.accountId.toString()
                         characters.addAll(
                             chars.map { c ->
                                 accountCharacterSummaryProto {
@@ -525,7 +525,7 @@ class AuthenticationTransport(
             authLoginResponse {
                 success = true
                 sessionToken = boundSession.sessionToken
-                accountId = boundSession.accountId
+                accountId = boundSession.accountId.toString()
                 characters.addAll(
                     chars.map { c ->
                         accountCharacterSummaryProto {
@@ -591,7 +591,7 @@ class AuthenticationTransport(
                     onSuccess = { account ->
                         val json = buildString {
                             append("{")
-                            append("\"id\":${account.id},")
+                            append("\"id\":\"${escapeJson(account.id.toString())}\",")
                             append("\"email\":\"${escapeJson(account.email)}\",")
                             append("\"displayName\":\"${escapeJson(account.displayName)}\",")
                             append("\"status\":\"${escapeJson(account.status)}\"")
@@ -623,7 +623,7 @@ class AuthenticationTransport(
                         val json = buildString {
                             append("{")
                             append("\"sessionToken\":\"${escapeJson(session.sessionToken)}\",")
-                            append("\"accountId\":${session.accountId}")
+                            append("\"accountId\":\"${escapeJson(session.accountId.toString())}\"")
                             append("}")
                         }
                         call.respondText(json, ContentType.Application.Json, HttpStatusCode.OK)
@@ -729,7 +729,7 @@ class AuthenticationTransport(
                             append("\"expiresAt\":\"${escapeJson(challenge.expiresAt.toString())}\"")
                             challenge.session?.let { s ->
                                 append(",\"sessionToken\":\"${escapeJson(s.sessionToken)}\"")
-                                append(",\"accountId\":${s.accountId}")
+                                append(",\"accountId\":\"${escapeJson(s.accountId.toString())}\"")
                             }
                             append("}")
                         }
@@ -786,7 +786,7 @@ class AuthenticationTransport(
                         val json = buildString {
                             append("{")
                             append("\"sessionToken\":\"${escapeJson(updated.sessionToken)}\",")
-                            append("\"accountId\":${updated.accountId},")
+                            append("\"accountId\":\"${escapeJson(updated.accountId.toString())}\",")
                             append("\"playerId\":${updated.playerId?.let { "\"${escapeJson(it.toString())}\"" } ?: "null"}")
                             append("}")
                         }

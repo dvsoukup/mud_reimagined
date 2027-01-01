@@ -51,6 +51,7 @@ public partial class InventoryEquipmentPanel : Control
     private readonly IArtAssetRegistry? _art;
     private readonly List<InventoryItemProto> _inventory = new();
     private readonly List<GroundItemProto> _groundItems = new();
+    private CharacterStateEvent? _lastCharacterState;
     private long _groundCopper;
     private bool _hasInitialPosition;
 
@@ -364,6 +365,7 @@ public partial class InventoryEquipmentPanel : Control
     {
         if (state is null) return;
 
+        _lastCharacterState = state;
         _inventory.Clear();
         _inventory.AddRange(state.Inventory);
 
@@ -871,6 +873,28 @@ public partial class InventoryEquipmentPanel : Control
         sb.Append($"[color={badgeColor}]{MudColorPalette.EscapeBbcode(badgePrefix + slotLabel + twoHandTag + groundTag)}[/color]\n");
         sb.Append(FormatItemStatsLine(item));
 
+        var reqList = new List<string>(item.Requirements);
+        if (reqList.Count == 0 && item.StrReq > 0)
+        {
+            reqList.Add($"Strength {item.StrReq}");
+        }
+        if (reqList.Count > 0)
+        {
+            sb.Append($"\n[color={ObsidianGlassTokens.TextMainHex}][b]Required:[/b][/color]");
+            foreach (string req in reqList)
+            {
+                bool? met = ItemStackingHelper.IsRequirementMet(req, _lastCharacterState);
+                string textColor = met == false ? "#fda4af" : ObsidianGlassTokens.TextDimHex;
+                string mark = met switch
+                {
+                    true => " [color=#34d399][b]✓[/b][/color]",
+                    false => " [color=#f43f5e][b]✗[/b][/color]",
+                    _ => "",
+                };
+                sb.Append($"\n  [color={textColor}]• {MudColorPalette.EscapeBbcode(req)}[/color]{mark}");
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(item.Description))
         {
             sb.Append($"\n[color={ObsidianGlassTokens.TextDimHex}][i]{MudColorPalette.EscapeBbcode(item.Description)}[/i][/color]");
@@ -905,12 +929,11 @@ public partial class InventoryEquipmentPanel : Control
 
     private static string FormatItemStatsLine(InventoryItemProto item)
     {
-        var parts = new List<string>(6);
+        var parts = new List<string>(5);
         if (item.MaxDamage > 0) parts.Add($"DMG {item.MinDamage}-{item.MaxDamage}");
         if (item.Accuracy != 0) parts.Add($"ACC {(item.Accuracy > 0 ? "+" : "")}{item.Accuracy}");
         if (item.ArmorClass != 0) parts.Add($"AC {item.ArmorClass}");
         if (item.DamageResist != 0) parts.Add($"DR {item.DamageResist}");
-        if (item.StrReq > 0) parts.Add($"STR {item.StrReq}");
         parts.Add($"Wt {item.Weight}");
         return $"[color={ObsidianGlassTokens.AccentCyanHex}]{string.Join("  •  ", parts)}[/color]";
     }

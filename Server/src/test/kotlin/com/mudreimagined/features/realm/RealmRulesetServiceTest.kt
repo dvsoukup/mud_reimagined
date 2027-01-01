@@ -95,15 +95,16 @@ class RealmRulesetServiceTest {
     @Test
     fun `player realm assignment is immutable once assigned`() {
         val playerUuid = UUID.randomUUID()
-        val assigned = realmRepo.assignPlayerToRealm(playerId = playerUuid, accountId = 7, realmId = RealmCatalogRepository.REALM_ID_KHAZARAD)
+        val accountUuid = UUID.randomUUID()
+        val assigned = realmRepo.assignPlayerToRealm(playerId = playerUuid, accountId = accountUuid, realmId = RealmCatalogRepository.REALM_ID_KHAZARAD)
         assertTrue(assigned.isSuccess)
         assertEquals("Khazarad", realmRepo.findPlayerRealm(playerUuid)?.name)
 
         // Idempotent reassignment to same realm succeeds
-        assertTrue(realmRepo.assignPlayerToRealm(playerUuid, 7, RealmCatalogRepository.REALM_ID_KHAZARAD).isSuccess)
+        assertTrue(realmRepo.assignPlayerToRealm(playerUuid, accountUuid, RealmCatalogRepository.REALM_ID_KHAZARAD).isSuccess)
 
         // Attempt to switch realm is rejected
-        val switchAttempt = realmRepo.assignPlayerToRealm(playerUuid, 7, RealmCatalogRepository.REALM_ID_RHUDUAR)
+        val switchAttempt = realmRepo.assignPlayerToRealm(playerUuid, accountUuid, RealmCatalogRepository.REALM_ID_RHUDUAR)
         assertTrue(switchAttempt.isFailure)
     }
 
@@ -154,7 +155,7 @@ class RealmRulesetServiceTest {
         val fakePlayerRepo = object : PlayerRepository {
             private val store = linkedMapOf<UUID, PersistedPlayer>()
             override fun findById(playerId: UUID, realmId: Int?, realmSchema: String?): PersistedPlayer? = store[playerId]
-            override fun findByAccountId(accountId: Int, realmId: Int?, realmSchema: String?): List<PersistedPlayer> =
+            override fun findByAccountId(accountId: UUID, realmId: Int?, realmSchema: String?): List<PersistedPlayer> =
                 store.values.filter { it.accountId == accountId }
             override fun createPlayer(player: PersistedPlayer, realmId: Int?, realmSchema: String?): Result<PersistedPlayer> {
                 val saved = player.copy(id = UUID.randomUUID())
@@ -178,6 +179,9 @@ class RealmRulesetServiceTest {
             realmCatalog = realmRepo,
         )
 
+        val ownerAccountId = UUID.randomUUID()
+        val otherAccountId = UUID.randomUUID()
+
         // Rejects profane last name
         assertFailsWith<IllegalArgumentException> {
             charService.createOrReroll(
@@ -186,7 +190,7 @@ class RealmRulesetServiceTest {
                 raceId = 1,
                 classId = 1,
                 lawful = true,
-                accountId = 5,
+                accountId = ownerAccountId,
                 firstName = "Aldric",
                 lastName = "Fuckface",
                 realmId = RealmCatalogRepository.REALM_ID_KHAZARAD,
@@ -200,7 +204,7 @@ class RealmRulesetServiceTest {
             raceId = 1,
             classId = 1,
             lawful = true,
-            accountId = 5,
+            accountId = ownerAccountId,
             firstName = "Aldric",
             lastName = "Ironforge",
             realmId = RealmCatalogRepository.REALM_ID_KHAZARAD,
@@ -211,12 +215,12 @@ class RealmRulesetServiceTest {
         assertEquals("Khazarad", created.realmName)
 
         // Loading existing character restores name & permanent realm, and blocks wrong account
-        val loaded = charService.loadExistingCharacter("s2", accountId = 5, playerId = created.persistedPlayerId!!).getOrThrow()
+        val loaded = charService.loadExistingCharacter("s2", accountId = ownerAccountId, playerId = created.persistedPlayerId!!).getOrThrow()
         assertEquals("Aldric Ironforge", loaded.name)
         assertEquals(RealmCatalogRepository.REALM_ID_KHAZARAD, loaded.realmId)
         assertEquals("Khazarad", loaded.realmName)
 
-        val wrongAccount = charService.loadExistingCharacter("s3", accountId = 999, playerId = created.persistedPlayerId!!)
+        val wrongAccount = charService.loadExistingCharacter("s3", accountId = otherAccountId, playerId = created.persistedPlayerId!!)
         assertTrue(wrongAccount.isFailure)
     }
 
@@ -245,7 +249,7 @@ class RealmRulesetServiceTest {
 
         // Player affixed to dynamic realm resolves to realm_valoria
         val valoriaPlayerId = UUID.randomUUID()
-        dynamicRepo.assignPlayerToRealm(playerId = valoriaPlayerId, accountId = 1, realmId = 4).getOrThrow()
+        dynamicRepo.assignPlayerToRealm(playerId = valoriaPlayerId, accountId = UUID.randomUUID(), realmId = 4).getOrThrow()
         assertEquals("realm_valoria", resolver.resolveSchemaForPlayer(valoriaPlayerId))
 
         // Rejects unsafe SQL injection schema identifiers

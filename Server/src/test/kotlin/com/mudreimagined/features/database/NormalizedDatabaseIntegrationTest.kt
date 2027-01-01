@@ -130,8 +130,8 @@ class NormalizedDatabaseIntegrationTest {
         val suffix = UUID.randomUUID().toString().take(8)
         val emailA = "test-a-$suffix@example.com"
         val emailB = "test-b-$suffix@example.com"
-        var accountAId: Int? = null
-        var accountBId: Int? = null
+        var accountAId: UUID? = null
+        var accountBId: UUID? = null
 
         try {
             val accountA = accountService.registerAccount(emailA, "StrongPassA1!").getOrThrow()
@@ -203,7 +203,7 @@ class NormalizedDatabaseIntegrationTest {
             dataSourceProvider.getConnection().use { conn ->
                 listOfNotNull(accountAId, accountBId).forEach { id ->
                     conn.prepareStatement("DELETE FROM global.accounts WHERE id = ?").use { stmt ->
-                        stmt.setInt(1, id)
+                        stmt.setObject(1, id)
                         stmt.executeUpdate()
                     }
                 }
@@ -211,7 +211,50 @@ class NormalizedDatabaseIntegrationTest {
         }
     }
 
-    private fun samplePlayer(accountId: Int, firstName: String): PersistedPlayer = PersistedPlayer(
+    @Test
+    fun `V020 converts account IDs to UUID and lists ID columns first in accounts, player_realms, account_sessions, and realm players`() {
+        assumeTrue(dbAvailable, "PostgreSQL not available")
+
+        dataSourceProvider.getConnection().use { conn ->
+            fun firstColumns(schema: String, table: String, count: Int): List<Pair<String, String>> {
+                val sql = """
+                    SELECT column_name, data_type
+                    FROM information_schema.columns
+                    WHERE table_schema = ? AND table_name = ?
+                    ORDER BY ordinal_position
+                    LIMIT ?
+                """.trimIndent()
+                val cols = mutableListOf<Pair<String, String>>()
+                conn.prepareStatement(sql).use { stmt ->
+                    stmt.setString(1, schema)
+                    stmt.setString(2, table)
+                    stmt.setInt(3, count)
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            cols.add(rs.getString("column_name") to rs.getString("data_type"))
+                        }
+                    }
+                }
+                return cols
+            }
+
+            assertEquals(listOf("id" to "uuid"), firstColumns("global", "accounts", 1))
+            assertEquals(listOf("player_id" to "uuid", "account_id" to "uuid"), firstColumns("global", "player_realms", 2))
+            assertEquals(
+                listOf("id" to "integer", "account_id" to "uuid", "player_id" to "uuid"),
+                firstColumns("global", "account_sessions", 3),
+            )
+            for (realmSchema in listOf("realm_silvermere", "realm_khazarad", "realm_rhuduar")) {
+                assertEquals(
+                    listOf("id" to "uuid", "account_id" to "uuid"),
+                    firstColumns(realmSchema, "players", 2),
+                    "Expected id (uuid) and account_id (uuid) first in $realmSchema.players",
+                )
+            }
+        }
+    }
+
+    private fun samplePlayer(accountId: UUID, firstName: String): PersistedPlayer = PersistedPlayer(
         id = UUID.randomUUID(),
         accountId = accountId,
         firstName = firstName,

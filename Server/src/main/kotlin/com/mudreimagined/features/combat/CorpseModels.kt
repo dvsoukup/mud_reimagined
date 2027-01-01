@@ -1,6 +1,7 @@
 package com.mudreimagined.features.combat
 
 import com.mudreimagined.features.items.ItemInstance
+import com.mudreimagined.features.realm.RealmSchemaResolver
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -45,6 +46,9 @@ data class PlayerCorpse(
     var passwordHash: String? = null,
     val authorizedSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet(),
     var reclaimed: Boolean = false,
+    var dbId: Int? = null,
+    val ownerPlayerId: UUID? = null,
+    val realmSchema: String = RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA,
 ) {
     /**
      * Returns true when the corpse is still active in the world (neither despawned nor reclaimed).

@@ -45,6 +45,7 @@ class DefaultWorldNavigationService(
     private val roomSecretsService: RoomSecretsService? = null,
     private val movementSpeedCalculator: MovementSpeedCalculator = MovementSpeedCalculator(),
     private val movementCooldownTracker: MovementCooldownTracker? = null,
+    private val characterCatalog: com.mudreimagined.features.character.CharacterCatalogRepository? = null,
 ) : WorldNavigationService {
 
     companion object {
@@ -340,6 +341,13 @@ class DefaultWorldNavigationService(
                                             maxUses = item.template.maxUses
                                             isLit = item.isLit
                                             twoHanded = item.template.twoHanded
+                                            strReq = item.template.strReq
+                                            requirements.addAll(
+                                                com.mudreimagined.features.character.DefaultCharacterService.formatItemRequirements(
+                                                    item.template,
+                                                    characterCatalog,
+                                                ),
+                                            )
                                         }
                                     },
                                 )

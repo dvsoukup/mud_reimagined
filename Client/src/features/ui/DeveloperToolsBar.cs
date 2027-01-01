@@ -42,6 +42,9 @@ public partial class DeveloperToolsBar : PanelContainer
     private int _itemPage = 1;
     private int _itemTotalPages = 1;
     private bool _itemPickerLoadedOnce;
+    private bool _itemSearchPending;
+    private double _itemSearchDebounceSec;
+    private const double ItemSearchDebounceDelaySec = 0.12;
     private string _localPlayerName = string.Empty;
 
     public bool HasInputFocus =>
@@ -167,13 +170,18 @@ public partial class DeveloperToolsBar : PanelContainer
     private static readonly (string Key, string Label)[] ItemFilterTypes =
     {
         ("", "All Types"),
-        ("WEAPON", "Weapons"),
-        ("ARMOR", "Armor"),
-        ("CONSUMABLE", "Consumables"),
-        ("SCROLL", "Scrolls"),
-        ("KEY", "Keys"),
-        ("TORCH", "Torches"),
-        ("MISC", "Misc"),
+        ("Weapon", "Weapons"),
+        ("Armor", "Armor"),
+        ("Shield", "Shields"),
+        ("Edged", "Edged"),
+        ("Potion", "Potions"),
+        ("Scroll", "Scrolls"),
+        ("Key", "Keys"),
+        ("Light", "Light"),
+        ("Container", "Containers"),
+        ("Food", "Food"),
+        ("Drink", "Drink"),
+        ("Ammunition", "Ammo"),
     };
 
     public override void _Ready()
@@ -243,6 +251,23 @@ public partial class DeveloperToolsBar : PanelContainer
 
         // Expandable Live Searchable Item Picker (hidden until opened from Items menu)
         BuildItemPickerPanel(rootVbox);
+    }
+
+    public override void _Process(double delta)
+    {
+        if (!_itemSearchPending) return;
+        _itemSearchDebounceSec -= delta;
+        if (_itemSearchDebounceSec <= 0.0)
+        {
+            _itemSearchPending = false;
+            RequestItemSearch(resetPage: true);
+        }
+    }
+
+    private void ScheduleItemSearch()
+    {
+        _itemSearchPending = true;
+        _itemSearchDebounceSec = ItemSearchDebounceDelaySec;
     }
 
     // =========================================================================
@@ -752,13 +777,18 @@ public partial class DeveloperToolsBar : PanelContainer
 
         _itemSearchInput = new LineEdit
         {
-            PlaceholderText = "Search item name or #ID...",
+            PlaceholderText = "Type item name to filter...",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             CustomMinimumSize = new Vector2(180, 28),
         };
         _itemSearchInput.AddThemeFontSizeOverride("font_size", 12);
         _theme.StyleLineEdit(_itemSearchInput);
-        _itemSearchInput.TextSubmitted += _ => RequestItemSearch(resetPage: true);
+        _itemSearchInput.TextChanged += _ => ScheduleItemSearch();
+        _itemSearchInput.TextSubmitted += _ =>
+        {
+            _itemSearchPending = false;
+            RequestItemSearch(resetPage: true);
+        };
         controlsRow.AddChild(_itemSearchInput);
 
         _itemTypeFilter = new OptionButton { CustomMinimumSize = new Vector2(115, 28) };
@@ -790,13 +820,7 @@ public partial class DeveloperToolsBar : PanelContainer
         };
         controlsRow.AddChild(_itemQtySpin);
 
-        var searchBtn = new Button { Text = "Search", CustomMinimumSize = new Vector2(64, 28) };
-        searchBtn.AddThemeFontSizeOverride("font_size", 12);
-        _theme.StyleButton(searchBtn, primary: true);
-        searchBtn.Pressed += () => RequestItemSearch(resetPage: true);
-        controlsRow.AddChild(searchBtn);
-
-        _itemSummaryLabel = new Label { Text = "Type a name or click Search to browse all catalog items." };
+        _itemSummaryLabel = new Label { Text = "Start typing an item name to filter the catalog." };
         _itemSummaryLabel.AddThemeFontSizeOverride("font_size", 11);
         _itemSummaryLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
         vbox.AddChild(_itemSummaryLabel);

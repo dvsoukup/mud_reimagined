@@ -23,6 +23,7 @@ val worldNavigationModule = module {
             roomSecretsService = get(),
             movementSpeedCalculator = get(),
             movementCooldownTracker = get(),
+            characterCatalog = getOrNull(),
         )
     }
     single { WorldNavigationTransport(get(), get(), get(), get(), get(), get(), getOrNull()) }

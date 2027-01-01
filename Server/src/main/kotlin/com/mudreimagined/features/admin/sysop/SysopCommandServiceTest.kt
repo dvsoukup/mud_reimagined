@@ -78,8 +78,8 @@ class SysopCommandServiceTest {
         private const val EAST_ROOM_ID = "1/1383"
         private const val VAULT_ROOM_ID = "2/10"
         private const val GOBLIN_ENTITY_ID = 50
-        private const val SYSOP_ACCOUNT_ID = 777
-        private const val TARGET_ACCOUNT_ID = 888
+        private val SYSOP_ACCOUNT_ID = UUID.fromString("00000000-0000-0000-0000-000000000777")
+        private val TARGET_ACCOUNT_ID = UUID.fromString("00000000-0000-0000-0000-000000000888")
         private const val ADMIN_TOKEN = "super-secret-sysop-token-123"
     }
 
@@ -131,7 +131,7 @@ class SysopCommandServiceTest {
     }
 
     private class FakeAccountRepository(
-        private val accountsById: Map<Int, Account>,
+        private val accountsById: Map<UUID, Account>,
     ) : AccountRepository {
         override fun createAccount(
             email: String,
@@ -142,22 +142,22 @@ class SysopCommandServiceTest {
             phone2faEnabled: Boolean,
         ): Account = error("Not used")
 
-        override fun findById(accountId: Int): Account? = accountsById[accountId]
+        override fun findById(accountId: UUID): Account? = accountsById[accountId]
         override fun findByEmail(email: String): Account? = null
-        override fun updateLastLogin(accountId: Int, ipAddress: String?) = Unit
-        override fun updateTwoFactorSecret(accountId: Int, secret: String?, enabled: Boolean) = Unit
-        override fun markPhoneVerified(accountId: Int) = Unit
-        override fun countCharacters(accountId: Int): Int = 0
-        override fun listCharacters(accountId: Int): List<AccountCharacterSummary> = emptyList()
-        override fun createSession(accountId: Int, sessionToken: String, ipAddress: String?): AccountSession =
+        override fun updateLastLogin(accountId: UUID, ipAddress: String?) = Unit
+        override fun updateTwoFactorSecret(accountId: UUID, secret: String?, enabled: Boolean) = Unit
+        override fun markPhoneVerified(accountId: UUID) = Unit
+        override fun countCharacters(accountId: UUID): Int = 0
+        override fun listCharacters(accountId: UUID): List<AccountCharacterSummary> = emptyList()
+        override fun createSession(accountId: UUID, sessionToken: String, ipAddress: String?): AccountSession =
             error("Not used")
 
-        override fun enterRealm(sessionToken: String, accountId: Int, playerId: UUID): Result<AccountSession> =
+        override fun enterRealm(sessionToken: String, accountId: UUID, playerId: UUID): Result<AccountSession> =
             error("Not used")
 
         override fun leaveRealm(sessionToken: String) = Unit
         override fun disconnectSession(sessionToken: String) = Unit
-        override fun findActiveRealmSession(accountId: Int): AccountSession? = null
+        override fun findActiveRealmSession(accountId: UUID): AccountSession? = null
         override fun findActiveSessionByPlayerId(playerId: UUID): AccountSession? = null
         override fun findSessionByToken(sessionToken: String): AccountSession? = null
     }
@@ -230,7 +230,7 @@ class SysopCommandServiceTest {
     )
 
     private fun createFixture(
-        accounts: Map<Int, Account> = emptyMap(),
+        accounts: Map<UUID, Account> = emptyMap(),
         adminToken: String? = null,
         devAutoLoginEmail: String? = null,
     ): TestFixture {
@@ -1010,18 +1010,19 @@ class SysopCommandServiceTest {
 
     @Test
     fun `devAutoLoginEmail automatically grants SUPER_ADMIN role for local dev`() {
+        val devAccountId = UUID.fromString("00000000-0000-0000-0000-000000000042")
         val devAccount = Account(
-            id = 42,
+            id = devAccountId,
             email = "dev@local.test",
             passwordHash = "hash",
             displayName = "Dev",
             isSysop = false,
         )
         val fx = createFixture(
-            accounts = mapOf(42 to devAccount),
+            accounts = mapOf(devAccountId to devAccount),
             devAutoLoginEmail = "dev@local.test",
         )
-        val devChar = fx.characterService.createOrReroll(SYSOP_SESSION, "DevHero", 1, 6, true, accountId = 42)
+        val devChar = fx.characterService.createOrReroll(SYSOP_SESSION, "DevHero", 1, 6, true, accountId = devAccountId)
         assertEquals(SysopRole.SUPER_ADMIN, fx.authService.resolveRole(devChar))
     }
 }

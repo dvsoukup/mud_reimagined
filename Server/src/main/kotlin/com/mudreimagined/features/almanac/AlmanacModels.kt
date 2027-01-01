@@ -147,6 +147,25 @@ data class AlmanacItemSummary(
     val isRanged: Boolean,
     val isJunk: Boolean,
     val isLoyal: Boolean,
+    val accuracy: Int = 0,
+    val speed: Int = 0,
+    val twoHanded: Boolean = false,
+    val weaponStyle: String = "",
+    val armorType: String = "",
+    val canBackstab: Boolean = false,
+    val isNotDroppable: Boolean = false,
+    val maxUses: Int = 0,
+    val lightBonus: Int = 0,
+    val healAmount: Int = 0,
+    val manaAmount: Int = 0,
+    val curesPoison: Boolean = false,
+    val teachesSpell: String = "",
+    val statBonuses: Map<String, Int> = emptyMap(),
+    val allowedClasses: List<String> = emptyList(),
+    val allowedRaces: List<String> = emptyList(),
+    val maxRangeRooms: Int = 0,
+    val ammoType: String = "",
+    val containerCapacityWeight: Int = 0,
 )
 
 /**
@@ -185,6 +204,16 @@ data class AlmanacMonsterSummary(
     val mapNumber: Int,
     val sampleRoomId: String,
     val spawnRoomCount: Int,
+    val damageResist: Int = 0,
+    val magicResist: Int = 0,
+    val accuracy: Int = 0,
+    val swingsPerRound: Int = 1,
+    val hpRegen: Int = 0,
+    val followPercent: Int = 0,
+    val undead: Boolean = false,
+    val combatSpells: List<String> = emptyList(),
+    val offRoundSpells: List<String> = emptyList(),
+    val description: String = "",
 )
 
 /**

@@ -34,14 +34,14 @@ interface CharacterService {
         lawful: Boolean,
         customStats: PrimaryStats? = null,
         appearance: CharacterAppearance = CharacterAppearance(),
-        accountId: Int? = null,
+        accountId: UUID? = null,
         firstName: String? = null,
         lastName: String? = null,
         realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
     ): PlayerCharacter
     fun loadExistingCharacter(
         sessionId: String,
-        accountId: Int,
+        accountId: UUID,
         playerId: UUID,
     ): Result<PlayerCharacter>
     fun validateStatAllocation(race: RaceDefinition, stats: PrimaryStats): Result<Int>
@@ -162,7 +162,7 @@ class DefaultCharacterService(
         lawful: Boolean,
         customStats: PrimaryStats?,
         appearance: CharacterAppearance,
-        accountId: Int?,
+        accountId: UUID?,
         firstName: String?,
         lastName: String?,
         realmId: Int,
@@ -218,7 +218,7 @@ class DefaultCharacterService(
      */
     override fun loadExistingCharacter(
         sessionId: String,
-        accountId: Int,
+        accountId: UUID,
         playerId: UUID,
     ): Result<PlayerCharacter> {
         val repo = playerRepository
@@ -309,7 +309,7 @@ class DefaultCharacterService(
      */
     private fun persistNewCharacter(
         player: PlayerCharacter,
-        accountId: Int,
+        accountId: UUID,
         explicitFirstName: String? = null,
         explicitLastName: String? = null,
         realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
@@ -433,7 +433,7 @@ class DefaultCharacterService(
         lawful: Boolean,
         customStats: PrimaryStats? = null,
         appearance: CharacterAppearance = CharacterAppearance(),
-        accountId: Int? = null,
+        accountId: UUID? = null,
         realmId: Int = RealmCatalogRepository.REALM_ID_SILVERMERE,
         realmName: String = PlayerCharacter.DEFAULT_REALM_NAME,
         realmSchema: String = com.mudreimagined.features.realm.RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA,
@@ -880,6 +880,7 @@ class DefaultCharacterService(
                         remainingUses = item.remainingUses
                         maxUses = item.template.maxUses
                         isLit = item.isLit
+                        requirements.addAll(formatItemRequirements(item.template, catalog))
                     }
                 },
             )
@@ -904,6 +905,7 @@ class DefaultCharacterService(
                         remainingUses = item.remainingUses
                         maxUses = item.template.maxUses
                         isLit = item.isLit
+                        requirements.addAll(formatItemRequirements(item.template, catalog))
                     }
                 },
             )
@@ -989,5 +991,28 @@ class DefaultCharacterService(
         private const val STARTING_COPPER = 0L
         private const val LAWFUL_EVIL_POINTS = -51
         private const val COPPER_CURRENCY_KEY = "copper"
+
+        fun formatItemRequirements(
+            template: com.mudreimagined.features.items.ItemTemplate,
+            catalog: CharacterCatalogRepository? = null,
+        ): List<String> {
+            val reqs = mutableListOf<String>()
+            if (template.strReq > 0) {
+                reqs += "Strength ${template.strReq}"
+            }
+            if (template.allowedClassIds.isNotEmpty()) {
+                val names = template.allowedClassIds.sorted().map { id ->
+                    catalog?.getClass(id)?.name ?: "Class #$id"
+                }
+                reqs += "Class: ${names.joinToString(", ")}"
+            }
+            if (template.allowedRaceIds.isNotEmpty()) {
+                val names = template.allowedRaceIds.sorted().map { id ->
+                    catalog?.getRace(id)?.name ?: "Race #$id"
+                }
+                reqs += "Race: ${names.joinToString(", ")}"
+            }
+            return reqs
+        }
     }
 }

@@ -55,10 +55,15 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
     private Label _pageLabel = null!;
 
     private string _activeCategory = "ITEMS";
+    private int? _expandedRoomMapNumber;
+    private readonly HashSet<int> _collapsedSearchMaps = new();
     private bool _sortAscending = true;
     private int _currentPage = 1;
     private int _totalPages = 1;
     private bool _uiBuilt;
+    private bool _searchPending;
+    private double _searchDebounceSec;
+    private const double SearchDebounceDelaySec = 0.12;
 
     /// <summary>Emitted whenever the user searches, switches categories, changes sorting, or paginates.</summary>
     public event Action<AlmanacSearchRequest>? OnAlmanacSearchRequested;
@@ -106,6 +111,23 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
         UpdatePaginationButtons();
     }
 
+    public override void _Process(double delta)
+    {
+        if (!_searchPending) return;
+        _searchDebounceSec -= delta;
+        if (_searchDebounceSec <= 0.0)
+        {
+            _searchPending = false;
+            EmitSearchRequest(resetPage: true);
+        }
+    }
+
+    private void ScheduleLiveSearch()
+    {
+        _searchPending = true;
+        _searchDebounceSec = SearchDebounceDelaySec;
+    }
+
     /// <inheritdoc />
     public void OnTabActivated()
     {
@@ -122,17 +144,43 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             ? _sortByOption.Selected
             : 0;
 
+        string query = _uiBuilt ? _searchInput.Text.Trim() : string.Empty;
+        string filterType = _uiBuilt ? _filterTypeInput.Text.Trim() : string.Empty;
+        int pageSize = DefaultPageSize;
+
+        if (_activeCategory.Equals("ROOMS", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrEmpty(query) && string.IsNullOrEmpty(filterType))
+            {
+                if (_expandedRoomMapNumber.HasValue)
+                {
+                    filterType = _expandedRoomMapNumber.Value.ToString();
+                    pageSize = 40;
+                }
+                else
+                {
+                    filterType = "__MAPS__";
+                    pageSize = 50;
+                }
+            }
+            else
+            {
+                // Cross-map search returns up to 80 matching rooms grouped by map number
+                pageSize = 80;
+            }
+        }
+
         return new AlmanacSearchRequest
         {
             Category = _activeCategory,
-            Query = _uiBuilt ? _searchInput.Text.Trim() : string.Empty,
-            FilterType = _uiBuilt ? _filterTypeInput.Text.Trim() : string.Empty,
+            Query = query,
+            FilterType = filterType,
             SortBy = SortColumns[selectedSortIdx].SortKey,
             SortDir = _sortAscending ? "ASC" : "DESC",
             MinLevel = _uiBuilt ? (int)_minLevelSpin.Value : 0,
             MaxLevel = _uiBuilt ? (int)_maxLevelSpin.Value : 0,
             Page = Math.Max(1, _currentPage),
-            PageSize = DefaultPageSize,
+            PageSize = pageSize,
         };
     }
 
@@ -149,15 +197,57 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             child.QueueFree();
         }
 
+        bool isRoomsCategory = response.Category.Equals("ROOMS", StringComparison.OrdinalIgnoreCase);
+        bool isMapGroupOverview = isRoomsCategory &&
+                                  response.Entries.Count > 0 &&
+                                  response.Entries.All(e => e.Attributes.TryGetValue("is_map_group", out string? flag) && flag == "true");
+
+        if (isMapGroupOverview)
+        {
+            _summaryLabel.Text = $"ROOMS • {response.Entries.Count} maps • {response.TotalItems:N0} total rooms — click a map to expand";
+            foreach (var mapEntry in response.Entries.OrderBy(e => e.MapNumber))
+            {
+                _resultsList.AddChild(CreateMapGroupHeaderButton(
+                    mapNumber: mapEntry.MapNumber,
+                    mapName: mapEntry.Name,
+                    countText: mapEntry.Subtitle,
+                    expanded: false,
+                    onClick: () =>
+                    {
+                        _expandedRoomMapNumber = mapEntry.MapNumber;
+                        EmitSearchRequest(resetPage: true);
+                    }));
+            }
+            UpdatePaginationButtons();
+            return;
+        }
+
         _summaryLabel.Text =
             $"{response.Category} • {response.TotalItems:N0} result(s) • Page {_currentPage} of {_totalPages}";
 
         if (response.Entries.Count == 0)
         {
+            if (isRoomsCategory && _expandedRoomMapNumber.HasValue)
+            {
+                _resultsList.AddChild(CreateMapGroupHeaderButton(
+                    mapNumber: _expandedRoomMapNumber.Value,
+                    mapName: $"Map {_expandedRoomMapNumber.Value}",
+                    countText: "0 rooms (click to return to all maps)",
+                    expanded: true,
+                    onClick: () =>
+                    {
+                        _expandedRoomMapNumber = null;
+                        EmitSearchRequest(resetPage: true);
+                    }));
+            }
             var empty = new Label { Text = "No matching entries found. Adjust your search query or filters." };
             empty.AddThemeFontSizeOverride("font_size", 12);
             empty.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
             _resultsList.AddChild(empty);
+        }
+        else if (isRoomsCategory)
+        {
+            RenderGroupedRoomEntries(response.Entries);
         }
         else
         {
@@ -168,6 +258,102 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
         }
 
         UpdatePaginationButtons();
+    }
+
+    private void RenderGroupedRoomEntries(IEnumerable<AlmanacEntryProto> entries)
+    {
+        var groups = entries
+            .GroupBy(e => e.MapNumber)
+            .OrderBy(g => g.Key);
+
+        bool browsingSingleExpandedMap = _expandedRoomMapNumber.HasValue &&
+                                         string.IsNullOrWhiteSpace(_searchInput?.Text) &&
+                                         string.IsNullOrWhiteSpace(_filterTypeInput?.Text);
+
+        foreach (var group in groups)
+        {
+            int mapNum = group.Key;
+            var first = group.First();
+            string mapName = first.Attributes.TryGetValue("map_name", out string? mn) && !string.IsNullOrWhiteSpace(mn)
+                ? mn
+                : $"Map {mapNum}";
+            int count = group.Count();
+            bool isCollapsed = !browsingSingleExpandedMap && _collapsedSearchMaps.Contains(mapNum);
+
+            var childrenBox = new VBoxContainer
+            {
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                Visible = !isCollapsed,
+            };
+            childrenBox.AddThemeConstantOverride("separation", 4);
+
+            var indentMargin = new MarginContainer
+            {
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                Visible = !isCollapsed,
+            };
+            indentMargin.AddThemeConstantOverride("margin_left", 16);
+            indentMargin.AddChild(childrenBox);
+
+            Button? headerBtn = null;
+            string countSuffix = browsingSingleExpandedMap
+                ? $"{count} shown on page {_currentPage}/{_totalPages}"
+                : $"{count} match{(count == 1 ? "" : "es")}";
+
+            headerBtn = CreateMapGroupHeaderButton(
+                mapNumber: mapNum,
+                mapName: mapName,
+                countText: countSuffix,
+                expanded: !isCollapsed,
+                onClick: () =>
+                {
+                    if (browsingSingleExpandedMap)
+                    {
+                        _expandedRoomMapNumber = null;
+                        EmitSearchRequest(resetPage: true);
+                        return;
+                    }
+
+                    bool nowCollapsed = !_collapsedSearchMaps.Contains(mapNum);
+                    if (nowCollapsed) _collapsedSearchMaps.Add(mapNum);
+                    else _collapsedSearchMaps.Remove(mapNum);
+
+                    indentMargin.Visible = !nowCollapsed;
+                    childrenBox.Visible = !nowCollapsed;
+                    if (headerBtn is not null)
+                    {
+                        headerBtn.Text = $"{(nowCollapsed ? "▸" : "▾")}  Map {mapNum} — {mapName}   ({countSuffix})";
+                    }
+                });
+
+            _resultsList.AddChild(headerBtn);
+            foreach (var entry in group)
+            {
+                childrenBox.AddChild(CreateEntryCard(entry));
+            }
+            _resultsList.AddChild(indentMargin);
+        }
+    }
+
+    private Button CreateMapGroupHeaderButton(
+        int mapNumber,
+        string mapName,
+        string countText,
+        bool expanded,
+        Action onClick)
+    {
+        string chevron = expanded ? "▾" : "▸";
+        var btn = new Button
+        {
+            Text = $"{chevron}  Map {mapNumber} — {mapName}   ({countText})",
+            Alignment = HorizontalAlignment.Left,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+        };
+        btn.AddThemeFontSizeOverride("font_size", 12);
+        _theme.StyleButton(btn, primary: expanded);
+        btn.Pressed += onClick;
+        return btn;
     }
 
     private void BuildCategoryBar()
@@ -187,6 +373,8 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             btn.Pressed += () =>
             {
                 _activeCategory = capturedKey;
+                _expandedRoomMapNumber = null;
+                _collapsedSearchMaps.Clear();
                 UpdateCategoryButtonStyles();
                 EmitSearchRequest(resetPage: true);
             };
@@ -203,17 +391,17 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
 
         _searchInput = new LineEdit
         {
-            PlaceholderText = "Search items, rooms, monsters, or spells...",
+            PlaceholderText = "Type to filter by name...",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         _theme.StyleLineEdit(_searchInput);
-        _searchInput.TextSubmitted += _ => EmitSearchRequest(resetPage: true);
+        _searchInput.TextChanged += _ => ScheduleLiveSearch();
+        _searchInput.TextSubmitted += _ =>
+        {
+            _searchPending = false;
+            EmitSearchRequest(resetPage: true);
+        };
         searchRow.AddChild(_searchInput);
-
-        var searchBtn = new Button { Text = "Search" };
-        _theme.StyleButton(searchBtn, primary: true);
-        searchBtn.Pressed += () => EmitSearchRequest(resetPage: true);
-        searchRow.AddChild(searchBtn);
 
         var filterRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         filterRow.AddThemeConstantOverride("separation", RowGapPx);
@@ -225,7 +413,12 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
         _theme.StyleLineEdit(_filterTypeInput);
-        _filterTypeInput.TextSubmitted += _ => EmitSearchRequest(resetPage: true);
+        _filterTypeInput.TextChanged += _ => ScheduleLiveSearch();
+        _filterTypeInput.TextSubmitted += _ =>
+        {
+            _searchPending = false;
+            EmitSearchRequest(resetPage: true);
+        };
         filterRow.AddChild(_filterTypeInput);
 
         _minLevelSpin = new SpinBox
@@ -236,6 +429,7 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             Prefix = "Min Lvl ",
             CustomMinimumSize = new Vector2(92, 0),
         };
+        _minLevelSpin.ValueChanged += _ => ScheduleLiveSearch();
         filterRow.AddChild(_minLevelSpin);
 
         _maxLevelSpin = new SpinBox
@@ -246,6 +440,7 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             Prefix = "Max Lvl ",
             CustomMinimumSize = new Vector2(92, 0),
         };
+        _maxLevelSpin.ValueChanged += _ => ScheduleLiveSearch();
         filterRow.AddChild(_maxLevelSpin);
 
         var sortRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -392,10 +587,46 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
         var metrics = BuildMetricSummary(entry);
         if (!string.IsNullOrEmpty(metrics))
         {
-            var metricsLbl = new Label { Text = metrics };
+            var metricsLbl = new Label
+            {
+                Text = metrics,
+                AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            };
             metricsLbl.AddThemeFontSizeOverride("font_size", 11);
             metricsLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
             vbox.AddChild(metricsLbl);
+        }
+
+        var extraDetails = BuildExtraDetails(entry);
+        if (!string.IsNullOrEmpty(extraDetails))
+        {
+            var extraLbl = new Label
+            {
+                Text = extraDetails,
+                AutowrapMode = TextServer.AutowrapMode.WordSmart,
+            };
+            extraLbl.AddThemeFontSizeOverride("font_size", 11);
+            extraLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
+            vbox.AddChild(extraLbl);
+        }
+
+        // Clickable spell links (for Monsters: Combat Spells & Off-Round Spells; for Items: Teaches Spell)
+        if (string.Equals(entry.Category, "MONSTERS", StringComparison.OrdinalIgnoreCase))
+        {
+            if (entry.Attributes.TryGetValue("combatSpells", out var combatSpellsRaw) && !string.IsNullOrWhiteSpace(combatSpellsRaw))
+            {
+                vbox.AddChild(BuildSpellLinksRow("Combat Spells:", combatSpellsRaw));
+            }
+            if (entry.Attributes.TryGetValue("offRoundSpells", out var offRoundRaw) && !string.IsNullOrWhiteSpace(offRoundRaw))
+            {
+                vbox.AddChild(BuildSpellLinksRow("Off-Round Spells:", offRoundRaw));
+            }
+        }
+        else if (string.Equals(entry.Category, "ITEMS", StringComparison.OrdinalIgnoreCase) &&
+                 entry.Attributes.TryGetValue("teachesSpell", out var teachesRaw) &&
+                 !string.IsNullOrWhiteSpace(teachesRaw))
+        {
+            vbox.AddChild(BuildSpellLinksRow("Teaches Spell:", teachesRaw));
         }
 
         if (!string.IsNullOrWhiteSpace(entry.Description))
@@ -415,14 +646,131 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
 
     private static string BuildMetricSummary(AlmanacEntryProto entry)
     {
-        var parts = new List<string>(6);
+        var attrs = entry.Attributes;
+        var parts = new List<string>(10);
+
+        if (string.Equals(entry.Category, "MONSTERS", StringComparison.OrdinalIgnoreCase))
+        {
+            if (attrs.TryGetValue("maxHp", out var hp) && hp != "0") parts.Add($"HP {hp}");
+            if (entry.MaxDamage > 0) parts.Add($"DMG {entry.MinDamage}-{entry.MaxDamage}");
+            if (attrs.TryGetValue("swingsPerRound", out var swings) && swings != "0")
+            {
+                parts.Add(swings == "1" ? "1 swing/rd" : $"{swings} swings/rd");
+            }
+            if (attrs.TryGetValue("accuracy", out var acc) && acc != "0") parts.Add($"Acc {acc}");
+            if (entry.ArmorClass > 0) parts.Add($"AC {entry.ArmorClass}");
+            if (attrs.TryGetValue("damageResist", out var dr) && dr != "0") parts.Add($"DR {dr}");
+            if (attrs.TryGetValue("magicResist", out var mr) && mr != "0") parts.Add($"MR {mr}");
+            if (entry.Value > 0) parts.Add($"XP {entry.Value:N0}");
+            return string.Join("  •  ", parts);
+        }
+
         if (entry.MaxDamage > 0) parts.Add($"DMG {entry.MinDamage}-{entry.MaxDamage}");
+        if (attrs.TryGetValue("speed", out var spd) && spd != "0") parts.Add($"Spd {spd}");
+        if (attrs.TryGetValue("accuracy", out var itemAcc) && itemAcc != "0")
+        {
+            string signed = itemAcc.StartsWith('-') ? itemAcc : $"+{itemAcc}";
+            parts.Add($"Acc {signed}");
+        }
         if (entry.ArmorClass > 0) parts.Add($"AC {entry.ArmorClass}");
+        if (attrs.TryGetValue("damageResist", out var itemDr) && itemDr != "0") parts.Add($"DR {itemDr}");
         if (entry.ManaCost > 0) parts.Add($"Mana {entry.ManaCost}");
         if (entry.Weight > 0) parts.Add($"Wt {entry.Weight}");
         if (entry.Value > 0) parts.Add($"Val {CurrencyLogic.FormatCompact(entry.Value)}");
         if (entry.MapNumber > 0) parts.Add($"Map {entry.MapNumber}");
         return string.Join("  •  ", parts);
+    }
+
+    private static string BuildExtraDetails(AlmanacEntryProto entry)
+    {
+        var attrs = entry.Attributes;
+        var parts = new List<string>(10);
+
+        if (string.Equals(entry.Category, "ITEMS", StringComparison.OrdinalIgnoreCase))
+        {
+            if (attrs.TryGetValue("strReq", out var strReq) && strReq != "0") parts.Add($"Req STR {strReq}");
+            if (attrs.TryGetValue("allowedClasses", out var classes) && !string.IsNullOrWhiteSpace(classes)) parts.Add($"Classes: {classes}");
+            if (attrs.TryGetValue("allowedRaces", out var races) && !string.IsNullOrWhiteSpace(races)) parts.Add($"Races: {races}");
+            if (attrs.TryGetValue("statBonuses", out var bonuses) && !string.IsNullOrWhiteSpace(bonuses)) parts.Add($"Bonuses: {bonuses}");
+            if (attrs.TryGetValue("canBackstab", out var bs) && bs == "true") parts.Add("Backstab");
+            if (attrs.TryGetValue("isRanged", out var ranged) && ranged == "true")
+            {
+                attrs.TryGetValue("maxRangeRooms", out var rng);
+                attrs.TryGetValue("ammoType", out var ammo);
+                string rangedText = !string.IsNullOrWhiteSpace(ammo) ? $"Ranged ({rng} rm, {ammo})" : $"Ranged ({rng} rm)";
+                parts.Add(rangedText);
+            }
+            if (attrs.TryGetValue("healAmount", out var heal) && heal != "0") parts.Add($"Heals {heal} HP");
+            if (attrs.TryGetValue("manaAmount", out var mana) && mana != "0") parts.Add($"Restores {mana} MP");
+            if (attrs.TryGetValue("curesPoison", out var cure) && cure == "true") parts.Add("Cures Poison");
+            if (attrs.TryGetValue("lightBonus", out var light) && light != "0") parts.Add($"Light +{light}");
+            if (attrs.TryGetValue("maxUses", out var uses) && uses != "0") parts.Add($"Uses: {uses}");
+            if (attrs.TryGetValue("containerCapacity", out var cap) && cap != "0") parts.Add($"Capacity: {cap} wt");
+            if (attrs.TryGetValue("isLoyal", out var loyal) && loyal == "true") parts.Add("Loyal");
+            if (attrs.TryGetValue("isNotDroppable", out var nodrop) && nodrop == "true") parts.Add("No-Drop");
+        }
+        else if (string.Equals(entry.Category, "MONSTERS", StringComparison.OrdinalIgnoreCase))
+        {
+            if (attrs.TryGetValue("hpRegen", out var regen) && regen != "0") parts.Add($"Regen {regen}");
+            if (attrs.TryGetValue("followPercent", out var follow) && follow != "0") parts.Add($"Follow {follow}%");
+            if (attrs.TryGetValue("spawnRoomCount", out var spawns) && spawns != "0") parts.Add($"Spawns: {spawns} room(s)");
+        }
+
+        return string.Join("  •  ", parts);
+    }
+
+    private HFlowContainer BuildSpellLinksRow(string labelText, string encodedSpells)
+    {
+        var flow = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        flow.AddThemeConstantOverride("h_separation", 6);
+        flow.AddThemeConstantOverride("v_separation", 3);
+
+        var lbl = new Label
+        {
+            Text = labelText,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        lbl.AddThemeFontSizeOverride("font_size", 11);
+        lbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+        flow.AddChild(lbl);
+
+        foreach (var rawToken in encodedSpells.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            string[] split = rawToken.Split("::", 2, StringSplitOptions.None);
+            string spellName = split[0].Trim();
+            string tag = split.Length > 1 ? split[1].Trim() : string.Empty;
+            string caption = string.IsNullOrEmpty(tag) ? spellName : $"{spellName} ({tag})";
+
+            var linkBtn = new LinkButton
+            {
+                Text = caption,
+                Underline = LinkButton.UnderlineMode.OnHover,
+                TooltipText = $"View '{spellName}' in Spells Almanac",
+            };
+            linkBtn.AddThemeFontSizeOverride("font_size", 11);
+            linkBtn.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
+            linkBtn.AddThemeColorOverride("font_hover_color", ObsidianGlassTokens.TextMain);
+            string capturedSpell = spellName;
+            linkBtn.Pressed += () => NavigateToSpell(capturedSpell);
+            flow.AddChild(linkBtn);
+        }
+
+        return flow;
+    }
+
+    private void NavigateToSpell(string spellName)
+    {
+        _searchPending = false;
+        _activeCategory = "SPELLS";
+        UpdateCategoryButtonStyles();
+        if (_uiBuilt)
+        {
+            _searchInput.Text = spellName;
+            _filterTypeInput.Text = string.Empty;
+            _minLevelSpin.Value = 0;
+            _maxLevelSpin.Value = 0;
+        }
+        EmitSearchRequest(resetPage: true);
     }
 
     private void EmitSearchRequest(bool resetPage)
