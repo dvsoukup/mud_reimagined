@@ -5,6 +5,7 @@ import com.mudreimagined.protocol.errorPayload
 import com.mudreimagined.protocol.eventEnvelope
 import com.mudreimagined.shared.bus.ClientEventContext
 import com.mudreimagined.shared.bus.MessageBus
+import com.mudreimagined.shared.bus.SessionSubscriptionRegistry
 import com.mudreimagined.shared.security.PacketSecurityGuard
 import com.mudreimagined.shared.security.SecurityValidationResult
 import io.ktor.server.routing.Route
@@ -30,6 +31,7 @@ import java.util.concurrent.ConcurrentHashMap
 class WebSocketTransport(
     private val messageBus: MessageBus,
     private val packetSecurityGuard: PacketSecurityGuard = PacketSecurityGuard(),
+    private val sessionRegistry: SessionSubscriptionRegistry? = null,
 ) {
     companion object {
         private const val MDC_SESSION_ID = "sessionId"
@@ -88,6 +90,7 @@ class WebSocketTransport(
 
         MDC.put(MDC_SESSION_ID, sessionId)
         logger.info("Client connected: sessionId={}", sessionId)
+        sessionRegistry?.register(context)
         connectListeners.forEach { listener -> runCatching { listener(sessionId) } }
         try {
             // Subscribe every connected client to global and its own private session stream
@@ -102,6 +105,7 @@ class WebSocketTransport(
         } catch (ex: Exception) {
             logger.warn("WebSocket session error (sessionId={}): {}", sessionId, ex.message)
         } finally {
+            sessionRegistry?.unregister(sessionId)
             subscriptions.values.forEach { it.cancel() }
             subscriptions.clear()
             packetSecurityGuard.clearSession(sessionId)

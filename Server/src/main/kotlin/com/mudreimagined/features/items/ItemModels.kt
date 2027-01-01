@@ -38,10 +38,10 @@ enum class ItemType(val displayName: String) {
 }
 
 /**
- * Authoritative storage location discriminator for persisted `<realm_schema>.items` rows,
- * matching PostgreSQL enum type `global.item_location_type`.
+ * Authoritative storage location discriminator for persisted `<realm_schema>.item_locations` rows,
+ * matching PostgreSQL enum type `content.item_location_type`.
  *
- * @property dbValue Exact PostgreSQL enum literal stored in `<realm_schema>.items.location_type`.
+ * @property dbValue Exact PostgreSQL enum literal stored in `<realm_schema>.item_locations.location_type`.
  */
 enum class ItemLocationType(val dbValue: String) {
     /** Visible item resting on a room floor (`location_id` -> `<realm>.rooms.id`). */
@@ -62,12 +62,12 @@ enum class ItemLocationType(val dbValue: String) {
     /** Live item stock inside a shop (`location_id` -> `<realm>.shops.id`). */
     SHOP_STOCK("SHOP_STOCK"),
 
-    /** Item stored inside another container/chest item (`location_id` -> `<realm>.items.id`). */
+    /** Item stored inside another container/chest item (`location_id` -> `<realm>.item_locations.id`). */
     CONTAINER("CONTAINER");
 
     companion object {
         /**
-         * Parses a PostgreSQL `global.item_location_type` literal into an [ItemLocationType].
+         * Parses a PostgreSQL `content.item_location_type` literal into an [ItemLocationType].
          *
          * @throws IllegalArgumentException if [raw] does not match any known enum literal.
          */

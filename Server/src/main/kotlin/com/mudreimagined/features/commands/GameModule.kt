@@ -15,8 +15,8 @@ import com.mudreimagined.features.combat.InMemoryCorpseRepository
 import com.mudreimagined.features.combat.InterleavedRoundScheduler
 import com.mudreimagined.features.items.ContainerService
 import com.mudreimagined.features.items.DefaultContainerService
-import com.mudreimagined.features.items.InMemoryItemCatalogRepository
 import com.mudreimagined.features.items.ItemCatalogRepository
+import com.mudreimagined.features.items.PostgresItemCatalogRepository
 import com.mudreimagined.features.items.RoomGroundRepository
 import com.mudreimagined.features.magic.PostgresSpellCatalogRepository
 import com.mudreimagined.features.magic.SpellCatalogRepository
@@ -30,7 +30,7 @@ import com.mudreimagined.features.world.tick.WorldTickEngine
 import org.koin.dsl.module
 
 val gameEngineModule = module {
-    single<ItemCatalogRepository> { InMemoryItemCatalogRepository() }
+    single<ItemCatalogRepository> { PostgresItemCatalogRepository(get()) }
     single<ContainerService> { DefaultContainerService() }
     single { RoomGroundRepository(get()) }
     single<SpellCatalogRepository> { PostgresSpellCatalogRepository(get()) }
@@ -112,6 +112,8 @@ val gameEngineModule = module {
             movementCooldownTracker = getOrNull(),
             realmLogoutService = getOrNull(),
             whoAndXpRateService = getOrNull(),
+            partyService = getOrNull(),
+            sessionSubscriptionRegistry = getOrNull(),
         )
     }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }

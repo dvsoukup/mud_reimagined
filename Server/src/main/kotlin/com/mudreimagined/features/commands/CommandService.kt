@@ -29,6 +29,7 @@ import com.mudreimagined.features.quests.QuestCommandHandler
 import com.mudreimagined.features.skills.LockpickService
 import com.mudreimagined.features.skills.SkillService
 import com.mudreimagined.features.social.SocialCommandHandler
+import com.mudreimagined.features.social.party.PartyService
 import com.mudreimagined.features.social.who.WhoFormatter
 import com.mudreimagined.features.world.navigation.MoveOutcome
 import com.mudreimagined.features.world.navigation.RoomSecretsService
@@ -42,6 +43,7 @@ import com.mudreimagined.protocol.roomActorEvent
 import com.mudreimagined.protocol.roomExitProto
 import com.mudreimagined.shared.bus.ClientEventContext
 import com.mudreimagined.shared.bus.MessageBus
+import com.mudreimagined.shared.bus.SessionSubscriptionRegistry
 import kotlin.math.min
 
 class CommandService(
@@ -75,6 +77,8 @@ class CommandService(
     private val movementCooldownTracker: MovementCooldownTracker? = null,
     private val realmLogoutService: RealmLogoutService? = null,
     private val whoAndXpRateService: com.mudreimagined.features.social.who.WhoAndXpRateService? = null,
+    private val partyService: PartyService? = null,
+    private val sessionSubscriptionRegistry: SessionSubscriptionRegistry? = null,
 ) {
     private val drainingSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     companion object {
@@ -294,8 +298,12 @@ class CommandService(
             return
         }
 
-        // Room-scoped world triggers (e.g. 'pull lever', 'pray shrine', 'ring bell')
+        // Room-scoped world triggers (e.g. 'pull lever', 'pray shrine', 'ring bell', 'go teleport')
+        val roomBeforeTrigger = player.roomId
         if (questCommandHandler?.tryHandleWorldTrigger(player, effectiveInput) == true) {
+            if (player.roomId != roomBeforeTrigger) {
+                completeDirectRoomTransition(context, player, roomBeforeTrigger, player.roomId)
+            }
             return
         }
 
@@ -1437,7 +1445,9 @@ class CommandService(
                 if (oldRoomId != newRoomId) {
                     monsterAiService?.onPlayerLeftRoom(player, oldRoomId, newRoomId, dir)
                     monsterAiService?.onPlayerEnteredRoom(player, newRoomId)
-                    propagateFollowers(player, oldRoomId, newRoomId, dir)
+                    if (!autoLeavePartyIfNonLeader(player)) {
+                        propagateFollowers(player, oldRoomId, newRoomId, dir)
+                    }
                 }
                 characterService.publishState(player)
             }
@@ -2204,24 +2214,159 @@ class CommandService(
     // =========================================================================
     // Additional Reference Commands (Follow, Drag, Home, Room, Guard, Rob, etc.)
     // =========================================================================
-    private suspend fun propagateFollowers(leader: PlayerCharacter, oldRoomId: String, newRoomId: String, dir: String) {
+    private suspend fun autoLeavePartyIfNonLeader(player: PlayerCharacter): Boolean {
+        val svc = partyService ?: return false
+        val party = svc.getPartyForSession(player.sessionId) ?: return false
+        if (party.leaderSessionId == player.sessionId) return false
+
+        val otherMembers = party.members.filter { it.sessionId != player.sessionId }
+        val result = svc.leave(player.sessionId)
+        if (result.isSuccess) {
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You move away from the party and leave it.",
+                MudColorRole.DEFAULT,
+                "system",
+            )
+            for (member in otherMembers) {
+                terminal.sendLineToSession(
+                    member.sessionId,
+                    "${player.name} has left the party.",
+                    MudColorRole.DEFAULT,
+                    "system",
+                )
+            }
+            return true
+        }
+        return false
+    }
+
+    private suspend fun completeDirectRoomTransition(
+        context: ClientEventContext,
+        player: PlayerCharacter,
+        oldRoomId: String,
+        newRoomId: String,
+    ) {
+        val snapshot = worldNavigationService.enterWorld(player.sessionId, newRoomId)
+        player.roomId = snapshot.currentRoomId
+        player.isResting = false
+        player.isMeditating = false
+        player.isGuarding = false
+        if (oldRoomId != player.roomId) {
+            context.unsubscribe("room:${player.realmId}:$oldRoomId")
+            publishPlayerRoomEvent(oldRoomId, "departed", player)
+            context.subscribe("room:${player.realmId}:${player.roomId}")
+            publishPlayerRoomEvent(player.roomId, "appeared", player)
+        }
+        context.reply(
+            eventEnvelope {
+                type = "world.snapshot"
+                payload = snapshot.toByteString()
+                timestampEpochMs = System.currentTimeMillis()
+            },
+        )
+        roomFormatter.emitRoomLook(player, forceVerbose = true)
+        if (oldRoomId != player.roomId) {
+            if (!autoLeavePartyIfNonLeader(player)) {
+                propagateFollowers(player, oldRoomId, player.roomId, dir = null)
+            }
+        }
+        characterService.publishState(player)
+    }
+
+    private suspend fun propagateFollowers(
+        leader: PlayerCharacter,
+        oldRoomId: String,
+        newRoomId: String,
+        dir: String?,
+    ) {
+        val party = partyService?.getPartyForSession(leader.sessionId)
+        val isPartyLeader = party != null && party.leaderSessionId == leader.sessionId
+        val partyMemberIds = if (isPartyLeader) {
+            party!!.members.map { it.sessionId }.toSet()
+        } else {
+            emptySet()
+        }
+
         val followers = characterService.charactersInRoom(oldRoomId, leader.realmId)
-            .filter { it.sessionId != leader.sessionId && it.followingSessionId == leader.sessionId }
+            .filter {
+                it.sessionId != leader.sessionId &&
+                    (it.sessionId in partyMemberIds || it.followingSessionId == leader.sessionId)
+            }
+
         for (follower in followers) {
-            if (follower.inCombat || follower.isUnconscious || follower.isDead || follower.smashKnockdownTicks > 0) {
+            if (follower.isUnconscious || follower.isDead || follower.smashKnockdownTicks > 0) {
                 terminal.sendLineToSession(follower.sessionId, "You are unable to follow ${leader.name}!", MudColorRole.COMBAT_HIT, "room")
                 continue
             }
+            if (SafeRoomPolicy.isSafeRoom(worldRepository, newRoomId) && combatService.isPlayerInActiveCombat(follower)) {
+                terminal.sendLineToSession(follower.sessionId, "You may not enter that room while in combat.", MudColorRole.COMBAT_HIT, "combat")
+                continue
+            }
+            if (follower.inCombat) {
+                follower.inCombat = false
+                follower.combatTargetInstanceId = null
+                follower.combatTargetName = ""
+                follower.recordCombatActivity()
+                terminal.sendLineToSession(follower.sessionId, "*Combat Off*", MudColorRole.COMBAT_TOGGLE, "combat")
+            }
+
             follower.roomId = newRoomId
             follower.isResting = false
             follower.isMeditating = false
             follower.isGuarding = false
-            worldNavigationService.enterWorld(follower.sessionId, newRoomId)
+            val followerSnapshot = worldNavigationService.enterWorld(follower.sessionId, newRoomId)
+
+            sessionSubscriptionRegistry?.unsubscribe(follower.sessionId, "room:${follower.realmId}:$oldRoomId")
             publishPlayerRoomEvent(oldRoomId, "departed", follower)
+            if (!follower.isSneaking) {
+                val leaveSegs = if (!dir.isNullOrBlank()) {
+                    MessageFormatter.formatPlayerMoveSegments(follower.name, dir, entering = false)
+                } else {
+                    listOf(follower.name to MudColorRole.MOVEMENT_NAME, " leaves with ${leader.name}." to MudColorRole.MOVEMENT_TEXT)
+                }
+                for (other in characterService.charactersInRoom(oldRoomId, follower.realmId)) {
+                    if (other.sessionId != follower.sessionId) {
+                        terminal.sendToSession(other.sessionId, leaveSegs, category = "room")
+                    }
+                }
+            }
+
+            sessionSubscriptionRegistry?.subscribe(follower.sessionId, "room:${follower.realmId}:$newRoomId")
             publishPlayerRoomEvent(newRoomId, "appeared", follower)
-            terminal.sendLineToSession(follower.sessionId, "You follow ${leader.name} ($dir).", MudColorRole.DEFAULT, "room")
+            if (!follower.isSneaking) {
+                val enterSegs = if (!dir.isNullOrBlank()) {
+                    MessageFormatter.formatPlayerMoveSegments(follower.name, dir, entering = true)
+                } else {
+                    listOf(follower.name to MudColorRole.MOVEMENT_NAME, " arrives with ${leader.name}." to MudColorRole.MOVEMENT_TEXT)
+                }
+                for (other in characterService.charactersInRoom(newRoomId, follower.realmId)) {
+                    if (other.sessionId != follower.sessionId) {
+                        terminal.sendToSession(other.sessionId, enterSegs, category = "room")
+                    }
+                }
+            }
+
+            messageBus.publish(
+                eventEnvelope {
+                    type = "world.snapshot"
+                    payload = followerSnapshot.toByteString()
+                    timestampEpochMs = System.currentTimeMillis()
+                    scope = "session:${follower.sessionId}"
+                },
+            )
             roomFormatter.emitRoomLook(follower, forceVerbose = false)
+            if (!dir.isNullOrBlank()) {
+                monsterAiService?.onPlayerLeftRoom(follower, oldRoomId, newRoomId, dir)
+            }
+            monsterAiService?.onPlayerEnteredRoom(follower, newRoomId)
             characterService.publishState(follower)
+        }
+
+        if (isPartyLeader) {
+            partyService?.getPartyForSession(leader.sessionId)?.let { latestParty ->
+                partyService.publishPartyState(latestParty)
+            }
         }
     }
 
@@ -2310,6 +2455,11 @@ class CommandService(
         )
         terminal.sendLineToSession(player.sessionId, "You return home to Newhaven, Village Entrance.", MudColorRole.SPELL_BENEFICIAL, "room")
         roomFormatter.emitRoomLook(player, forceVerbose = true)
+        if (oldRoomId != player.roomId) {
+            if (!autoLeavePartyIfNonLeader(player)) {
+                propagateFollowers(player, oldRoomId, player.roomId, dir = null)
+            }
+        }
         characterService.publishState(player)
     }
 
@@ -2381,6 +2531,17 @@ class CommandService(
             }
             if (matchedExit != null) {
                 handleMoveCommand(context, player, matchedExit.key)
+                return
+            }
+            val matchedSecret = roomSecretsService.getHiddenExitsForRoom(player.roomId).firstOrNull { h ->
+                roomSecretsService.isRevealed(player.sessionId, player.roomId, h.direction) && (
+                    h.direction.equals(query, ignoreCase = true) ||
+                        h.unlockKind.equals(query, ignoreCase = true) ||
+                        (worldRepository.getRoom(h.targetRoomId)?.name?.contains(query, ignoreCase = true) == true)
+                    )
+            }
+            if (matchedSecret != null) {
+                handleMoveCommand(context, player, matchedSecret.direction)
                 return
             }
         }

@@ -150,6 +150,8 @@ public partial class DioramaWorldController : Node3D
     private const float DioramaElevationDeg = 37f;
 
     private Vector3 _playerPos = new(0, AvatarGroundY, 0);
+    private Vector3 _playerRestPos = new(0, AvatarGroundY, 0);
+    private PartyStateEvent? _currentPartyState;
     private Vector3 _glideFrom = new(0, AvatarGroundY, 0);
     private Vector3 _glideTo = new(0, AvatarGroundY, 0);
     private float _glideProgress = 1f;
@@ -1216,10 +1218,12 @@ public partial class DioramaWorldController : Node3D
         _currentRoom = center;
         _moveInFlight = false;
 
-        _playerPos = new Vector3(0, AvatarGroundY, 0);
+        var partySlots = ComputeCurrentRoomPartySlots();
+        _playerRestPos = GetLocalPlayerFormationPos(partySlots);
+        _playerPos = _playerRestPos;
         _glideProgress = 1f;
 
-        _renderer.RenderSnapshot(_worldRoot, snapshot, center, _localPlayerName);
+        _renderer.RenderSnapshot(_worldRoot, snapshot, center, _localPlayerName, partySlots);
         ApplyBiomeMood(center);
         UpdateHudForRoom(snapshot, center);
         _mapPanel.UpdateSnapshot(snapshot);
@@ -1227,6 +1231,58 @@ public partial class DioramaWorldController : Node3D
         _inventoryPanel.ApplyGroundItems(center.GroundItems, center.GroundCopper);
         _directionArrows.SetRoomExits(center.Exits);
         RefreshTargetHighlights();
+    }
+
+    private IReadOnlyList<PartySlotPosition> ComputeCurrentRoomPartySlots()
+    {
+        if (_currentPartyState is null || _currentPartyState.Members.Count <= 1 || _currentRoom is null)
+            return Array.Empty<PartySlotPosition>();
+
+        string roomId = _currentRoom.RoomId;
+        var presentNames = new HashSet<string>(_currentRoom.PlayerNames, StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(_localPlayerName))
+            presentNames.Add(_localPlayerName);
+
+        var sameRoomMembers = _currentPartyState.Members
+            .Where(m =>
+                (!string.IsNullOrWhiteSpace(m.RoomId) && m.RoomId.Equals(roomId, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(m.Name) && presentNames.Contains(m.Name)))
+            .ToList();
+
+        if (sameRoomMembers.Count <= 1)
+            return Array.Empty<PartySlotPosition>();
+
+        return PartyRankPositioner.ComputePositions(sameRoomMembers);
+    }
+
+    private Vector3 GetLocalPlayerFormationPos(IReadOnlyList<PartySlotPosition> partySlots)
+    {
+        if (partySlots.Count == 0 || string.IsNullOrWhiteSpace(_localPlayerName))
+            return new Vector3(0, AvatarGroundY, 0);
+
+        var localSlot = partySlots.FirstOrDefault(s =>
+            s.Name.Equals(_localPlayerName, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(localSlot.Name))
+            return new Vector3(0, AvatarGroundY, 0);
+
+        return new Vector3(localSlot.X, AvatarGroundY, localSlot.Z);
+    }
+
+    private void RefreshPartyFormationVisuals()
+    {
+        var partySlots = ComputeCurrentRoomPartySlots();
+        _playerRestPos = GetLocalPlayerFormationPos(partySlots);
+        if (_glideProgress >= 1f)
+        {
+            _playerPos = _playerRestPos;
+        }
+        if (_currentRoom is not null && partySlots.Count > 0)
+        {
+            _renderer.ApplyPartyFormationPositions(
+                _currentRoom.RoomId,
+                DioramaRoomRenderer.RelativePos(_currentRoom),
+                partySlots);
+        }
     }
 
     private void RefreshTargetHighlights()
@@ -1259,7 +1315,7 @@ public partial class DioramaWorldController : Node3D
 
         if (actor.Action.Equals("appeared", StringComparison.OrdinalIgnoreCase))
         {
-            _renderer.SpawnLiveActor(_worldRoot, _currentRoom, actor);
+            Vector3? explicitPos = null;
             if (actor.ActorType.Equals("player", StringComparison.OrdinalIgnoreCase))
             {
                 if (!string.IsNullOrWhiteSpace(actor.Name) &&
@@ -1267,6 +1323,20 @@ public partial class DioramaWorldController : Node3D
                 {
                     _currentRoom.PlayerNames.Add(actor.Name);
                 }
+
+                var partySlots = ComputeCurrentRoomPartySlots();
+                var actorSlot = partySlots.FirstOrDefault(s =>
+                    s.Name.Equals(actor.Name, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(actorSlot.Name))
+                {
+                    explicitPos = DioramaRoomRenderer.RelativePos(_currentRoom) +
+                                  new Vector3(actorSlot.X, 0.04f, actorSlot.Z);
+                }
+            }
+            _renderer.SpawnLiveActor(_worldRoot, _currentRoom, actor, explicitPos);
+            if (actor.ActorType.Equals("player", StringComparison.OrdinalIgnoreCase))
+            {
+                RefreshPartyFormationVisuals();
             }
             else if (actor.ActorType.Equals("monster", StringComparison.OrdinalIgnoreCase) &&
                 !_currentRoom.Entities.Any(e => e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase)))
@@ -1298,6 +1368,7 @@ public partial class DioramaWorldController : Node3D
                         _currentRoom.PlayerNames.RemoveAt(i);
                     }
                 }
+                RefreshPartyFormationVisuals();
             }
             var removedProto = _currentRoom.Entities.FirstOrDefault(e =>
                 (!string.IsNullOrEmpty(actor.InstanceId) && e.InstanceId.Equals(actor.InstanceId, StringComparison.OrdinalIgnoreCase)) ||
@@ -1770,7 +1841,22 @@ public partial class DioramaWorldController : Node3D
         }
 
         while (_partyStateQueue.TryDequeue(out var partyEvt))
+        {
+            bool wasInParty = _currentPartyState is not null && _currentPartyState.Members.Count > 1;
+            _currentPartyState = partyEvt.Members.Count > 0 ? partyEvt : null;
+            bool isNowInParty = _currentPartyState is not null && _currentPartyState.Members.Count > 1;
             _statsPanel.ApplyPartyState(partyEvt);
+            if (wasInParty && !isNowInParty && _currentSnapshot is not null && _currentRoom is not null && _glideProgress >= 1f)
+            {
+                _playerRestPos = new Vector3(0, AvatarGroundY, 0);
+                _playerPos = _playerRestPos;
+                _renderer.RenderSnapshot(_worldRoot, _currentSnapshot, _currentRoom, _localPlayerName);
+            }
+            else
+            {
+                RefreshPartyFormationVisuals();
+            }
+        }
 
         while (_almanacQueue.TryDequeue(out var almanacRes))
         {
@@ -1883,7 +1969,7 @@ public partial class DioramaWorldController : Node3D
         {
             _moveInFlight = false;
             _glideProgress = 1f;
-            _playerPos = new Vector3(0, AvatarGroundY, 0);
+            _playerPos = _playerRestPos;
             _terminalPanel.AppendBbcodeLine($"[color=#f87171]{MudColorPalette.EscapeBbcode(denied.Reason)}[/color]");
         }
 
@@ -1925,7 +2011,7 @@ public partial class DioramaWorldController : Node3D
         _playerAvatar.UpdatePresenceAndAnimation(inRoom: true, isAdjacent: false, time: _time, dt: dt);
         _playerLantern.Position = _playerAvatar.Position + new Vector3(0.4f, 2.2f, 0.4f);
 
-        _directionArrows.Position = _playerPos;
+        _directionArrows.Position = _glideProgress < 1f ? _playerPos : new Vector3(0, AvatarGroundY, 0);
         _directionArrows.Visible = _glideProgress >= 0.99f && _currentRoom is not null;
         _directionArrows.UpdateAnimation(_time, dt, _currentOrbitRad);
 
@@ -1935,7 +2021,8 @@ public partial class DioramaWorldController : Node3D
         float horizDist = MathF.Cos(elevRad) * _cameraZoomDist;
         float vertHeight = MathF.Sin(elevRad) * _cameraZoomDist;
         var camOffset = new Vector3(MathF.Sin(_currentOrbitRad) * horizDist, vertHeight, MathF.Cos(_currentOrbitRad) * horizDist);
-        var lookTarget = _playerPos + new Vector3(0, 1.35f, 0);
+        var cameraFocusBase = _glideProgress < 1f ? _playerPos : Vector3.Zero;
+        var lookTarget = cameraFocusBase + new Vector3(0, 1.35f, 0);
         _camera.LookAtFromPosition(lookTarget + camOffset, lookTarget, Vector3.Up);
 
         foreach (var (sprite, baseX, phase) in _renderer.MistPuffs)

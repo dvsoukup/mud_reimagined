@@ -1,7 +1,9 @@
 package com.mudreimagined.features.economy
 
 import com.mudreimagined.features.items.ItemInstance
+import com.mudreimagined.features.items.ItemLocationType
 import com.mudreimagined.features.items.ItemTemplate
+import com.mudreimagined.features.realm.RealmSchemaResolver
 import com.mudreimagined.shared.database.DataSourceProvider
 import java.util.concurrent.ConcurrentHashMap
 
@@ -287,15 +289,19 @@ class InMemoryShopRepository(
 }
 
 /**
- * PostgreSQL-backed [ShopRepository] reading `content.shops`, `content.shop_items`, and `state.shops`,
- * with automatic fallback to [InMemoryShopRepository.defaultNewhavenShops] when the database is unavailable
- * or contains no shop rows.
+ * PostgreSQL-backed [ShopRepository] reading `content.shops`, `<realm_schema>.shops`,
+ * `<realm_schema>.shop_items` (falling back to `content.shop_items`), and persisting live stock updates
+ * back to `<realm_schema>.shop_items` and `<realm_schema>.item_locations`.
  */
 class PostgresShopRepository(
     private val dataSourceProvider: DataSourceProvider,
+    private val realmSchemaResolver: RealmSchemaResolver? = null,
 ) : ShopRepository {
 
     private val shopsById: ConcurrentHashMap<Int, ShopState> by lazy { loadShopsOrFallback() }
+
+    private fun targetSchema(): String =
+        realmSchemaResolver?.defaultRealmSchema() ?: RealmSchemaResolver.FALLBACK_DEFAULT_SCHEMA
 
     override fun getShop(shopId: Int): ShopState? = shopsById[shopId]
 
@@ -303,9 +309,76 @@ class PostgresShopRepository(
 
     override fun updateStock(shopId: Int, itemId: Int, newStock: Int) {
         val state = shopsById[shopId] ?: return
-        synchronized(state) {
+        val clamped = synchronized(state) {
             val entry = state.stock[itemId] ?: return
-            entry.currentStock = newStock.coerceIn(0, entry.maxStock)
+            val updated = newStock.coerceIn(0, entry.maxStock)
+            entry.currentStock = updated
+            updated
+        }
+        persistStockUpdate(shopId, itemId, clamped)
+    }
+
+    private fun persistStockUpdate(shopTypeId: Int, itemId: Int, newStock: Int) {
+        val schema = targetSchema()
+        runCatching {
+            dataSourceProvider.getConnection().use { conn ->
+                val realmShopId = conn.prepareStatement(
+                    "SELECT id FROM $schema.shops WHERE shop_type_id = ? LIMIT 1",
+                ).use { stmt ->
+                    stmt.setInt(1, shopTypeId)
+                    stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt("id") else null }
+                } ?: return
+
+                conn.prepareStatement(
+                    """
+                    UPDATE $schema.shop_items
+                    SET current_stock = ?, last_restocked_at = now()
+                    WHERE shop_id = ? AND item_id = ?
+                    """.trimIndent(),
+                ).use { stmt ->
+                    stmt.setInt(1, newStock)
+                    stmt.setInt(2, realmShopId)
+                    stmt.setInt(3, itemId)
+                    stmt.executeUpdate()
+                }
+
+                if (newStock <= 0) {
+                    conn.prepareStatement(
+                        """
+                        DELETE FROM $schema.item_locations
+                        WHERE location_type = '${ItemLocationType.SHOP_STOCK.dbValue}'::content.item_location_type
+                          AND location_id = ?
+                          AND item_type_id = ?
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.setString(1, realmShopId.toString())
+                        stmt.setInt(2, itemId)
+                        stmt.executeUpdate()
+                    }
+                } else {
+                    conn.prepareStatement(
+                        """
+                        INSERT INTO $schema.item_locations (
+                            item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
+                        )
+                        SELECT ci.id, GREATEST(ci.uses, 0), '${ItemLocationType.SHOP_STOCK.dbValue}'::content.item_location_type, ?, NULL, false
+                        FROM content.items ci
+                        WHERE ci.id = ?
+                          AND NOT EXISTS (
+                              SELECT 1 FROM $schema.item_locations il
+                              WHERE il.location_type = '${ItemLocationType.SHOP_STOCK.dbValue}'::content.item_location_type
+                                AND il.location_id = ?
+                                AND il.item_type_id = ci.id
+                          )
+                        """.trimIndent(),
+                    ).use { stmt ->
+                        stmt.setString(1, realmShopId.toString())
+                        stmt.setInt(2, itemId)
+                        stmt.setString(3, realmShopId.toString())
+                        stmt.executeUpdate()
+                    }
+                }
+            }
         }
     }
 
@@ -323,22 +396,11 @@ class PostgresShopRepository(
     }
 
     private fun loadFromDatabase(): Map<Int, ShopState> {
+        val schema = targetSchema()
         val definitions = linkedMapOf<Int, ShopDefinition>()
         val stockByShop = mutableMapOf<Int, MutableMap<Int, ShopStockEntry>>()
-        val liveShopTypes = mutableMapOf<Int, Int>()
 
         dataSourceProvider.getConnection().use { conn ->
-            // Read live shop state overrides if present in state.shops
-            runCatching {
-                conn.prepareStatement("SELECT id, shop_type_id FROM state.shops").use { stmt ->
-                    stmt.executeQuery().use { rs ->
-                        while (rs.next()) {
-                            liveShopTypes[rs.getInt("id")] = rs.getInt("shop_type_id")
-                        }
-                    }
-                }
-            }
-
             conn.prepareStatement(
                 """
                 SELECT id, name, COALESCE(desc_a, '') AS desc_a,
@@ -360,7 +422,7 @@ class PostgresShopRepository(
                             id = id,
                             name = rs.getString("name")?.takeIf { it.isNotBlank() } ?: "Shop #$id",
                             description = rs.getString("desc_a") ?: "",
-                            shopTypeId = liveShopTypes[id]?.takeIf { it > 0 } ?: rs.getInt("shop_type"),
+                            shopTypeId = rs.getInt("shop_type"),
                             isLawful = true,
                             minLevel = rs.getInt("min_level"),
                             maxLevel = rs.getInt("max_level"),
@@ -372,29 +434,71 @@ class PostgresShopRepository(
                 }
             }
 
-            conn.prepareStatement(
-                """
-                SELECT shop_id, item_id, max_stock, normal_stock, regen_time, regen_number, regen_percent
-                FROM content.shop_items
-                ORDER BY shop_id, item_id
-                """.trimIndent(),
-            ).use { stmt ->
-                stmt.executeQuery().use { rs ->
-                    while (rs.next()) {
-                        val shopId = rs.getInt("shop_id")
-                        val itemId = rs.getInt("item_id")
-                        val maxStock = rs.getInt("max_stock").coerceAtLeast(1)
-                        val normalStock = rs.getInt("normal_stock").coerceIn(0, maxStock)
-                        val map = stockByShop.computeIfAbsent(shopId) { linkedMapOf() }
-                        map[itemId] = ShopStockEntry(
-                            itemId = itemId,
-                            maxStock = maxStock,
-                            normalStock = normalStock,
-                            currentStock = normalStock,
-                            regenTimeSeconds = rs.getInt("regen_time").coerceAtLeast(1),
-                            regenNumber = rs.getInt("regen_number").coerceAtLeast(1),
-                            regenPercent = rs.getInt("regen_percent").coerceIn(0, 100),
-                        )
+            // Prefer live realm `<schema>.shop_items` joined with `<schema>.shops`
+            runCatching {
+                conn.prepareStatement(
+                    """
+                    SELECT ss.shop_type_id AS content_shop_id,
+                           si.item_id,
+                           si.current_stock,
+                           si.max_stock,
+                           si.normal_stock,
+                           si.regen_time,
+                           si.regen_number,
+                           si.regen_percent
+                    FROM $schema.shop_items si
+                    JOIN $schema.shops ss ON ss.id = si.shop_id
+                    ORDER BY ss.shop_type_id, si.item_id
+                    """.trimIndent(),
+                ).use { stmt ->
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val shopId = rs.getInt("content_shop_id")
+                            val itemId = rs.getInt("item_id")
+                            val maxStock = rs.getInt("max_stock").coerceAtLeast(1)
+                            val normalStock = rs.getInt("normal_stock").coerceIn(0, maxStock)
+                            val currentStock = rs.getInt("current_stock").coerceIn(0, maxStock)
+                            val map = stockByShop.computeIfAbsent(shopId) { linkedMapOf() }
+                            map[itemId] = ShopStockEntry(
+                                itemId = itemId,
+                                maxStock = maxStock,
+                                normalStock = normalStock,
+                                currentStock = currentStock,
+                                regenTimeSeconds = rs.getInt("regen_time").coerceAtLeast(1),
+                                regenNumber = rs.getInt("regen_number").coerceAtLeast(1),
+                                regenPercent = rs.getInt("regen_percent").coerceIn(0, 100),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Fallback to static `content.shop_items` if realm shop_items has not yet been hydrated
+            if (stockByShop.isEmpty()) {
+                conn.prepareStatement(
+                    """
+                    SELECT shop_id, item_id, max_stock, normal_stock, regen_time, regen_number, regen_percent
+                    FROM content.shop_items
+                    ORDER BY shop_id, item_id
+                    """.trimIndent(),
+                ).use { stmt ->
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val shopId = rs.getInt("shop_id")
+                            val itemId = rs.getInt("item_id")
+                            val maxStock = rs.getInt("max_stock").coerceAtLeast(1)
+                            val normalStock = rs.getInt("normal_stock").coerceIn(0, maxStock)
+                            val map = stockByShop.computeIfAbsent(shopId) { linkedMapOf() }
+                            map[itemId] = ShopStockEntry(
+                                itemId = itemId,
+                                maxStock = maxStock,
+                                normalStock = normalStock,
+                                currentStock = normalStock,
+                                regenTimeSeconds = rs.getInt("regen_time").coerceAtLeast(1),
+                                regenNumber = rs.getInt("regen_number").coerceAtLeast(1),
+                                regenPercent = rs.getInt("regen_percent").coerceIn(0, 100),
+                            )
+                        }
                     }
                 }
             }

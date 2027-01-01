@@ -212,4 +212,77 @@ class PartyServiceTest {
         assertTrue(updated.isProtectedFromMelee(MEMBER_TWO_SESSION) { sid -> sid == LEADER_SESSION })
         assertFalse(updated.isProtectedFromMelee(MEMBER_TWO_SESSION) { false })
     }
+
+    @Test
+    fun `leader is always front rank and cannot change rank`() = runBlocking {
+        val fixture = createFixture()
+        fixture.spawnPlayer(LEADER_SESSION, "Aldric")
+        fixture.spawnPlayer(MEMBER_TWO_SESSION, "Lyra")
+
+        fixture.partyService.invite(LEADER_SESSION, "Lyra")
+        fixture.partyService.acceptInvite(MEMBER_TWO_SESSION)
+
+        // Leader cannot switch to MID or BACK
+        assertTrue(fixture.partyService.setRank(LEADER_SESSION, PartyRank.MID).isFailure)
+        assertTrue(fixture.partyService.setRank(LEADER_SESSION, PartyRank.BACK).isFailure)
+        assertEquals(PartyRank.FRONT, fixture.partyService.getMemberRank(LEADER_SESSION))
+
+        // Transferring leadership to a BACK-rank member automatically promotes them to FRONT
+        assertTrue(fixture.partyService.setRank(MEMBER_TWO_SESSION, PartyRank.BACK).isSuccess)
+        assertEquals(PartyRank.BACK, fixture.partyService.getMemberRank(MEMBER_TWO_SESSION))
+
+        val transferred = fixture.partyService.transferLeader(LEADER_SESSION, "Lyra")
+        assertTrue(transferred.isSuccess)
+        assertEquals(PartyRank.FRONT, fixture.partyService.getMemberRank(MEMBER_TWO_SESSION))
+
+        // New leader also cannot leave FRONT
+        assertTrue(fixture.partyService.setRank(MEMBER_TWO_SESSION, PartyRank.MID).isFailure)
+        assertTrue(fixture.partyService.setRank(MEMBER_TWO_SESSION, PartyRank.BACK).isFailure)
+    }
+
+    @Test
+    fun `mid and back rank counts cannot exceed front rank count`() = runBlocking {
+        val fixture = createFixture()
+        fixture.spawnPlayer(LEADER_SESSION, "Aldric")
+        fixture.spawnPlayer(MEMBER_TWO_SESSION, "Lyra")
+        fixture.spawnPlayer(MEMBER_THREE_SESSION, "Bram")
+        fixture.spawnPlayer("party-sess-4", "Cora")
+
+        // 1 FRONT (Aldric), Lyra joins -> MID (1F, 1M)
+        fixture.partyService.invite(LEADER_SESSION, "Lyra")
+        fixture.partyService.acceptInvite(MEMBER_TWO_SESSION)
+        assertEquals(PartyRank.FRONT, fixture.partyService.getMemberRank(LEADER_SESSION))
+        assertEquals(PartyRank.MID, fixture.partyService.getMemberRank(MEMBER_TWO_SESSION))
+
+        // Bram joins when mid is at capacity (1M == 1F) -> joins as FRONT (2F, 1M)
+        fixture.partyService.invite(LEADER_SESSION, "Bram")
+        fixture.partyService.acceptInvite(MEMBER_THREE_SESSION)
+        assertEquals(PartyRank.FRONT, fixture.partyService.getMemberRank(MEMBER_THREE_SESSION))
+
+        // Cora joins -> MID (2F, 2M)
+        fixture.partyService.invite(LEADER_SESSION, "Cora")
+        fixture.partyService.acceptInvite("party-sess-4")
+        assertEquals(PartyRank.MID, fixture.partyService.getMemberRank("party-sess-4"))
+
+        // Bram (non-leader FRONT) cannot move to MID or BACK because 2M > 1F would violate capacity
+        assertTrue(fixture.partyService.setRank(MEMBER_THREE_SESSION, PartyRank.MID).isFailure)
+        assertTrue(fixture.partyService.setRank(MEMBER_THREE_SESSION, PartyRank.BACK).isFailure)
+
+        // Move Lyra and Cora to BACK (2F, 0M, 2B) -> valid!
+        assertTrue(fixture.partyService.setRank(MEMBER_TWO_SESSION, PartyRank.BACK).isSuccess)
+        assertTrue(fixture.partyService.setRank("party-sess-4", PartyRank.BACK).isSuccess)
+
+        // Bram still cannot move to BACK (would be 1F, 0M, 3B)
+        assertTrue(fixture.partyService.setRank(MEMBER_THREE_SESSION, PartyRank.BACK).isFailure)
+
+        // If Bram (FRONT) leaves, one BACK member is automatically pulled forward to FRONT (2F, 0M, 1B)
+        assertTrue(fixture.partyService.leave(MEMBER_THREE_SESSION).isSuccess)
+        val party = fixture.partyService.getPartyForSession(LEADER_SESSION)
+        assertNotNull(party)
+        val frontCount = party.members.count { it.rank == PartyRank.FRONT }
+        val midCount = party.members.count { it.rank == PartyRank.MID }
+        val backCount = party.members.count { it.rank == PartyRank.BACK }
+        assertTrue(midCount <= frontCount)
+        assertTrue(backCount <= frontCount)
+    }
 }

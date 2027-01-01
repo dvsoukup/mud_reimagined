@@ -415,7 +415,7 @@ class PostgresPlayerRepository(
                     stmt.executeUpdate()
                 }
                 conn.prepareStatement(
-                    "DELETE FROM $schema.items WHERE location_type = 'PLAYER_INVENTORY'::global.item_location_type AND location_id = ?"
+                    "DELETE FROM $schema.item_locations WHERE location_type = 'PLAYER_INVENTORY'::content.item_location_type AND location_id = ?"
                 ).use { stmt ->
                     stmt.setString(1, update.playerId.toString())
                     stmt.executeUpdate()
@@ -423,10 +423,10 @@ class PostgresPlayerRepository(
 
                 if (update.inventoryItems.isNotEmpty()) {
                     val insertItemSql = """
-                        INSERT INTO $schema.items (
+                        INSERT INTO $schema.item_locations (
                             item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
                         )
-                        VALUES (?, ?, 'PLAYER_INVENTORY'::global.item_location_type, ?, ?, false)
+                        VALUES (?, ?, 'PLAYER_INVENTORY'::content.item_location_type, ?, ?, false)
                         RETURNING id
                     """.trimIndent()
                     val insertWornSql =
@@ -727,10 +727,10 @@ class PostgresPlayerRepository(
         conn.prepareStatement(
             """
             SELECT i.item_type_id, i.uses_left, w.wear_slot
-            FROM $schema.items i
+            FROM $schema.item_locations i
             LEFT JOIN $schema.player_worn_items w
               ON w.item_id = i.id AND w.player_id = ?
-            WHERE i.location_type = 'PLAYER_INVENTORY'::global.item_location_type
+            WHERE i.location_type = 'PLAYER_INVENTORY'::content.item_location_type
               AND i.location_id = ?
             ORDER BY i.id
             """.trimIndent()

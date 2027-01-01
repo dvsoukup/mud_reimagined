@@ -224,10 +224,13 @@ class DefaultPartyService(
         }
 
         val inviteeChar = characterService.getCharacter(inviteeSessionId)
+        val frontCount = party.members.count { it.rank == PartyRank.FRONT }
+        val midCount = party.members.count { it.rank == PartyRank.MID }
+        val initialRank = if (midCount < frontCount) PartyRank.MID else PartyRank.FRONT
         val newMember = PartyMember(
             sessionId = inviteeSessionId,
             name = inviteeChar?.name ?: invite.inviteeName,
-            rank = PartyRank.MID,
+            rank = initialRank,
             joinedAtEpochMs = now,
         )
         val updatedParty = party.copy(members = party.members + newMember)
@@ -260,7 +263,8 @@ class DefaultPartyService(
         }
 
         val remaining = party.members.filterNot { it.sessionId == targetMember.sessionId }
-        val updated = party.copy(members = remaining)
+        val rebalanced = rebalanceRanks(remaining, party.leaderSessionId)
+        val updated = party.copy(members = rebalanced)
         partiesById[updated.id] = updated
         sessionToPartyId.remove(targetMember.sessionId)
 
@@ -288,7 +292,8 @@ class DefaultPartyService(
         } else {
             party.leaderSessionId
         }
-        val updated = party.copy(leaderSessionId = nextLeaderId, members = remaining)
+        val rebalanced = rebalanceRanks(remaining, nextLeaderId)
+        val updated = party.copy(leaderSessionId = nextLeaderId, members = rebalanced)
         partiesById[updated.id] = updated
         publishPartyState(updated)
         return Result.success(Unit)
@@ -308,7 +313,8 @@ class DefaultPartyService(
             return Result.failure(IllegalArgumentException("You are already the party leader."))
         }
 
-        val updated = party.copy(leaderSessionId = targetMember.sessionId)
+        val rebalanced = rebalanceRanks(party.members, targetMember.sessionId)
+        val updated = party.copy(leaderSessionId = targetMember.sessionId, members = rebalanced)
         partiesById[updated.id] = updated
         publishPartyState(updated)
         return Result.success(updated)
@@ -317,10 +323,40 @@ class DefaultPartyService(
     override suspend fun setRank(sessionId: String, newRank: PartyRank): Result<Party> {
         val party = getPartyForSession(sessionId)
             ?: return Result.failure(IllegalStateException("You are not in a party."))
+        val currentMember = party.findMember(sessionId)
+            ?: return Result.failure(IllegalStateException("You are not in a party."))
+
+        if (party.leaderSessionId == sessionId && newRank != PartyRank.FRONT) {
+            return Result.failure(
+                IllegalStateException("As party leader, you must always remain in the Front rank."),
+            )
+        }
+        if (currentMember.rank == newRank) {
+            return Result.success(party)
+        }
 
         val updatedMembers = party.members.map { member ->
             if (member.sessionId == sessionId) member.copy(rank = newRank) else member
         }
+        val frontCount = updatedMembers.count { it.rank == PartyRank.FRONT }
+        val midCount = updatedMembers.count { it.rank == PartyRank.MID }
+        val backCount = updatedMembers.count { it.rank == PartyRank.BACK }
+
+        if (midCount > frontCount) {
+            return Result.failure(
+                IllegalStateException(
+                    "Mid rank ($midCount) cannot have more members than Front rank ($frontCount).",
+                ),
+            )
+        }
+        if (backCount > frontCount) {
+            return Result.failure(
+                IllegalStateException(
+                    "Back rank ($backCount) cannot have more members than Front rank ($frontCount).",
+                ),
+            )
+        }
+
         val updated = party.copy(members = updatedMembers)
         partiesById[updated.id] = updated
         publishPartyState(updated)
@@ -413,6 +449,41 @@ class DefaultPartyService(
         if (query.isEmpty()) return null
         return party.members.firstOrNull { it.name.equals(query, ignoreCase = true) }
             ?: party.members.firstOrNull { it.name.startsWith(query, ignoreCase = true) }
+    }
+
+    /**
+     * Guarantees the party formation invariants after leadership changes or departures:
+     * 1. The party leader is always [PartyRank.FRONT].
+     * 2. Neither [PartyRank.MID] nor [PartyRank.BACK] may exceed [PartyRank.FRONT] count.
+     * Any overflowing member is pulled forward into [PartyRank.FRONT] (earliest joined first).
+     */
+    private fun rebalanceRanks(members: List<PartyMember>, leaderSessionId: String): List<PartyMember> {
+        val mutable = members.map { member ->
+            if (member.sessionId == leaderSessionId && member.rank != PartyRank.FRONT) {
+                member.copy(rank = PartyRank.FRONT)
+            } else {
+                member
+            }
+        }.toMutableList()
+
+        while (true) {
+            val frontCount = mutable.count { it.rank == PartyRank.FRONT }
+            val midCount = mutable.count { it.rank == PartyRank.MID }
+            val backCount = mutable.count { it.rank == PartyRank.BACK }
+            val overflowRank = when {
+                midCount > frontCount -> PartyRank.MID
+                backCount > frontCount -> PartyRank.BACK
+                else -> null
+            } ?: break
+
+            val idx = mutable.withIndex()
+                .filter { it.value.rank == overflowRank }
+                .minByOrNull { it.value.joinedAtEpochMs }
+                ?.index ?: break
+            mutable[idx] = mutable[idx].copy(rank = PartyRank.FRONT)
+        }
+
+        return mutable
     }
 
     private fun clearInvitesForParty(partyId: String) {

@@ -140,9 +140,10 @@ class PostgresRealmRepository(
                     stmt.executeUpdate("DELETE FROM $schema.mobs")
                     stmt.executeUpdate("DELETE FROM $schema.room_currencies")
                     stmt.executeUpdate("DELETE FROM $schema.rooms")
+                    stmt.executeUpdate("DELETE FROM $schema.shop_items")
                     stmt.executeUpdate("DELETE FROM $schema.shops")
                     stmt.executeUpdate("DELETE FROM $schema.player_worn_items")
-                    stmt.executeUpdate("DELETE FROM $schema.items")
+                    stmt.executeUpdate("DELETE FROM $schema.item_locations")
                 }
 
                 // Refresh existing players to fresh realm spawn while preserving their account linkage
@@ -207,6 +208,9 @@ class PostgresRealmRepository(
                     )
                 }
 
+                // 3b. Hydrate $schema.shop_items from content.shop_items
+                val hydratedShopItems = hydrateShopItems(conn, schema)
+
                 // 4. Hydrate permanent NPCs into $schema.mobs from content.rooms + content.monsters
                 val hydratedMobs = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
@@ -237,23 +241,14 @@ class PostgresRealmRepository(
                     )
                 }
 
-                // 6. Hydrate placed ground items into $schema.items from content.room_placed_items
-                val hydratedGroundItems = conn.prepareStatement(
-                    """
-                    INSERT INTO $schema.items (
-                        item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
-                    )
-                    SELECT
-                        ci.id, GREATEST(ci.uses, 0), CAST(? AS global.item_location_type), sr.id::text, NULL, false
-                    FROM content.room_placed_items rpi
-                    JOIN content.rooms cr ON cr.map_number = rpi.map_number AND cr.room_number = rpi.room_number
-                    JOIN $schema.rooms sr ON sr.room_id = cr.id
-                    JOIN content.items ci ON ci.id = rpi.item_id
-                    """.trimIndent(),
-                ).use { stmt ->
-                    stmt.setString(1, ItemLocationType.ROOM_FLOOR.dbValue)
-                    stmt.executeUpdate()
-                }
+                // 6a. Hydrate placed room items (ROOM_FLOOR & ROOM_HIDDEN) into $schema.item_locations
+                val hydratedGroundItems = hydrateRoomPlacedItemLocations(conn, schema)
+
+                // 6b. Hydrate stocked shop items (SHOP_STOCK) into $schema.item_locations
+                val hydratedShopItemLocations = hydrateShopStockItemLocations(conn, schema)
+
+                // 6c. Hydrate permanent NPC equipment/loot (MOB_INVENTORY) into $schema.item_locations
+                val hydratedMobItemLocations = hydrateMobInventoryItemLocations(conn, schema)
 
                 conn.commit()
                 return RealmGenerationReport(
@@ -265,6 +260,9 @@ class PostgresRealmRepository(
                     hydratedMobs = hydratedMobs,
                     hydratedMobCurrencies = hydratedMobCurrencies,
                     hydratedGroundItems = hydratedGroundItems,
+                    hydratedShopItems = hydratedShopItems,
+                    hydratedShopItemLocations = hydratedShopItemLocations,
+                    hydratedMobItemLocations = hydratedMobItemLocations,
                     importReport = importReport,
                 )
             } catch (e: Exception) {
@@ -343,6 +341,23 @@ class PostgresRealmRepository(
                     )
                 }
 
+                // 2b. Reconcile $schema.shop_items and SHOP_STOCK item_locations
+                hydrateShopItems(conn, schema)
+                conn.createStatement().use { stmt ->
+                    stmt.executeUpdate(
+                        """
+                        DELETE FROM $schema.shop_items si
+                        USING $schema.shops ss
+                        WHERE ss.id = si.shop_id
+                          AND NOT EXISTS (
+                              SELECT 1 FROM content.shop_items csi
+                              WHERE csi.shop_id = ss.shop_type_id AND csi.item_id = si.item_id
+                          )
+                        """.trimIndent(),
+                    )
+                }
+                hydrateMissingShopStockItemLocations(conn, schema)
+
                 // 3. Reconcile mobs (remove mobs in deleted rooms or with deleted templates; spawn new perm NPCs)
                 val mobsRemoved = conn.createStatement().use { stmt ->
                     stmt.executeUpdate(
@@ -415,8 +430,9 @@ class PostgresRealmRepository(
                 playersCount = queryCount(conn, "SELECT count(*) FROM $schema.players"),
                 stateRoomsCount = queryCount(conn, "SELECT count(*) FROM $schema.rooms"),
                 stateMobsCount = queryCount(conn, "SELECT count(*) FROM $schema.mobs"),
-                stateItemsCount = queryCount(conn, "SELECT count(*) FROM $schema.items"),
+                stateItemsCount = queryCount(conn, "SELECT count(*) FROM $schema.item_locations"),
                 stateShopsCount = queryCount(conn, "SELECT count(*) FROM $schema.shops"),
+                stateShopItemsCount = queryCount(conn, "SELECT count(*) FROM $schema.shop_items"),
                 contentRoomsCount = queryCount(conn, "SELECT count(*) FROM content.rooms"),
                 contentSpellsCount = queryCount(conn, "SELECT count(*) FROM content.spells"),
                 contentAbilitiesCount = queryCount(conn, "SELECT count(*) FROM content.abilities"),
@@ -536,12 +552,12 @@ class PostgresRealmRepository(
     private fun reconcileItemsAndEquipment(conn: Connection, schema: String): List<ItemReconciliationEntry> {
         val entries = mutableListOf<ItemReconciliationEntry>()
 
-        // 1. Remove $schema.items whose content.items template was deleted
+        // 1. Remove $schema.item_locations whose content.items template was deleted
         val deletedItemIds = mutableListOf<Int>()
         conn.prepareStatement(
             """
             SELECT si.id, si.item_type_id, w.player_id
-            FROM $schema.items si
+            FROM $schema.item_locations si
             LEFT JOIN $schema.player_worn_items w ON w.item_id = si.id
             WHERE NOT EXISTS (SELECT 1 FROM content.items ci WHERE ci.id = si.item_type_id)
             """.trimIndent(),
@@ -569,7 +585,7 @@ class PostgresRealmRepository(
             conn.createStatement().use { stmt ->
                 stmt.executeUpdate(
                     """
-                    DELETE FROM $schema.items si
+                    DELETE FROM $schema.item_locations si
                     WHERE NOT EXISTS (SELECT 1 FROM content.items ci WHERE ci.id = si.item_type_id)
                     """.trimIndent(),
                 )
@@ -600,7 +616,7 @@ class PostgresRealmRepository(
                 END AS violation_reason
             FROM $schema.player_worn_items w
             JOIN $schema.players p ON p.id = w.player_id
-            JOIN $schema.items si ON si.id = w.item_id
+            JOIN $schema.item_locations si ON si.id = w.item_id
             JOIN content.items ci ON ci.id = si.item_type_id
             LEFT JOIN $schema.player_stats ps ON ps.player_id = p.id AND ps.stat_key = 'strength'
             """.trimIndent(),
@@ -635,7 +651,7 @@ class PostgresRealmRepository(
         // 3. Clamp uses_left on items whose max uses decreased in content.items
         conn.prepareStatement(
             """
-            UPDATE $schema.items si
+            UPDATE $schema.item_locations si
             SET uses_left = ci.uses
             FROM content.items ci
             WHERE si.item_type_id = ci.id
@@ -661,6 +677,272 @@ class PostgresRealmRepository(
         }
 
         return entries
+    }
+
+    override fun ensureRealmsHydrated(): Map<String, RealmGenerationReport> {
+        val reports = linkedMapOf<String, RealmGenerationReport>()
+        val schemas = dataSourceProvider.getConnection().use { conn ->
+            val list = mutableListOf<String>()
+            conn.prepareStatement(
+                """
+                SELECT r.schema_name
+                FROM global.realms r
+                JOIN information_schema.schemata s ON s.schema_name = r.schema_name
+                ORDER BY r.id
+                """.trimIndent(),
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        list.add(resolveTargetSchema(explicitSchema = rs.getString("schema_name")))
+                    }
+                }
+            }
+            list
+        }
+
+        for (schema in schemas) {
+            val counts = dataSourceProvider.getConnection().use { conn ->
+                val r = queryCount(conn, "SELECT count(*) FROM $schema.rooms")
+                val sh = queryCount(conn, "SELECT count(*) FROM $schema.shops")
+                val si = queryCount(conn, "SELECT count(*) FROM $schema.shop_items")
+                val ssl = queryCount(
+                    conn,
+                    "SELECT count(*) FROM $schema.item_locations WHERE location_type = '${ItemLocationType.SHOP_STOCK.dbValue}'::content.item_location_type",
+                )
+                val cr = queryCount(conn, "SELECT count(*) FROM content.rooms")
+                val csi = queryCount(conn, "SELECT count(*) FROM content.shop_items")
+                val mobs = queryCount(conn, "SELECT count(*) FROM $schema.mobs")
+                val mobInv = queryCount(
+                    conn,
+                    "SELECT count(*) FROM $schema.item_locations WHERE location_type = '${ItemLocationType.MOB_INVENTORY.dbValue}'::content.item_location_type",
+                )
+                intArrayOf(r, sh, si, ssl, cr, csi, mobs, mobInv)
+            }
+            val roomsCount = counts[0]
+            val shopsCount = counts[1]
+            val shopItemsCount = counts[2]
+            val shopStockLocationsCount = counts[3]
+            val contentRoomsCount = counts[4]
+            val contentShopItemsCount = counts[5]
+            val mobsCount = counts[6]
+            val mobInvLocationsCount = counts[7]
+
+            if (roomsCount == 0 && contentRoomsCount > 0) {
+                // First-time full realm hydration
+                reports[schema] = generateFreshRealm(
+                    RealmGenerationOptions(
+                        runImportPipeline = false,
+                        resetPlayersToSpawn = false,
+                        realmSchema = schema,
+                    ),
+                )
+            } else if (
+                ((shopItemsCount == 0 || shopStockLocationsCount == 0) && contentShopItemsCount > 0) ||
+                (mobInvLocationsCount == 0 && mobsCount > 0)
+            ) {
+                // Non-destructive backfill of shop_items and shop/mob item_locations for already-hydrated realms
+                dataSourceProvider.getConnection().use { conn ->
+                    conn.autoCommit = false
+                    try {
+                        val addedShops = if (shopsCount == 0) {
+                            conn.createStatement().use { stmt ->
+                                stmt.executeUpdate(
+                                    """
+                                    INSERT INTO $schema.shops (shop_type_id)
+                                    SELECT s.id
+                                    FROM content.shops s
+                                    WHERE NOT EXISTS (SELECT 1 FROM $schema.shops ss WHERE ss.shop_type_id = s.id)
+                                    ORDER BY s.id
+                                    """.trimIndent(),
+                                )
+                            }
+                        } else {
+                            0
+                        }
+                        val addedShopItems = hydrateShopItems(conn, schema)
+                        val addedShopStockLocs = hydrateMissingShopStockItemLocations(conn, schema)
+                        val addedMobLocs = if (mobInvLocationsCount == 0 && mobsCount > 0) {
+                            hydrateMobInventoryItemLocations(conn, schema)
+                        } else {
+                            0
+                        }
+                        val accounts = queryCount(conn, "SELECT count(*) FROM global.accounts")
+                        conn.commit()
+                        reports[schema] = RealmGenerationReport(
+                            preservedAccounts = accounts,
+                            refreshedPlayers = 0,
+                            hydratedRooms = 0,
+                            hydratedRoomCurrencies = 0,
+                            hydratedShops = addedShops,
+                            hydratedMobs = 0,
+                            hydratedMobCurrencies = 0,
+                            hydratedGroundItems = 0,
+                            hydratedShopItems = addedShopItems,
+                            hydratedShopItemLocations = addedShopStockLocs,
+                            hydratedMobItemLocations = addedMobLocs,
+                        )
+                    } catch (e: Exception) {
+                        conn.rollback()
+                        throw e
+                    } finally {
+                        conn.autoCommit = true
+                    }
+                }
+            }
+        }
+        return reports
+    }
+
+    private fun hydrateShopItems(conn: Connection, schema: String): Int =
+        conn.createStatement().use { stmt ->
+            stmt.executeUpdate(
+                """
+                INSERT INTO $schema.shop_items (
+                    shop_id, item_id, current_stock, max_stock, normal_stock,
+                    regen_time, regen_number, regen_percent
+                )
+                SELECT DISTINCT ON (ss.id, csi.item_id)
+                    ss.id,
+                    csi.item_id,
+                    GREATEST(csi.normal_stock, 0),
+                    GREATEST(csi.max_stock, 0),
+                    GREATEST(csi.normal_stock, 0),
+                    csi.regen_time,
+                    csi.regen_number,
+                    csi.regen_percent
+                FROM content.shop_items csi
+                JOIN $schema.shops ss ON ss.shop_type_id = csi.shop_id
+                JOIN content.items ci ON ci.id = csi.item_id
+                ORDER BY ss.id, csi.item_id, csi.id
+                ON CONFLICT (shop_id, item_id) DO NOTHING
+                """.trimIndent(),
+            )
+        }
+
+    private fun hydrateRoomPlacedItemLocations(conn: Connection, schema: String): Int =
+        conn.prepareStatement(
+            """
+            INSERT INTO $schema.item_locations (
+                item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
+            )
+            SELECT
+                ci.id,
+                GREATEST(ci.uses, 0),
+                CASE WHEN rpi.hidden
+                     THEN CAST(? AS content.item_location_type)
+                     ELSE CAST(? AS content.item_location_type)
+                END,
+                sr.id::text,
+                NULL,
+                false
+            FROM content.room_placed_items rpi
+            JOIN content.rooms cr ON cr.map_number = rpi.map_number AND cr.room_number = rpi.room_number
+            JOIN $schema.rooms sr ON sr.room_id = cr.id
+            JOIN content.items ci ON ci.id = rpi.item_id
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.setString(1, ItemLocationType.ROOM_HIDDEN.dbValue)
+            stmt.setString(2, ItemLocationType.ROOM_FLOOR.dbValue)
+            stmt.executeUpdate()
+        }
+
+    private fun hydrateShopStockItemLocations(conn: Connection, schema: String): Int =
+        conn.prepareStatement(
+            """
+            INSERT INTO $schema.item_locations (
+                item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
+            )
+            SELECT
+                ci.id,
+                GREATEST(ci.uses, 0),
+                CAST(? AS content.item_location_type),
+                si.shop_id::text,
+                NULL,
+                false
+            FROM $schema.shop_items si
+            JOIN content.items ci ON ci.id = si.item_id
+            WHERE si.current_stock > 0
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.setString(1, ItemLocationType.SHOP_STOCK.dbValue)
+            stmt.executeUpdate()
+        }
+
+    private fun hydrateMissingShopStockItemLocations(conn: Connection, schema: String): Int =
+        conn.prepareStatement(
+            """
+            INSERT INTO $schema.item_locations (
+                item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
+            )
+            SELECT
+                ci.id,
+                GREATEST(ci.uses, 0),
+                CAST(? AS content.item_location_type),
+                si.shop_id::text,
+                NULL,
+                false
+            FROM $schema.shop_items si
+            JOIN content.items ci ON ci.id = si.item_id
+            WHERE si.current_stock > 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM $schema.item_locations il
+                  WHERE il.location_type = CAST(? AS content.item_location_type)
+                    AND il.location_id = si.shop_id::text
+                    AND il.item_type_id = si.item_id
+              )
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.setString(1, ItemLocationType.SHOP_STOCK.dbValue)
+            stmt.setString(2, ItemLocationType.SHOP_STOCK.dbValue)
+            stmt.executeUpdate()
+        }
+
+    private fun hydrateMobInventoryItemLocations(conn: Connection, schema: String): Int {
+        val weaponRows = conn.prepareStatement(
+            """
+            INSERT INTO $schema.item_locations (
+                item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
+            )
+            SELECT
+                ci.id,
+                GREATEST(ci.uses, 0),
+                CAST(? AS content.item_location_type),
+                sm.id::text,
+                NULL,
+                false
+            FROM $schema.mobs sm
+            JOIN content.monsters cm ON cm.id = sm.monster_id
+            JOIN content.items ci ON ci.id = cm.weapon_number
+            WHERE cm.weapon_number > 0
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.setString(1, ItemLocationType.MOB_INVENTORY.dbValue)
+            stmt.executeUpdate()
+        }
+
+        val guaranteedLootRows = conn.prepareStatement(
+            """
+            INSERT INTO $schema.item_locations (
+                item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint
+            )
+            SELECT
+                ci.id,
+                GREATEST(COALESCE(NULLIF(mli.uses, 0), ci.uses), 0),
+                CAST(? AS content.item_location_type),
+                sm.id::text,
+                NULL,
+                false
+            FROM $schema.mobs sm
+            JOIN content.monster_loot_items mli ON mli.monster_id = sm.monster_id
+            JOIN content.items ci ON ci.id = mli.item_id
+            WHERE mli.drop_percent >= 100
+            """.trimIndent(),
+        ).use { stmt ->
+            stmt.setString(1, ItemLocationType.MOB_INVENTORY.dbValue)
+            stmt.executeUpdate()
+        }
+
+        return weaponRows + guaranteedLootRows
     }
 
     private fun resolveValidRoom(conn: Connection, preferredMapId: Int, preferredRoomId: Int): Pair<Int, Int> {

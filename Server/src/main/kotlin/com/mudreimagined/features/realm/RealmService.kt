@@ -45,6 +45,12 @@ interface RealmService {
      * Returns current row counts across key `content.*`, `global.*`, and target realm schema tables.
      */
     fun getRealmStatus(realmSchema: String? = null): RealmStatusReport
+
+    /**
+     * Ensures every active realm schema has been hydrated at least once (rooms, shops, `shop_items`,
+     * mobs, and all `item_locations`). Safe to invoke on every server startup.
+     */
+    fun ensureRealmsHydrated(): Map<String, RealmGenerationReport> = emptyMap()
 }
 
 /**
@@ -186,4 +192,25 @@ class DefaultRealmService(
      */
     override fun getRealmStatus(realmSchema: String?): RealmStatusReport =
         realmRepository.getRealmStatus(realmSchema)
+
+    /**
+     * Ensures every active realm schema is hydrated with rooms, shops, `shop_items`, mobs,
+     * and all `item_locations`.
+     */
+    override fun ensureRealmsHydrated(): Map<String, RealmGenerationReport> {
+        val reports = realmRepository.ensureRealmsHydrated()
+        for ((schema, report) in reports) {
+            logger.info(
+                "Hydrated realm '{}': rooms={}, shops={}, shopItems={}, groundItems={}, shopItemLocations={}, mobItemLocations={}",
+                schema,
+                report.hydratedRooms,
+                report.hydratedShops,
+                report.hydratedShopItems,
+                report.hydratedGroundItems,
+                report.hydratedShopItemLocations,
+                report.hydratedMobItemLocations,
+            )
+        }
+        return reports
+    }
 }

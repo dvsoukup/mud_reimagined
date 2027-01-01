@@ -42,20 +42,34 @@ public static class PartyRankPositioner
     /// <summary>Maximum number of teammates displayed alongside the local player.</summary>
     public const int MaxTeammates = MaxPartySize - 1;
 
-    /// <summary>Base Z depth for Front-rank characters (closest to monsters at negative Z).</summary>
-    public const float FrontRankBaseZ = -0.80f;
+    /// <summary>Base X offset for Front-rank characters (anchored at room center).</summary>
+    public const float FrontRankBaseX = 0.00f;
+
+    /// <summary>Base Z depth for Front-rank characters (anchored at room center, closest to monsters).</summary>
+    public const float FrontRankBaseZ = 0.00f;
+
+    /// <summary>Base X offset for Mid-rank characters (shifted down-left behind Front rank).</summary>
+    public const float MidRankBaseX = -1.10f;
 
     /// <summary>Base Z depth for Mid-rank characters (standing behind Front rank).</summary>
-    public const float MidRankBaseZ = 0.70f;
+    public const float MidRankBaseZ = 1.50f;
+
+    /// <summary>Base X offset for Back-rank characters (shifted further down-left behind Mid rank).</summary>
+    public const float BackRankBaseX = -2.20f;
 
     /// <summary>Base Z depth for Back-rank characters (standing furthest from monsters).</summary>
-    public const float BackRankBaseZ = 2.20f;
+    public const float BackRankBaseZ = 3.00f;
 
     /// <summary>Horizontal spacing in world units between adjacent members in the same rank row.</summary>
     public const float MemberHorizontalSpacing = 1.40f;
 
     /// <summary>Maximum members placed on a single horizontal sub-row before staggering into a second sub-row.</summary>
     public const int MaxMembersPerSubRow = 5;
+
+    /// <summary>
+    /// Subtle X shift for a second sub-row within the same rank, matching the down-left formation axis.
+    /// </summary>
+    public const float SubRowOffsetX = -0.40f;
 
     /// <summary>
     /// Subtle depth offset for a second sub-row within the same rank when more than 5 members share a rank.
@@ -89,6 +103,14 @@ public static class PartyRankPositioner
         PartyFormationRank.Front => "FRONT",
         PartyFormationRank.Back => "BACK",
         _ => "MID",
+    };
+
+    /// <summary>Returns the base X coordinate for a formation rank.</summary>
+    public static float BaseXForRank(PartyFormationRank rank) => rank switch
+    {
+        PartyFormationRank.Front => FrontRankBaseX,
+        PartyFormationRank.Back => BackRankBaseX,
+        _ => MidRankBaseX,
     };
 
     /// <summary>Returns the base Z depth coordinate for a formation rank.</summary>
@@ -128,6 +150,7 @@ public static class PartyRankPositioner
 
             if (rankMembers.Count == 0) continue;
 
+            float baseX = BaseXForRank(rank);
             float baseZ = BaseZForRank(rank);
             int totalInRank = rankMembers.Count;
 
@@ -139,7 +162,7 @@ public static class PartyRankPositioner
                 int countInSubRow = Math.Min(MaxMembersPerSubRow, remaining);
 
                 float centerOffset = (countInSubRow - 1) * 0.5f;
-                float x = (indexInSubRow - centerOffset) * MemberHorizontalSpacing;
+                float x = baseX + (subRow * SubRowOffsetX) + (indexInSubRow - centerOffset) * MemberHorizontalSpacing;
                 float z = baseZ + (subRow * SubRowDepthOffsetZ);
 
                 var member = rankMembers[index];

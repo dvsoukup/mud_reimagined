@@ -1,4 +1,5 @@
 using Godot;
+using MudReimagined.Features.UI;
 using MudReimagined.Protocol;
 
 namespace MudReimagined.Features.World.Diorama;
@@ -60,7 +61,12 @@ public sealed class DioramaRoomRenderer
         return new Vector3(v.X * RoomSpacing, v.Y * VerticalSpacing, v.Z * RoomSpacing);
     }
 
-    public void RenderSnapshot(Node3D worldRoot, WorldSnapshotPayload snapshot, RoomNodeProto currentRoom, string localPlayerName = "")
+    public void RenderSnapshot(
+        Node3D worldRoot,
+        WorldSnapshotPayload snapshot,
+        RoomNodeProto currentRoom,
+        string localPlayerName = "",
+        IReadOnlyList<PartySlotPosition>? partySlots = null)
     {
         foreach (Node child in worldRoot.GetChildren())
         {
@@ -152,7 +158,14 @@ public sealed class DioramaRoomRenderer
                     .ToList();
 
                 if (room.Entities.Count == 0 && otherPlayers.Count == 0) continue;
-                PlaceRoomEntities(worldRoot, room, RelativePos(room), fallbackMobTex, playerTex, otherPlayers);
+                PlaceRoomEntities(
+                    worldRoot,
+                    room,
+                    RelativePos(room),
+                    fallbackMobTex,
+                    playerTex,
+                    otherPlayers,
+                    isCurrent ? partySlots : null);
             }
         }
     }
@@ -238,12 +251,28 @@ public sealed class DioramaRoomRenderer
         Vector3 center,
         Texture2D? fallbackMobTex,
         Texture2D? playerTex,
-        IReadOnlyList<string> otherPlayers)
+        IReadOnlyList<string> otherPlayers,
+        IReadOnlyList<PartySlotPosition>? partySlots = null)
     {
+        var partySlotMap = partySlots is { Count: > 0 }
+            ? partySlots.GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase)
+            : null;
+
+        var partyTeammates = new List<(string Name, PartySlotPosition Slot)>();
+        var nonPartyPlayers = new List<string>();
+        foreach (string pName in otherPlayers)
+        {
+            if (partySlotMap is not null && partySlotMap.TryGetValue(pName, out var slotPos))
+                partyTeammates.Add((pName, slotPos));
+            else
+                nonPartyPlayers.Add(pName);
+        }
+
         int mobCount = fallbackMobTex is not null ? room.Entities.Count : 0;
-        int playerCount = playerTex is not null ? otherPlayers.Count : 0;
-        int totalCount = mobCount + playerCount;
-        if (totalCount == 0) return;
+        int nonPartyPlayerCount = playerTex is not null ? nonPartyPlayers.Count : 0;
+        int arcCount = mobCount + nonPartyPlayerCount;
+        if (arcCount == 0 && (playerTex is null || partyTeammates.Count == 0)) return;
 
         int roomSeed = StableHash(room.RoomId);
         int slot = 0;
@@ -253,7 +282,7 @@ public sealed class DioramaRoomRenderer
             for (int i = 0; i < room.Entities.Count; i++, slot++)
             {
                 var ent = room.Entities[i];
-                var pos = ComputeRoomSlotPosition(center, slot, totalCount);
+                var pos = ComputeRoomSlotPosition(center, slot, arcCount);
                 var tex = _art.TryGet(ArtCategory.Monsters, ent.ArtKey) ?? fallbackMobTex;
                 float height = ent.ArtKey == "orc_rogue" ? 2.55f : 2.25f;
 
@@ -278,10 +307,10 @@ public sealed class DioramaRoomRenderer
 
         if (playerTex is not null)
         {
-            for (int i = 0; i < otherPlayers.Count; i++, slot++)
+            for (int i = 0; i < nonPartyPlayers.Count; i++, slot++)
             {
-                string playerName = otherPlayers[i];
-                var pos = ComputeRoomSlotPosition(center, slot, totalCount);
+                string playerName = nonPartyPlayers[i];
+                var pos = ComputeRoomSlotPosition(center, slot, arcCount);
 
                 var cutout = new AnimatedEntityCutout
                 {
@@ -299,6 +328,51 @@ public sealed class DioramaRoomRenderer
                 worldRoot.AddChild(cutout);
                 Entities.Add(cutout);
             }
+
+            foreach (var (playerName, slotPos) in partyTeammates)
+            {
+                var pos = center + new Vector3(slotPos.X, 0.04f, slotPos.Z);
+                var cutout = new AnimatedEntityCutout
+                {
+                    RoomId = room.RoomId,
+                    InstanceId = slotPos.SessionId,
+                    EntityName = playerName,
+                    Hostile = false,
+                    IsPlayer = true,
+                    Alignment = 4,
+                    Level = 0,
+                    MobType = "humanoid",
+                    Position = pos,
+                };
+                cutout.Setup(playerTex, heightMeters: 2.65f, flipH: false, seed: StableHash(room.RoomId + ":" + playerName), currentHp: 0, maxHp: 0);
+                worldRoot.AddChild(cutout);
+                Entities.Add(cutout);
+            }
+        }
+    }
+
+    public void ApplyPartyFormationPositions(
+        string currentRoomId,
+        Vector3 roomCenter,
+        IReadOnlyList<PartySlotPosition> partySlots)
+    {
+        if (string.IsNullOrEmpty(currentRoomId) || partySlots.Count == 0) return;
+
+        var slotByName = partySlots
+            .GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var cutout in Entities)
+        {
+            if (!GodotObject.IsInstanceValid(cutout) || cutout.IsDying || cutout.IsDeadRemoved) continue;
+            if (!cutout.IsPlayer || !cutout.RoomId.Equals(currentRoomId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!slotByName.TryGetValue(cutout.EntityName, out var slot)) continue;
+
+            var targetPos = roomCenter + new Vector3(slot.X, 0.04f, slot.Z);
+            if (cutout.Position.DistanceTo(targetPos) > 0.05f)
+            {
+                cutout.StartWalkIn(cutout.Position, targetPos, durationSec: 0.25f);
+            }
         }
     }
 
@@ -311,7 +385,11 @@ public sealed class DioramaRoomRenderer
         return center + new Vector3(MathF.Cos(angle) * radius, 0.04f, MathF.Sin(angle) * radius);
     }
 
-    public AnimatedEntityCutout? SpawnLiveActor(Node3D worldRoot, RoomNodeProto currentRoom, RoomActorEvent actor)
+    public AnimatedEntityCutout? SpawnLiveActor(
+        Node3D worldRoot,
+        RoomNodeProto currentRoom,
+        RoomActorEvent actor,
+        Vector3? explicitTargetPos = null)
     {
         Entities.RemoveAll(e => !GodotObject.IsInstanceValid(e) || e.IsDeadRemoved);
 
@@ -322,7 +400,7 @@ public sealed class DioramaRoomRenderer
         float radius = 3.1f + (slotIndex % 2) * 0.85f;
 
         var center = RelativePos(currentRoom);
-        var targetPos = center + new Vector3(MathF.Cos(angle) * radius, 0.04f, MathF.Sin(angle) * radius);
+        var targetPos = explicitTargetPos ?? (center + new Vector3(MathF.Cos(angle) * radius, 0.04f, MathF.Sin(angle) * radius));
 
         bool isPlayer = actor.ActorType.Equals("player", StringComparison.OrdinalIgnoreCase);
 

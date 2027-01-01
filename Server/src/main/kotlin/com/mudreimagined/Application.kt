@@ -15,6 +15,7 @@ import com.mudreimagined.features.commands.gameEngineModule
 import com.mudreimagined.features.economy.economyModule
 import com.mudreimagined.features.progression.progressionModule
 import com.mudreimagined.features.quests.questModule
+import com.mudreimagined.features.realm.RealmService
 import com.mudreimagined.features.realm.RealmTransport
 import com.mudreimagined.features.realm.realmModule
 import com.mudreimagined.features.reputation.reputationModule
@@ -96,6 +97,9 @@ fun Application.module() {
 
     val schemaMigrationRunner by inject<SchemaMigrationRunner>()
     schemaMigrationRunner.runPendingMigrations()
+
+    val realmService by inject<RealmService>()
+    realmService.ensureRealmsHydrated()
 
     val webSocketTransport by inject<WebSocketTransport>()
     val authenticationTransport by inject<AuthenticationTransport>()

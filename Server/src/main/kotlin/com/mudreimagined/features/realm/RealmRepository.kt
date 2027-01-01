@@ -32,4 +32,12 @@ interface RealmRepository {
      * Returns current row counts across key `content.*`, `global.*`, and target realm schema tables.
      */
     fun getRealmStatus(realmSchema: String? = null): RealmStatusReport
+
+    /**
+     * Ensures every active realm schema has been hydrated at least once (populating rooms,
+     * shops, `shop_items`, mobs, and all `item_locations` from `content.*`).
+     *
+     * @return Map of realm schema name to [RealmGenerationReport] for each realm that was hydrated or backfilled.
+     */
+    fun ensureRealmsHydrated(): Map<String, RealmGenerationReport> = emptyMap()
 }

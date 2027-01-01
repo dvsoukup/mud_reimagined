@@ -134,4 +134,29 @@ public sealed class PartyRankPositionerTests
         Assert.Equal("M", PartyRankPositioner.ToShortTag(PartyFormationRank.Mid));
         Assert.Equal("B", PartyRankPositioner.ToShortTag(PartyFormationRank.Back));
     }
+
+    [Fact]
+    public void SingleFrontRankerStandsAtRoomCenterAndMidBackShiftDownLeft()
+    {
+        var members = new[]
+        {
+            new PartyMemberProto { SessionId = "s-front", Name = "Aldric", Rank = "FRONT", IsLeader = true },
+            new PartyMemberProto { SessionId = "s-mid", Name = "Lyra", Rank = "MID" },
+            new PartyMemberProto { SessionId = "s-back", Name = "Bram", Rank = "BACK" },
+        };
+
+        var positions = PartyRankPositioner.ComputePositions(members);
+
+        var front = Assert.Single(positions, p => p.Rank == PartyFormationRank.Front);
+        var mid = Assert.Single(positions, p => p.Rank == PartyFormationRank.Mid);
+        var back = Assert.Single(positions, p => p.Rank == PartyFormationRank.Back);
+
+        // Single front ranker sits right at room center (0, 0)
+        Assert.Equal(0f, front.X, precision: 3);
+        Assert.Equal(0f, front.Z, precision: 3);
+
+        // Mid and Back ranks extend down-left (-X, +Z) behind Front rank
+        Assert.True(mid.X < front.X && mid.Z > front.Z, $"Expected Mid ({mid.X}, {mid.Z}) down-left of Front ({front.X}, {front.Z})");
+        Assert.True(back.X < mid.X && back.Z > mid.Z, $"Expected Back ({back.X}, {back.Z}) down-left of Mid ({mid.X}, {mid.Z})");
+    }
 }

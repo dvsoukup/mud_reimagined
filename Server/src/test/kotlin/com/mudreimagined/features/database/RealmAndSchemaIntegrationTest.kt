@@ -7,6 +7,11 @@ import com.mudreimagined.features.authentication.PostgresAccountRepository
 import com.mudreimagined.features.authentication.Rfc6238TotpAuthenticator
 import com.mudreimagined.features.character.PersistedPlayer
 import com.mudreimagined.features.character.PostgresPlayerRepository
+import com.mudreimagined.features.items.ItemCatalogRepository
+import com.mudreimagined.features.items.ItemInstance
+import com.mudreimagined.features.items.ItemLocationType
+import com.mudreimagined.features.items.ItemTemplate
+import com.mudreimagined.features.items.PostgresItemCatalogRepository
 import com.mudreimagined.features.messages.MessageFormatter
 import com.mudreimagined.features.messages.PostgresMessageCatalogRepository
 import com.mudreimagined.features.realm.DefaultImportSchemaValidator
@@ -16,6 +21,7 @@ import com.mudreimagined.features.realm.PostgresImportSchemaInspector
 import com.mudreimagined.features.realm.PostgresRealmRepository
 import com.mudreimagined.shared.config.ServerConfig
 import com.mudreimagined.shared.database.HikariDataSourceProvider
+import com.mudreimagined.shared.database.PostgresSchemaMigrationRunner
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
@@ -47,6 +53,7 @@ class RealmAndSchemaIntegrationTest {
         }.getOrDefault(false)
 
         if (dbAvailable) {
+            PostgresSchemaMigrationRunner(dataSourceProvider).runPendingMigrations()
             messageCatalog = PostgresMessageCatalogRepository(dataSourceProvider)
             realmRepo = PostgresRealmRepository(dataSourceProvider)
             val schemaValidator = DefaultImportSchemaValidator(PostgresImportSchemaInspector(dataSourceProvider))
@@ -176,7 +183,7 @@ class RealmAndSchemaIntegrationTest {
                 assertTrue(highStrItemTypeId > 0, "Expected at least one wearable item with req_str > 20")
 
                 conn.prepareStatement(
-                    "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (?, 0, 'PLAYER_INVENTORY'::global.item_location_type, ?, ?, false) RETURNING id",
+                    "INSERT INTO realm_silvermere.item_locations (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (?, 0, 'PLAYER_INVENTORY'::content.item_location_type, ?, ?, false) RETURNING id",
                 ).use { stmt ->
                     stmt.setInt(1, highStrItemTypeId)
                     stmt.setString(2, player.id.toString())
@@ -194,9 +201,9 @@ class RealmAndSchemaIntegrationTest {
                     stmt.executeUpdate()
                 }
 
-                // Also insert a realm_silvermere.items row referencing a deleted item template (-99999)
+                // Also insert a realm_silvermere.item_locations row referencing a deleted item template (-99999)
                 conn.prepareStatement(
-                    "INSERT INTO realm_silvermere.items (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (-99999, 1, 'PLAYER_INVENTORY'::global.item_location_type, ?, ?, false) RETURNING id",
+                    "INSERT INTO realm_silvermere.item_locations (item_type_id, uses_left, location_type, location_id, created_by_player_id, delete_at_maint) VALUES (-99999, 1, 'PLAYER_INVENTORY'::content.item_location_type, ?, ?, false) RETURNING id",
                 ).use { stmt ->
                     stmt.setString(1, player.id.toString())
                     stmt.setObject(2, player.id)
@@ -233,9 +240,9 @@ class RealmAndSchemaIntegrationTest {
                 "Item referencing deleted template should be removed",
             )
 
-            // Verify ungeared item still exists safely in realm_silvermere.items inventory
+            // Verify ungeared item still exists safely in realm_silvermere.item_locations inventory
             dataSourceProvider.getConnection().use { conn ->
-                conn.prepareStatement("SELECT count(*) FROM realm_silvermere.items WHERE id = ?").use { stmt ->
+                conn.prepareStatement("SELECT count(*) FROM realm_silvermere.item_locations WHERE id = ?").use { stmt ->
                     stmt.setInt(1, createdItemStateId!!)
                     stmt.executeQuery().use { rs ->
                         rs.next()
@@ -249,7 +256,7 @@ class RealmAndSchemaIntegrationTest {
                         assertEquals(0, rs.getInt(1), "Ungeared item should no longer be worn")
                     }
                 }
-                conn.prepareStatement("SELECT count(*) FROM realm_silvermere.items WHERE id = ?").use { stmt ->
+                conn.prepareStatement("SELECT count(*) FROM realm_silvermere.item_locations WHERE id = ?").use { stmt ->
                     stmt.setInt(1, deletedItemStateId!!)
                     stmt.executeQuery().use { rs ->
                         rs.next()
@@ -260,7 +267,7 @@ class RealmAndSchemaIntegrationTest {
         } finally {
             dataSourceProvider.getConnection().use { conn ->
                 createdItemStateId?.let { id ->
-                    conn.prepareStatement("DELETE FROM realm_silvermere.items WHERE id = ?").use { stmt ->
+                    conn.prepareStatement("DELETE FROM realm_silvermere.item_locations WHERE id = ?").use { stmt ->
                         stmt.setInt(1, id)
                         stmt.executeUpdate()
                     }
@@ -268,6 +275,100 @@ class RealmAndSchemaIntegrationTest {
                 conn.prepareStatement("DELETE FROM global.accounts WHERE id = ?").use { stmt ->
                     stmt.setInt(1, account.id)
                     stmt.executeUpdate()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `content item_location_type enum, realm item_locations, shop_items, and content item catalog work end-to-end`() {
+        assumeTrue(dbAvailable, "PostgreSQL not available")
+
+        // 1. Verify content.item_location_type enum exists and realm tables are item_locations + shop_items
+        dataSourceProvider.getConnection().use { conn ->
+            conn.prepareStatement(
+                """
+                SELECT count(*)
+                FROM pg_type t
+                JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname = 'content' AND t.typname = 'item_location_type'
+                """.trimIndent(),
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    rs.next()
+                    assertEquals(1, rs.getInt(1), "content.item_location_type enum should exist")
+                }
+            }
+
+            conn.prepareStatement(
+                """
+                SELECT udt_schema, udt_name
+                FROM information_schema.columns
+                WHERE table_schema = 'realm_silvermere'
+                  AND table_name = 'item_locations'
+                  AND column_name = 'location_type'
+                """.trimIndent(),
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    assertTrue(rs.next(), "realm_silvermere.item_locations.location_type should exist")
+                    assertEquals("content", rs.getString("udt_schema"))
+                    assertEquals("item_location_type", rs.getString("udt_name"))
+                }
+            }
+
+            conn.prepareStatement(
+                """
+                SELECT count(*)
+                FROM information_schema.tables
+                WHERE table_schema = 'realm_silvermere' AND table_name = 'shop_items'
+                """.trimIndent(),
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    rs.next()
+                    assertEquals(1, rs.getInt(1), "realm_silvermere.shop_items should exist")
+                }
+            }
+        }
+
+        // 2. Verify PostgresItemCatalogRepository loads directly from content.items without fallback
+        val emptyFallback = object : ItemCatalogRepository {
+            override fun getById(id: Int): ItemTemplate? = null
+            override fun findByName(query: String): ItemTemplate? = null
+            override fun allItems(): List<ItemTemplate> = emptyList()
+            override fun createInstance(itemId: Int): ItemInstance? = null
+        }
+        val itemCatalog = PostgresItemCatalogRepository(dataSourceProvider, fallback = emptyFallback)
+        val allItems = itemCatalog.allItems()
+        assertTrue(allItems.size > 1000, "Expected content.items to load directly from PostgreSQL, got ${allItems.size}")
+        assertNotNull(itemCatalog.findByName("grey robes"), "Expected lookup against content.items to find 'grey robes'")
+
+        // 3. Verify ensureRealmsHydrated populates shop_items and all item_locations types across realms
+        realmService.ensureRealmsHydrated()
+        dataSourceProvider.getConnection().use { conn ->
+            for (schema in listOf("realm_silvermere", "realm_khazarad", "realm_rhuduar")) {
+                conn.createStatement().use { stmt ->
+                    stmt.executeQuery("SELECT count(*) FROM $schema.shop_items").use { rs ->
+                        rs.next()
+                        assertTrue(rs.getInt(1) > 1000, "$schema.shop_items should be hydrated")
+                    }
+                    stmt.executeQuery(
+                        "SELECT count(*) FROM $schema.item_locations WHERE location_type = '${ItemLocationType.SHOP_STOCK.dbValue}'::content.item_location_type",
+                    ).use { rs ->
+                        rs.next()
+                        assertTrue(rs.getInt(1) > 500, "$schema.item_locations should contain SHOP_STOCK entries")
+                    }
+                    stmt.executeQuery(
+                        "SELECT count(*) FROM $schema.item_locations WHERE location_type = '${ItemLocationType.ROOM_FLOOR.dbValue}'::content.item_location_type",
+                    ).use { rs ->
+                        rs.next()
+                        assertTrue(rs.getInt(1) > 100, "$schema.item_locations should contain ROOM_FLOOR entries")
+                    }
+                    stmt.executeQuery(
+                        "SELECT count(*) FROM $schema.item_locations WHERE location_type = '${ItemLocationType.MOB_INVENTORY.dbValue}'::content.item_location_type",
+                    ).use { rs ->
+                        rs.next()
+                        assertTrue(rs.getInt(1) > 100, "$schema.item_locations should contain MOB_INVENTORY entries")
+                    }
                 }
             }
         }

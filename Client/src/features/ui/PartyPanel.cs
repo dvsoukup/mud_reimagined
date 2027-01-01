@@ -32,6 +32,7 @@ public partial class PartyPanel : VBoxContainer
 
     private string _localPlayerName = "";
     private PartyFormationRank _localRank = PartyFormationRank.Mid;
+    private bool _isLocalLeader;
 
     private Button _frontRankBtn = null!;
     private Button _midRankBtn = null!;
@@ -92,6 +93,7 @@ public partial class PartyPanel : VBoxContainer
         }
 
         _members.Clear();
+        _isLocalLeader = false;
         if (state is not null && state.Members.Count > 0)
         {
             _members.AddRange(state.Members.Take(PartyRankPositioner.MaxPartySize));
@@ -102,6 +104,7 @@ public partial class PartyPanel : VBoxContainer
             if (selfMember is not null)
             {
                 _localRank = PartyRankPositioner.ParseRank(selfMember.Rank);
+                _isLocalLeader = selfMember.IsLeader;
             }
         }
 
@@ -120,8 +123,7 @@ public partial class PartyPanel : VBoxContainer
         btn.AddThemeFontSizeOverride("font_size", RankButtonFontSizePx);
         btn.Pressed += () =>
         {
-            _localRank = rank;
-            UpdateRankButtonStyles();
+            if (_isLocalLeader && rank != PartyFormationRank.Front) return;
             LocalRankChanged?.Invoke(rank);
             CommandRequested?.Invoke($"party rank {PartyRankPositioner.ToProtocolRank(rank).ToLowerInvariant()}");
         };
@@ -132,6 +134,11 @@ public partial class PartyPanel : VBoxContainer
     private void UpdateRankButtonStyles()
     {
         if (_frontRankBtn is null) return;
+        _frontRankBtn.Disabled = false;
+        _midRankBtn.Disabled = _isLocalLeader;
+        _backRankBtn.Disabled = _isLocalLeader;
+        _midRankBtn.TooltipText = _isLocalLeader ? "Party leader must remain in Front rank." : "";
+        _backRankBtn.TooltipText = _isLocalLeader ? "Party leader must remain in Front rank." : "";
         _theme.StyleButton(_frontRankBtn, primary: _localRank == PartyFormationRank.Front);
         _theme.StyleButton(_midRankBtn, primary: _localRank == PartyFormationRank.Mid);
         _theme.StyleButton(_backRankBtn, primary: _localRank == PartyFormationRank.Back);

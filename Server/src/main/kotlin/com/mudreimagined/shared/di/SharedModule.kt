@@ -1,7 +1,9 @@
 package com.mudreimagined.shared.di
 
 import com.mudreimagined.shared.bus.InMemoryMessageBus
+import com.mudreimagined.shared.bus.InMemorySessionSubscriptionRegistry
 import com.mudreimagined.shared.bus.MessageBus
+import com.mudreimagined.shared.bus.SessionSubscriptionRegistry
 import com.mudreimagined.shared.config.DatabaseConfig
 import com.mudreimagined.shared.config.RealmGameplayConfig
 import com.mudreimagined.shared.config.ServerConfig
@@ -24,11 +26,18 @@ val sharedModule = module {
     single<DataSourceProvider> { HikariDataSourceProvider(get()) }
     single<SchemaMigrationRunner> { PostgresSchemaMigrationRunner(get()) }
     single<MessageBus> { InMemoryMessageBus() }
+    single<SessionSubscriptionRegistry> { InMemorySessionSubscriptionRegistry() }
     single {
         PacketSecurityConfig(
             maxMessagesPerSecond = get<RealmGameplayConfig>().maxMessagesPerSecond,
         )
     }
     single { PacketSecurityGuard(config = get()) }
-    single { WebSocketTransport(messageBus = get(), packetSecurityGuard = get()) }
+    single {
+        WebSocketTransport(
+            messageBus = get(),
+            packetSecurityGuard = get(),
+            sessionRegistry = get(),
+        )
+    }
 }

@@ -126,6 +126,9 @@ data class RealmGenerationReport(
     val hydratedMobs: Int,
     val hydratedMobCurrencies: Int,
     val hydratedGroundItems: Int,
+    val hydratedShopItems: Int = 0,
+    val hydratedShopItemLocations: Int = 0,
+    val hydratedMobItemLocations: Int = 0,
     val importReport: ImportPipelineReport? = null,
     val validationReport: ImportValidationReport? = null,
     val aborted: Boolean = false,
@@ -218,4 +221,5 @@ data class RealmStatusReport(
     val messagesMonstersCount: Int,
     val messagesSpellsCount: Int,
     val messagesItemsCount: Int,
+    val stateShopItemsCount: Int = 0,
 )

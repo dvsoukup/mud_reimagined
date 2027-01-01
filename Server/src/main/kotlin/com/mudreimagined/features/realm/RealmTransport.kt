@@ -55,6 +55,7 @@ class RealmTransport(
                     append("\"stateMobs\":${status.stateMobsCount},")
                     append("\"stateItems\":${status.stateItemsCount},")
                     append("\"stateShops\":${status.stateShopsCount},")
+                    append("\"stateShopItems\":${status.stateShopItemsCount},")
                     append("\"contentRooms\":${status.contentRoomsCount},")
                     append("\"contentSpells\":${status.contentSpellsCount},")
                     append("\"contentAbilities\":${status.contentAbilitiesCount},")
@@ -116,9 +117,12 @@ class RealmTransport(
                     append("\"hydratedRooms\":${report.hydratedRooms},")
                     append("\"hydratedRoomCurrencies\":${report.hydratedRoomCurrencies},")
                     append("\"hydratedShops\":${report.hydratedShops},")
+                    append("\"hydratedShopItems\":${report.hydratedShopItems},")
                     append("\"hydratedMobs\":${report.hydratedMobs},")
                     append("\"hydratedMobCurrencies\":${report.hydratedMobCurrencies},")
-                    append("\"hydratedGroundItems\":${report.hydratedGroundItems}")
+                    append("\"hydratedGroundItems\":${report.hydratedGroundItems},")
+                    append("\"hydratedShopItemLocations\":${report.hydratedShopItemLocations},")
+                    append("\"hydratedMobItemLocations\":${report.hydratedMobItemLocations}")
                     if (report.validationReport != null) {
                         append(",\"validation\":${serializeValidationReport(report.validationReport)}")
                     }

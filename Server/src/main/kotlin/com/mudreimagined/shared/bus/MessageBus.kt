@@ -16,6 +16,37 @@ interface ClientEventContext {
     suspend fun unsubscribe(scope: String)
 }
 
+/**
+ * Registry tracking active [ClientEventContext]s by session ID so server-side services
+ * (such as party movement) can update another session's room subscriptions when moving them.
+ */
+interface SessionSubscriptionRegistry {
+    fun register(context: ClientEventContext)
+    fun unregister(sessionId: String)
+    suspend fun subscribe(sessionId: String, scope: String)
+    suspend fun unsubscribe(sessionId: String, scope: String)
+}
+
+class InMemorySessionSubscriptionRegistry : SessionSubscriptionRegistry {
+    private val contexts = ConcurrentHashMap<String, ClientEventContext>()
+
+    override fun register(context: ClientEventContext) {
+        contexts[context.sessionId] = context
+    }
+
+    override fun unregister(sessionId: String) {
+        contexts.remove(sessionId)
+    }
+
+    override suspend fun subscribe(sessionId: String, scope: String) {
+        contexts[sessionId]?.subscribe(scope)
+    }
+
+    override suspend fun unsubscribe(sessionId: String, scope: String) {
+        contexts[sessionId]?.unsubscribe(scope)
+    }
+}
+
 typealias CommandHandler = suspend (context: ClientEventContext, envelope: EventEnvelope) -> Unit
 
 /**
