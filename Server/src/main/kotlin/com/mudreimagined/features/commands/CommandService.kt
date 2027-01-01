@@ -6,6 +6,7 @@ import com.mudreimagined.features.character.CharacterFormulas
 import com.mudreimagined.features.character.CharacterService
 import com.mudreimagined.features.character.PendingCombatAction
 import com.mudreimagined.features.character.PlayerCharacter
+import com.mudreimagined.features.character.PlayerLookFormatter
 import com.mudreimagined.features.character.RealmLogoutService
 import com.mudreimagined.features.character.PrimaryStats
 import com.mudreimagined.features.chat.ChatService
@@ -73,6 +74,7 @@ class CommandService(
     private val sysopCommandService: SysopCommandService? = null,
     private val movementCooldownTracker: MovementCooldownTracker? = null,
     private val realmLogoutService: RealmLogoutService? = null,
+    private val whoAndXpRateService: com.mudreimagined.features.social.who.WhoAndXpRateService? = null,
 ) {
     private val drainingSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     companion object {
@@ -402,7 +404,8 @@ class CommandService(
             "give" -> handleGive(player, args)
             "share" -> handleShareCoins(player, args)
             "eq", "equip", "wear", "wield", "arm", "ready" -> {
-                val res = characterService.equipItem(player, args)
+                val (itemQuery, preferredSlot) = parseEquipArgs(args)
+                val res = characterService.equipItem(player, itemQuery, preferredSlot)
                 res.onSuccess { item ->
                     terminal.sendLineToSession(sessionId, "You equip ${item.template.name}.", MudColorRole.COMBAT_GOOD, "loot")
                     characterService.publishState(player)
@@ -449,16 +452,7 @@ class CommandService(
             "we", "wealth" -> handleWealth(player)
             "ab", "abilities", "skills" -> handleAbilities(player)
             "pr", "profile" -> handleProfile(player)
-            "exp", "experience" -> {
-                val nextExp = CharacterFormulas.getTotalExpForLevel(player.level + 1, player.race, player.charClass)
-                val needed = (nextExp - player.experience).coerceAtLeast(0L)
-                terminal.sendLineToSession(
-                    sessionId,
-                    "Experience: ${player.experience} / $nextExp ($needed needed for level ${player.level + 1})",
-                    MudColorRole.STAT_VALUE,
-                    "system",
-                )
-            }
+            "exp", "experience" -> handleExp(player, args)
             "r", "rest" -> {
                 if (player.inCombat) {
                     terminal.sendLineToSession(sessionId, "You cannot rest while in combat!", MudColorRole.COMBAT_HIT, "system")
@@ -739,24 +733,25 @@ class CommandService(
     }
 
     private suspend fun handleLookPlayer(viewerSessionId: String, target: PlayerCharacter) {
-        val align = CharacterFormulas.getAlignmentTier(target.evilPoints).displayName
-        val hpPct = if (target.maxHp > 0) (target.currentHp * 100) / target.maxHp else 0
-        val cond = when {
-            hpPct >= 100 -> "healthy and unharmed"
-            hpPct >= 75 -> "lightly wounded"
-            hpPct >= 45 -> "moderately damaged"
-            hpPct >= 20 -> "heavily wounded"
-            else -> "critically wounded"
+        val look = PlayerLookFormatter.formatPlayerLook(target)
+        terminal.sendLineToSession(viewerSessionId, look.headerLine, MudColorRole.ALSO_HERE_PLAYER, "room")
+        terminal.sendLineToSession(viewerSessionId, look.descriptionParagraph, MudColorRole.DEFAULT, "room")
+        terminal.sendLineToSession(viewerSessionId, "", MudColorRole.DEFAULT, "room")
+        terminal.sendLineToSession(viewerSessionId, look.equippedHeader, MudColorRole.ROOM_NOTICE, "room")
+        if (look.equipmentLines.isEmpty()) {
+            terminal.sendLineToSession(viewerSessionId, "  Nothing", MudColorRole.DEFAULT, "room")
+        } else {
+            for (entry in look.equipmentLines) {
+                terminal.sendToSession(
+                    viewerSessionId,
+                    listOf(
+                        "  ${entry.itemName.padEnd(30)} " to MudColorRole.COMBAT_GOOD,
+                        "(${entry.slotLabel})" to MudColorRole.STAT_VALUE,
+                    ),
+                    "room",
+                )
+            }
         }
-        terminal.sendLineToSession(
-            viewerSessionId,
-            "${target.name} the ${target.title()} — Level ${target.level} ${target.race.name} ${target.charClass.name} [$align]",
-            MudColorRole.ALSO_HERE_PLAYER,
-            "room",
-        )
-        val gear = target.equipped.values.joinToString(", ") { it.template.name }.ifEmpty { "simple travelling clothes" }
-        terminal.sendLineToSession(viewerSessionId, "Equipped with: $gear.", MudColorRole.DEFAULT, "room")
-        terminal.sendLineToSession(viewerSessionId, "${target.name} appears $cond.", MudColorRole.STAT_VALUE, "room")
     }
 
     private fun findCarriedOrGroundItem(player: PlayerCharacter, query: String): ItemInstance? {
@@ -883,15 +878,33 @@ class CommandService(
     // Items, Lights, Shops & Banking
     // =========================================================================
     private suspend fun handleLightToggle(player: PlayerCharacter, query: String, turnOn: Boolean) {
-        val light = player.equipped.values.firstOrNull { it.template.itemType == ItemType.LIGHT }
-            ?: player.inventory.firstOrNull { it.template.itemType == ItemType.LIGHT && (query.isBlank() || it.template.name.contains(query, ignoreCase = true)) }
+        val light = player.equipped.values.firstOrNull {
+            it.template.itemType == ItemType.LIGHT && (query.isBlank() || it.template.name.contains(query, ignoreCase = true))
+        } ?: player.inventory.firstOrNull {
+            it.template.itemType == ItemType.LIGHT && (query.isBlank() || it.template.name.contains(query, ignoreCase = true))
+        }
         if (light == null) {
             terminal.sendLineToSession(player.sessionId, "You aren't carrying a light source.", MudColorRole.DEFAULT, "system")
             return
         }
+        if (turnOn && light.isLit) {
+            terminal.sendLineToSession(player.sessionId, "You're already using that item.", MudColorRole.DEFAULT, "system")
+            return
+        }
+        if (!turnOn && !light.isLit) {
+            terminal.sendLineToSession(player.sessionId, "Your ${light.template.name} isn't lit.", MudColorRole.DEFAULT, "system")
+            return
+        }
         light.isLit = turnOn
-        val msg = if (turnOn) "You light your ${light.template.name} (${light.remainingUses / 10} fuel remaining)." else "You extinguish your ${light.template.name}."
+        val duration = formatDurationEstimate(light.remainingUses)
+        val msg = if (turnOn) {
+            "You light your ${light.template.name} ($duration remaining)."
+        } else {
+            "You extinguish your ${light.template.name}."
+        }
         terminal.sendLineToSession(player.sessionId, msg, MudColorRole.STAT_VALUE, "system")
+        characterService.persistPlayerState(player)
+        characterService.publishState(player)
     }
 
     private suspend fun handleAppraise(player: PlayerCharacter, query: String) {
@@ -912,22 +925,33 @@ class CommandService(
             return
         }
         val targetName = tokens.last()
-        val itemQuery = tokens.dropLast(1).joinToString(" ")
+        val rawItemPart = tokens.dropLast(1).joinToString(" ")
+        val (requestedCount, itemQuery) = parseCountAndQuery(rawItemPart)
         val recipient = characterService.charactersInRoom(player.roomId, player.realmId)
             .firstOrNull { it.sessionId != player.sessionId && it.name.startsWith(targetName, ignoreCase = true) }
         if (recipient == null) {
             terminal.sendLineToSession(player.sessionId, "You don't see '$targetName' here.", MudColorRole.DEFAULT, "loot")
             return
         }
-        val idx = player.inventory.indexOfFirst { it.template.name.contains(itemQuery, ignoreCase = true) }
-        if (idx < 0) {
+        val given = mutableListOf<ItemInstance>()
+        repeat(requestedCount) {
+            val idx = player.inventory.indexOfFirst { it.template.name.equals(itemQuery, ignoreCase = true) }
+                .takeIf { it >= 0 }
+                ?: player.inventory.indexOfFirst { it.template.name.contains(itemQuery, ignoreCase = true) }
+            if (idx < 0) return@repeat
+            val item = player.inventory.removeAt(idx)
+            recipient.inventory.add(item)
+            given.add(item)
+        }
+        if (given.isEmpty()) {
             terminal.sendLineToSession(player.sessionId, "You aren't carrying '$itemQuery' in your pack.", MudColorRole.DEFAULT, "loot")
             return
         }
-        val item = player.inventory.removeAt(idx)
-        recipient.inventory.add(item)
-        terminal.sendLineToSession(player.sessionId, "You give ${item.template.name} to ${recipient.name}.", MudColorRole.ROOM_NOTICE, "loot")
-        terminal.sendLineToSession(recipient.sessionId, "${player.name} gives you ${item.template.name}.", MudColorRole.ROOM_NOTICE, "loot")
+        val summary = if (given.size == 1) given.first().template.name else "${given.size} ${given.first().template.name}"
+        terminal.sendLineToSession(player.sessionId, "You give $summary to ${recipient.name}.", MudColorRole.ROOM_NOTICE, "loot")
+        terminal.sendLineToSession(recipient.sessionId, "${player.name} gives you $summary.", MudColorRole.ROOM_NOTICE, "loot")
+        characterService.persistPlayerState(player)
+        characterService.persistPlayerState(recipient)
         characterService.publishState(player)
         characterService.publishState(recipient)
     }
@@ -1182,6 +1206,25 @@ class CommandService(
                 MudColorRole.STAT_VALUE,
                 "system",
             )
+            return
+        }
+        if (trainerService != null) {
+            val res = trainerService.trainLevelUp(player, enforceLocation = true, chargeCost = false)
+            res.onSuccess { outcome ->
+                characterService.persistPlayerState(player)
+                val manaNote = if (outcome.manaGained > 0) ", +${outcome.manaGained} Max Mana" else ""
+                val titleNote = if (outcome.titleChanged) " You are now known as ${outcome.newTitle}!" else ""
+                val spellNote = if (outcome.newlyLearnedSpells.isNotEmpty()) {
+                    " Learned spells: ${outcome.newlyLearnedSpells.joinToString(", ")}."
+                } else {
+                    ""
+                }
+                val msg = "You advance to level ${outcome.newLevel}! (+${outcome.hpGained} Max HP$manaNote, +${outcome.cpGained} CP)$titleNote$spellNote"
+                terminal.sendLineToSession(player.sessionId, msg, MudColorRole.COMBAT_GOOD, "system")
+                characterService.publishState(player)
+            }.onFailure { err ->
+                terminal.sendLineToSession(player.sessionId, err.message ?: "Cannot train right now.", MudColorRole.DEFAULT, "system")
+            }
             return
         }
         val res = characterService.trainLevelUp(player)
@@ -1476,7 +1519,9 @@ class CommandService(
             if (coins == 0L && picked == 0) {
                 terminal.sendLineToSession(player.sessionId, "There is nothing here to pick up.", MudColorRole.DEFAULT, "loot")
             } else {
+                characterService.persistPlayerState(player)
                 characterService.publishState(player)
+                publishRoomGroundUpdate(player.roomId, player.realmId)
             }
             return
         }
@@ -1486,21 +1531,35 @@ class CommandService(
             if (coins > 0L) {
                 player.totalCopper += coins
                 terminal.sendLineToSession(player.sessionId, "You pick up ${CurrencyHelper.breakdown(coins).formatText()}.", MudColorRole.ROOM_NOTICE, "loot")
+                characterService.persistPlayerState(player)
                 characterService.publishState(player)
+                publishRoomGroundUpdate(player.roomId, player.realmId)
             } else {
                 terminal.sendLineToSession(player.sessionId, "There are no coins here.", MudColorRole.DEFAULT, "loot")
             }
             return
         }
 
-        val taken = groundRepository.takeItem(player.roomId, q)
-        if (taken == null) {
-            terminal.sendLineToSession(player.sessionId, "You don't see '$query' on the ground here.", MudColorRole.DEFAULT, "loot")
+        val (requestedCount, itemQuery) = parseCountAndQuery(q)
+        val pickedItems = mutableListOf<ItemInstance>()
+        repeat(requestedCount) {
+            val taken = groundRepository.takeItem(player.roomId, itemQuery) ?: return@repeat
+            player.inventory.add(taken)
+            pickedItems.add(taken)
+        }
+        if (pickedItems.isEmpty()) {
+            terminal.sendLineToSession(player.sessionId, "You don't see '$itemQuery' on the ground here.", MudColorRole.DEFAULT, "loot")
             return
         }
-        player.inventory.add(taken)
-        terminal.sendLineToSession(player.sessionId, "You pick up ${taken.template.name}.", MudColorRole.ROOM_NOTICE, "loot")
+        val summary = if (pickedItems.size == 1) {
+            pickedItems.first().template.name
+        } else {
+            "${pickedItems.size} ${pickedItems.first().template.name}"
+        }
+        terminal.sendLineToSession(player.sessionId, "You pick up $summary.", MudColorRole.ROOM_NOTICE, "loot")
+        characterService.persistPlayerState(player)
         characterService.publishState(player)
+        publishRoomGroundUpdate(player.roomId, player.realmId)
     }
 
     private suspend fun handleDrop(player: PlayerCharacter, query: String) {
@@ -1509,17 +1568,114 @@ class CommandService(
             terminal.sendLineToSession(player.sessionId, "Drop what?", MudColorRole.DEFAULT, "loot")
             return
         }
-        val idx = player.inventory.indexOfFirst { it.template.name.equals(q, ignoreCase = true) }
-            .takeIf { it >= 0 }
-            ?: player.inventory.indexOfFirst { it.template.name.contains(q, ignoreCase = true) }
-        if (idx < 0) {
-            terminal.sendLineToSession(player.sessionId, "You aren't carrying '$query' in your pack (remove equipped items first).", MudColorRole.DEFAULT, "loot")
+        val (requestedCount, itemQuery) = parseCountAndQuery(q)
+        val droppedItems = mutableListOf<ItemInstance>()
+        repeat(requestedCount) {
+            val idx = player.inventory.indexOfFirst { it.template.name.equals(itemQuery, ignoreCase = true) }
+                .takeIf { it >= 0 }
+                ?: player.inventory.indexOfFirst { it.template.name.contains(itemQuery, ignoreCase = true) }
+            if (idx < 0) return@repeat
+            val removed = player.inventory.removeAt(idx)
+            groundRepository.addItem(player.roomId, removed)
+            droppedItems.add(removed)
+        }
+        if (droppedItems.isEmpty()) {
+            terminal.sendLineToSession(player.sessionId, "You aren't carrying '$itemQuery' in your pack (remove equipped items first).", MudColorRole.DEFAULT, "loot")
             return
         }
-        val removed = player.inventory.removeAt(idx)
-        groundRepository.addItem(player.roomId, removed)
-        terminal.sendLineToSession(player.sessionId, "You drop ${removed.template.name}.", MudColorRole.DEFAULT, "loot")
+        val summary = if (droppedItems.size == 1) {
+            droppedItems.first().template.name
+        } else {
+            "${droppedItems.size} ${droppedItems.first().template.name}"
+        }
+        terminal.sendLineToSession(player.sessionId, "You drop $summary.", MudColorRole.DEFAULT, "loot")
+        characterService.persistPlayerState(player)
         characterService.publishState(player)
+        publishRoomGroundUpdate(player.roomId, player.realmId)
+    }
+
+    private fun parseCountAndQuery(raw: String): Pair<Int, String> {
+        val trimmed = raw.trim()
+        val firstSpace = trimmed.indexOf(' ')
+        if (firstSpace > 0) {
+            val count = trimmed.substring(0, firstSpace).toIntOrNull()
+            val rest = trimmed.substring(firstSpace + 1).trim()
+            if (count != null && count > 0 && rest.isNotEmpty()) {
+                return count.coerceAtMost(999) to rest
+            }
+        }
+        return 1 to trimmed
+    }
+
+    private fun formatDurationEstimate(remainingUses: Int): String {
+        val totalMinutes = (remainingUses / 10).coerceAtLeast(0)
+        if (totalMinutes <= 0) return "<1m"
+        val hours = totalMinutes / 60
+        val mins = totalMinutes % 60
+        return when {
+            hours > 0 && mins > 0 -> "${hours}h ${mins}m"
+            hours > 0 -> "${hours}h"
+            else -> "${mins}m"
+        }
+    }
+
+    private fun isUniqueTimedInstance(item: ItemInstance): Boolean =
+        item.template.maxUses > 1 && (item.isLit || item.remainingUses < item.template.maxUses)
+
+    private fun formatInventoryEntries(items: List<ItemInstance>): List<String> {
+        val result = mutableListOf<String>()
+        val stackCounts = LinkedHashMap<String, Int>()
+        val stackDisplay = HashMap<String, String>()
+
+        for (item in items) {
+            if (isUniqueTimedInstance(item)) {
+                val dur = formatDurationEstimate(item.remainingUses)
+                val litTag = if (item.isLit) ", lit" else ""
+                result.add("${item.template.name} ($dur$litTag)")
+            } else {
+                val durSuffix = if (item.template.itemType == ItemType.LIGHT && item.template.maxUses > 1) {
+                    " (${formatDurationEstimate(item.remainingUses)})"
+                } else {
+                    ""
+                }
+                val key = "${item.template.id}:$durSuffix"
+                stackCounts[key] = (stackCounts[key] ?: 0) + 1
+                stackDisplay[key] = "${item.template.name}$durSuffix"
+            }
+        }
+
+        for ((key, count) in stackCounts) {
+            val label = stackDisplay[key] ?: continue
+            result.add(if (count > 1) "$count $label" else label)
+        }
+        return result
+    }
+
+    private fun parseEquipArgs(rawArgs: String): Pair<String, String?> {
+        val trimmed = rawArgs.trim()
+        val lastSpace = trimmed.lastIndexOf(' ')
+        if (lastSpace > 0) {
+            val suffix = trimmed.substring(lastSpace + 1).lowercase()
+            if (suffix in setOf("wrist_left", "wrist_right", "finger_left", "finger_right", "left", "right")) {
+                return trimmed.substring(0, lastSpace).trim() to suffix
+            }
+        }
+        return trimmed to null
+    }
+
+    private suspend fun publishRoomGroundUpdate(roomId: String, realmId: Int) {
+        val players = characterService.charactersInRoom(roomId, realmId)
+        for (p in players) {
+            val snapshot = worldNavigationService.refreshRoomSnapshot(p.sessionId, roomId) ?: continue
+            messageBus.publish(
+                eventEnvelope {
+                    type = "world.snapshot"
+                    payload = snapshot.toByteString()
+                    timestampEpochMs = System.currentTimeMillis()
+                    scope = "session:${p.sessionId}"
+                },
+            )
+        }
     }
 
     private suspend fun handleInventory(player: PlayerCharacter) {
@@ -1536,9 +1692,19 @@ class CommandService(
         }
 
         val eqList = player.equipped.entries.joinToString(", ") { (slotKey, item) ->
-            "${item.template.name} (${WearSlot.resolveSlotDisplayName(slotKey)})"
+            val slotLabel = if (slotKey == WearSlot.WEAPON.slotId && item.template.twoHanded) {
+                WearSlot.TWO_HANDED.displayName
+            } else {
+                WearSlot.resolveSlotDisplayName(slotKey)
+            }
+            val durSuffix = if (item.template.itemType == ItemType.LIGHT && item.template.maxUses > 1) {
+                " (${formatDurationEstimate(item.remainingUses)}${if (item.isLit) ", lit" else ""})"
+            } else {
+                ""
+            }
+            "${item.template.name}$durSuffix ($slotLabel)"
         }
-        val invList = player.inventory.joinToString(", ") { it.template.name }
+        val invList = formatInventoryEntries(player.inventory).joinToString(", ")
         terminal.sendLineToSession(player.sessionId, "Equipped: ${eqList.ifEmpty { "nothing" }}", MudColorRole.STAT_VALUE, "system")
         terminal.sendLineToSession(player.sessionId, "Carrying: ${invList.ifEmpty { "nothing" }}", MudColorRole.DEFAULT, "system")
         terminal.sendToSession(
@@ -1839,6 +2005,122 @@ class CommandService(
         }
     }
 
+    private suspend fun handleExp(player: PlayerCharacter, rawArgs: String) {
+        val sessionId = player.sessionId
+        if (rawArgs.trim().equals("reset", ignoreCase = true)) {
+            whoAndXpRateService?.recordSessionStart(sessionId)
+            terminal.sendLineToSession(sessionId, "XP/hr rate tracker reset.", MudColorRole.MOVEMENT_TEXT, "system")
+            return
+        }
+        val xpPerHour = currentXpPerHour(sessionId)
+        terminal.sendToSession(sessionId, buildExpSummarySegments(player), "system")
+        terminal.sendToSession(
+            sessionId,
+            listOf(
+                "Current rate: " to MudColorRole.MOVEMENT_TEXT,
+                formatXpRate(xpPerHour) to MudColorRole.ROOM_NOTICE,
+            ),
+            "system",
+        )
+    }
+
+    private suspend fun handleHelpExp(player: PlayerCharacter) {
+        val sessionId = player.sessionId
+        val xpPerHour = currentXpPerHour(sessionId)
+
+        val headerLine = String.format(java.util.Locale.US, "  %-68s %s", "Experience", "Topic")
+        val divider = "  " + "-".repeat(74)
+        terminal.sendLineToSession(sessionId, headerLine, MudColorRole.MOVEMENT_TEXT, "system")
+        terminal.sendLineToSession(
+            sessionId,
+            "  How much experience your character needs for the levels around yours.",
+            MudColorRole.MOVEMENT_TEXT,
+            "system",
+        )
+        terminal.sendLineToSession(sessionId, divider, MudColorRole.MOVEMENT_TEXT, "system")
+        terminal.sendToSession(sessionId, buildExpSummarySegments(player), "system")
+        terminal.sendToSession(
+            sessionId,
+            listOf(
+                "Current rate: " to MudColorRole.MOVEMENT_TEXT,
+                formatXpRate(xpPerHour) to MudColorRole.ROOM_NOTICE,
+            ),
+            "system",
+        )
+        terminal.sendLineToSession(sessionId, "", MudColorRole.MOVEMENT_TEXT, "system")
+
+        val colHeader = String.format(java.util.Locale.US, "  %-8s %-14s %s", "Level", "Experience", "Estimate at rate")
+        val colDivider = String.format(java.util.Locale.US, "  %-8s %-14s %s", "-------", "-------------", "----------------")
+        terminal.sendLineToSession(sessionId, colHeader, MudColorRole.MOVEMENT_TEXT, "system")
+        terminal.sendLineToSession(sessionId, colDivider, MudColorRole.MOVEMENT_TEXT, "system")
+
+        val startLevel = (player.level + 1).coerceAtLeast(2)
+        val endLevel = (startLevel + 19).coerceAtMost(100)
+        for (lvl in startLevel..endLevel) {
+            val lvlExp = CharacterFormulas.getTotalExpForLevel(lvl, player.race, player.charClass)
+            val expFormatted = String.format(java.util.Locale.US, "%,d", lvlExp)
+            val remaining = (lvlExp - player.experience).coerceAtLeast(0L)
+            val eta = formatEtaAtRate(remaining, xpPerHour)
+            val row = String.format(java.util.Locale.US, "  %-8d %-14s %s", lvl, expFormatted, eta)
+            terminal.sendLineToSession(sessionId, row, MudColorRole.ROOM_NOTICE, "system")
+        }
+    }
+
+    private fun currentXpPerHour(sessionId: String): Long =
+        whoAndXpRateService?.getPersonalXpPerHour(sessionId)?.getOrNull()?.xpPerHour ?: 0L
+
+    private fun buildExpSummarySegments(player: PlayerCharacter): List<Pair<String, String>> {
+        val nextLevel = player.level + 1
+        val prevExp = if (player.level <= 1) 0L else CharacterFormulas.getTotalExpForLevel(player.level, player.race, player.charClass)
+        val nextExp = CharacterFormulas.getTotalExpForLevel(nextLevel, player.race, player.charClass)
+        val needed = (nextExp - player.experience).coerceAtLeast(0L)
+        val span = (nextExp - prevExp).coerceAtLeast(1L)
+        val pct = (((player.experience - prevExp).coerceAtLeast(0L) * 100L) / span).coerceIn(0L, 100L)
+        return listOf(
+            "Exp: " to MudColorRole.MOVEMENT_TEXT,
+            "${player.experience}" to MudColorRole.ROOM_NOTICE,
+            " Level: " to MudColorRole.MOVEMENT_TEXT,
+            "${player.level}" to MudColorRole.ROOM_NOTICE,
+            " Exp needed for next level: " to MudColorRole.MOVEMENT_TEXT,
+            "$needed ($nextExp) [$pct%]" to MudColorRole.ROOM_NOTICE,
+        )
+    }
+
+    private fun formatXpRate(xpPerHour: Long): String {
+        if (xpPerHour <= 0L) return "0/hr"
+        if (xpPerHour < 1_000L) return "$xpPerHour/hr"
+        if (xpPerHour < 1_000_000L) {
+            val k = xpPerHour / 1_000.0
+            return if (xpPerHour >= 10_000L || xpPerHour % 1_000L == 0L) {
+                "${kotlin.math.round(k).toLong()}k/hr"
+            } else {
+                String.format(java.util.Locale.US, "%.1fk/hr", k).replace(".0k/hr", "k/hr")
+            }
+        }
+        val m = xpPerHour / 1_000_000.0
+        return String.format(java.util.Locale.US, "%.1fM/hr", m).replace(".0M/hr", "M/hr")
+    }
+
+    private fun formatEtaAtRate(xpRemaining: Long, xpPerHour: Long): String {
+        if (xpRemaining <= 0L) return "Ready"
+        if (xpPerHour <= 0L) return "--"
+        val totalMinutes = kotlin.math.round((xpRemaining.toDouble() / xpPerHour.toDouble()) * 60.0).toLong()
+        if (totalMinutes < 1L) return "<1min"
+        if (totalMinutes < 60L) return "~${totalMinutes}min"
+        val hours = totalMinutes / 60L
+        val remMins = totalMinutes % 60L
+        if (hours < 24L) {
+            return if (remMins == 0L) {
+                "~$hours ${if (hours == 1L) "hr" else "hrs"}"
+            } else {
+                "~${hours}h ${remMins}m"
+            }
+        }
+        val days = hours / 24L
+        val remHours = hours % 24L
+        return if (remHours == 0L) "~${days}d" else "~${days}d ${remHours}h"
+    }
+
     private suspend fun handleHelp(player: PlayerCharacter, rawTopic: String) {
         val sessionId = player.sessionId
         val trimmed = rawTopic.trim()
@@ -1846,15 +2128,7 @@ class CommandService(
         val topic = tokens.firstOrNull()?.lowercase().orEmpty()
 
         if (topic == "exp" || topic == "experience") {
-            val nextExp = CharacterFormulas.getTotalExpForLevel(player.level + 1, player.race, player.charClass)
-            val needed = (nextExp - player.experience).coerceAtLeast(0L)
-            terminal.sendLineToSession(sessionId, "=== Experience Progress ===", MudColorRole.ROOM_NAME, "system")
-            terminal.sendLineToSession(
-                sessionId,
-                "Level ${player.level} ${player.race.name} ${player.charClass.name}: ${player.experience} / $nextExp XP ($needed needed for level ${player.level + 1})",
-                MudColorRole.STAT_VALUE,
-                "system",
-            )
+            handleHelpExp(player)
             return
         }
         if (topic == "expr") {

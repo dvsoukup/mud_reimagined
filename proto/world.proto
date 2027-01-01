@@ -52,6 +52,17 @@ message GroundItemProto {
   string name = 3;
   int32 quantity = 4;
   string item_type = 5;
+  string worn_slot = 6;
+  int32 weight = 7;
+  int32 armor_class = 8;
+  int32 damage_resist = 9;
+  int32 min_damage = 10;
+  int32 max_damage = 11;
+  string description = 12;
+  int32 remaining_uses = 13;
+  int32 max_uses = 14;
+  bool is_lit = 15;
+  bool two_handed = 16;
 }
 
 message RoomNodeProto {

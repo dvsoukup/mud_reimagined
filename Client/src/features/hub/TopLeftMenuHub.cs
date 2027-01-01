@@ -440,7 +440,7 @@ public partial class TopLeftMenuHub : Control
         {
             Name = "TopLeftDevToolsDrawer",
             Position = new Vector2(AnchorMarginPx, AnchorMarginPx + DrawerTopOffsetPx),
-            CustomMinimumSize = new Vector2(640, 68),
+            CustomMinimumSize = new Vector2(780, 68),
             Visible = false,
             MouseFilter = MouseFilterEnum.Stop,
         };

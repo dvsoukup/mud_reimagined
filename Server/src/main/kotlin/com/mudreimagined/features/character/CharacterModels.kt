@@ -216,6 +216,8 @@ class PlayerCharacter(
     var logoutReadyAtMs: Long = 0L
     var isLinkdead: Boolean = false
     var linkdeadSinceEpochMs: Long = 0L
+    var isSysopInvisible: Boolean = false
+    var isSysopNoAggro: Boolean = false
     var title: String = computeClassTitle(level, charClass)
 
     val isUnconscious: Boolean get() = currentHp <= 0 && currentHp > DEFAULT_DEATH_HP

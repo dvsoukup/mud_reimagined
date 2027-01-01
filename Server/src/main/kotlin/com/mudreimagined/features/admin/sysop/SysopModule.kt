@@ -31,6 +31,11 @@ val sysopModule = module {
             roomResetService = getOrNull(),
             realmService = getOrNull(),
             messageCatalog = getOrNull(),
+            characterCatalog = getOrNull(),
+            gangRepository = getOrNull(),
+            questService = getOrNull(),
+            questRepository = getOrNull(),
+            serverConfig = getOrNull(),
         )
     }
 }

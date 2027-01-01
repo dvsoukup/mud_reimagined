@@ -44,6 +44,8 @@ enum class SysopPermission {
     BAN_PLAYER,
     BROADCAST,
     VIEW_AUDIT_LOG,
+    MANAGE_ACCESS,
+    BOARD_RESET,
 }
 
 /**

@@ -29,6 +29,7 @@ public partial class MudTerminalPanel : PanelContainer, IDashboardCardControl
     public Control? DragHandleControl { get; private set; }
     private readonly List<string> _history = new();
     private int _historyIndex = -1;
+    private string _draftBeforeHistory = string.Empty;
 
     public bool HasInputFocus => _input is not null && _input.HasFocus();
     public bool HasSelectedLogText => _log is not null && !string.IsNullOrEmpty(_log.GetSelectedText());
@@ -134,6 +135,8 @@ public partial class MudTerminalPanel : PanelContainer, IDashboardCardControl
             PlaceholderText = "Enter command (look, n/s/e/w, attack <mob>, cast <spell>, get all, inv, stat, rest, help)...",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             CaretBlink = true,
+            FocusNeighborTop = new NodePath("."),
+            FocusNeighborBottom = new NodePath("."),
         };
         _input.AddThemeFontSizeOverride("font_size", 12);
         _theme.StyleLineEdit(_input);
@@ -249,6 +252,7 @@ public partial class MudTerminalPanel : PanelContainer, IDashboardCardControl
     {
         string cmd = raw.Trim();
         _input.Text = "";
+        _draftBeforeHistory = string.Empty;
         if (!string.IsNullOrEmpty(cmd))
         {
             if (_history.Count == 0 || _history[^1] != cmd)
@@ -257,6 +261,10 @@ public partial class MudTerminalPanel : PanelContainer, IDashboardCardControl
             _log.AppendText($"[color={ObsidianGlassTokens.TextDimHex}]❯ {MudColorPalette.EscapeBbcode(cmd)}[/color]\n");
         }
         CommandSubmitted?.Invoke(cmd);
+        if (_input is not null && IsInstanceValid(_input) && _input.IsVisibleInTree())
+        {
+            _input.GrabFocus();
+        }
     }
 
     private void OnInputGuiEvent(InputEvent @event)
@@ -264,21 +272,38 @@ public partial class MudTerminalPanel : PanelContainer, IDashboardCardControl
         if (@event is not InputEventKey key || !key.Pressed) return;
         if (key.Keycode == Key.Escape)
         {
+            _input.AcceptEvent();
             _input.ReleaseFocus();
-        }
-        else if (key.Keycode == Key.Up && _history.Count > 0)
-        {
-            _historyIndex = Math.Max(0, _historyIndex - 1);
-            _input.Text = _history[_historyIndex];
-            _input.CaretColumn = _input.Text.Length;
             GetViewport().SetInputAsHandled();
         }
-        else if (key.Keycode == Key.Down && _history.Count > 0)
+        else if (key.Keycode == Key.Up)
         {
-            _historyIndex = Math.Min(_history.Count, _historyIndex + 1);
-            _input.Text = _historyIndex < _history.Count ? _history[_historyIndex] : "";
-            _input.CaretColumn = _input.Text.Length;
+            _input.AcceptEvent();
             GetViewport().SetInputAsHandled();
+            if (_history.Count > 0)
+            {
+                if (_historyIndex >= _history.Count || _historyIndex < 0)
+                {
+                    _draftBeforeHistory = _input.Text;
+                    _historyIndex = _history.Count;
+                }
+                _historyIndex = Math.Max(0, _historyIndex - 1);
+                _input.Text = _history[_historyIndex];
+                _input.CaretColumn = _input.Text.Length;
+            }
+            if (!_input.HasFocus()) _input.GrabFocus();
+        }
+        else if (key.Keycode == Key.Down)
+        {
+            _input.AcceptEvent();
+            GetViewport().SetInputAsHandled();
+            if (_history.Count > 0 && _historyIndex >= 0 && _historyIndex < _history.Count)
+            {
+                _historyIndex = Math.Min(_history.Count, _historyIndex + 1);
+                _input.Text = _historyIndex < _history.Count ? _history[_historyIndex] : _draftBeforeHistory;
+                _input.CaretColumn = _input.Text.Length;
+            }
+            if (!_input.HasFocus()) _input.GrabFocus();
         }
     }
 }

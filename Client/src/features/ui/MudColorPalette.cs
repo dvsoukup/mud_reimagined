@@ -19,10 +19,10 @@ public static class MudColorPalette
         "monster_hostile" => "#e879f9",  // BrightMagenta (Hostile Align 1,2,5,6)
         "monster_guard" => "#f8fafc",    // White (Guard Align 4)
         "monster_peaceful" => "#22d3ee", // Cyan (Peaceful Align 0,3)
-        "exits" => "#4ade80",            // Green ("Obvious exits:")
+        "exits" => "#00aa00",            // ANSI Green (\x1b[0;32m) ("Obvious exits:")
         "combat_hit" => "#f87171",       // BrightRed
         "combat_miss" => "#38bdf8",      // Cyan
-        "combat_good" => "#4ade80",      // BrightGreen
+        "combat_good" => "#22c55e",      // ANSI BrightGreen (\x1b[1;32m)
         "combat_toggle" => "#facc15",    // Yellow (*Combat Engaged* / *Combat Off*)
         "spell_hostile" => "#f87171",    // BrightRed
         "spell_beneficial" => "#60a5fa", // BrightBlue
@@ -31,28 +31,32 @@ public static class MudColorPalette
         "unconscious" => "#ffffff",      // White (rendered bold red bg note)
         "movement_name" => "#f87171",    // Red (player name)
         "movement_mob_name" => "#facc15",// Yellow (mob/NPC name)
-        "movement_text" => "#22c55e",    // Darker Green
+        "movement_text" => "#00aa00",    // ANSI Green (\x1b[0;32m)
         "who_rep_good" => "#ffffff",     // Bold White
         "who_rep_outlaw" => "#f87171",   // Red
         "who_rep_criminal" => "#facc15", // Yellow
         "who_rep_fiend" => "#ef4444",    // Bold Red
         "who_rep_seedy" => "#94a3b8",    // Gray
-        "stat_label" => "#4ade80",       // Green
-        "stat_value" => "#38bdf8",       // Cyan
+        "stat_label" => "#00aa00",       // ANSI Green (\x1b[0;32m)
+        "stat_value" => "#06b6d4",       // ANSI Cyan (\x1b[0;36m)
         "stat_modified" => "#f87171",    // BrightRed (*modified stat)
         "hp_healthy" => "#e2e8f0",       // White
         "hp_warning" => "#fef08a",       // BrightWhite/Warm
         "hp_critical" => "#f87171",      // BrightRed
         "encum_none" => "#f8fafc",       // White
-        "encum_light" => "#4ade80",      // Green
+        "encum_light" => "#00aa00",      // ANSI Green (\x1b[0;32m)
         "encum_medium" => "#facc15",     // Yellow
         "encum_heavy" => "#f87171",      // Red
         "party" => "#38bdf8",            // BrightSkyCyan (Party channel)
         _ => "#e2e8f0",
     };
 
+    /// <summary>
+    /// Escapes square-bracket BBCode openers for Godot 4 <c>RichTextLabel</c> without double-escaping
+    /// the closing bracket of the <c>[lb]</c> tag itself.
+    /// </summary>
     public static string EscapeBbcode(string text) =>
-        text.Replace("[", "[lb]").Replace("]", "[rb]");
+        string.IsNullOrEmpty(text) ? string.Empty : text.Replace("[", "[lb]");
 
     public static string FormatTerminalEvent(TerminalOutputEvent evt)
     {
@@ -93,19 +97,19 @@ public static class MudColorPalette
         return evt.Channel.ToLowerInvariant() switch
         {
             "say" => isSelf
-                ? $"[color=#4ade80]You say \"{msg}\"[/color]\n"
-                : $"[color=#4ade80]{sender} says \"{msg}\"[/color]\n",
+                ? $"[color=#00aa00]You say \"{msg}\"[/color]\n"
+                : $"[color=#00aa00]{sender} says \"{msg}\"[/color]\n",
             "yell" => isSelf
-                ? $"[color=#4ade80]You yell \"{msg}\"[/color]\n"
-                : $"[color=#4ade80]{sender} yells \"{msg}\"[/color]\n",
+                ? $"[color=#00aa00]You yell \"{msg}\"[/color]\n"
+                : $"[color=#00aa00]{sender} yells \"{msg}\"[/color]\n",
             "gossip" => $"[color=#f8fafc]{sender} gossips: [/color][color=#e879f9]{msg}[/color]\n",
             "auction" => $"[color=#f8fafc]{sender} auctions: [/color][color=#e879f9]{msg}[/color]\n",
-            "telepath" => $"[color=#4ade80]{sender} telepaths: [/color][color=#f8fafc]{msg}[/color]\n",
+            "telepath" => $"[color=#00aa00]{sender} telepaths: [/color][color=#f8fafc]{msg}[/color]\n",
             "telepath_sent" => $"[color=#cbd5e1]--- Telepath Sent to {target} ---[/color]\n",
             "broadcast" => $"[color=#fde047][b]Broadcast from {sender} \"{msg}\"[/b][/color]\n",
-            "gangpath" => $"[color=#4ade80]{sender} gangpaths: [/color][color=#facc15]{msg}[/color]\n",
+            "gangpath" => $"[color=#00aa00]{sender} gangpaths: [/color][color=#facc15]{msg}[/color]\n",
             "party" => $"[color=#38bdf8][b][Party][/b] {sender}: [/color][color=#bae6fd]{msg}[/color]\n",
-            "npc" => $"[color=#4ade80]{sender}: {msg}[/color]\n",
+            "npc" => $"[color=#00aa00]{sender}: {msg}[/color]\n",
             _ => $"[color=#e2e8f0]{sender}: {msg}[/color]\n",
         };
     }

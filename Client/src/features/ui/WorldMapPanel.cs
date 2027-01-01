@@ -142,18 +142,6 @@ public partial class WorldMapPanel : PanelContainer, IDashboardCardControl
         zoomInBtn.Pressed += () => _canvas.AdjustZoom(ZoomStep);
         headerRow.AddChild(zoomInBtn);
 
-        // Compact wrapping POI legend strip
-        var legendFlow = new HFlowContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        legendFlow.AddThemeConstantOverride("h_separation", 8);
-        legendFlow.AddThemeConstantOverride("v_separation", 2);
-        vbox.AddChild(legendFlow);
-
-        AddLegendChip(legendFlow, ObsidianGlassTokens.AccentCyan, "You");
-        AddLegendChip(legendFlow, ObsidianGlassTokens.AccentEmerald, "Shop");
-        AddLegendChip(legendFlow, ObsidianGlassTokens.AccentAmber, "Gang");
-        AddLegendChip(legendFlow, BossCrimsonColor, "Boss");
-        AddLegendChip(legendFlow, SpecialArcaneColor, "Special");
-
         // Recessed rounded glass map canvas container
         var canvasFrame = new PanelContainer
         {
@@ -398,38 +386,8 @@ public partial class WorldMapPanel : PanelContainer, IDashboardCardControl
         string zoneLevelTag = zoneLevel > 0 ? $" • Zone Lv.{zoneLevel}" : "";
         _roomZoneLabel.Text = $"Map {mapNumber} • {biome}{zoneLevelTag}";
 
-        // Assemble POI tags, spawns, and exit summary
+        // Assemble exit summary
         var details = new List<string>();
-
-        int shopId = snapshotRoom?.ShopId > 0 ? snapshotRoom.ShopId : (poiRoom?.ShopId ?? 0);
-        if (poiRoom?.IsGangShop == true)
-        {
-            details.Add("Gang Shop");
-        }
-        else if (shopId > 0 || poiRoom?.IsShop == true)
-        {
-            details.Add(shopId > 0 ? $"Shop #{shopId}" : "Shop");
-        }
-
-        if (poiRoom?.IsBossRoom == true) details.Add("Boss");
-        if (poiRoom?.HasSecretExit == true) details.Add("Secret Exit");
-        if (poiRoom?.HasSpecialCommand == true) details.Add("Special Cmd");
-        if (poiRoom?.HasRoomSpell == true) details.Add("Room Spell");
-
-        if (snapshotRoom is not null && snapshotRoom.Entities.Count > 0)
-        {
-            var spawnNames = snapshotRoom.Entities
-                .Select(e => e.Name)
-                .Where(n => !string.IsNullOrWhiteSpace(n))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Take(MaxDisplayedSpawns)
-                .ToList();
-            int extraSpawns = Math.Max(0, snapshotRoom.Entities.Count - spawnNames.Count);
-            string spawnSummary = spawnNames.Count > 0
-                ? $"Spawns: {string.Join(", ", spawnNames)}{(extraSpawns > 0 ? $" +{extraSpawns}" : "")}"
-                : $"Spawns: {snapshotRoom.Entities.Count}";
-            details.Add(spawnSummary);
-        }
 
         var exitDirs = CollectExitDirections(roomId, snapshotRoom);
         if (exitDirs.Count > 0)
@@ -945,10 +903,6 @@ public partial class WorldMapPanel : PanelContainer, IDashboardCardControl
             {
                 DrawRect(nodeRect.Grow(2.5f), CurrentGlowColor, filled: true);
             }
-            else if (isBoss)
-            {
-                DrawRect(nodeRect.Grow(1.8f), new Color(BossCrimsonColor.R, BossCrimsonColor.G, BossCrimsonColor.B, 0.25f), filled: true);
-            }
 
             DrawRect(nodeRect, isCurrent || isHovered ? fill.Lightened(0.24f) : fill, filled: true);
 
@@ -956,64 +910,17 @@ public partial class WorldMapPanel : PanelContainer, IDashboardCardControl
                 ? ObsidianGlassTokens.AccentCyan
                 : isSelected
                     ? ObsidianGlassTokens.AccentAmber
-                    : isBoss
-                        ? BossCrimsonColor
-                        : hasSecret
-                            ? SecretPurpleColor
-                            : isHovered
-                                ? ObsidianGlassTokens.TextMain
-                                : DefaultNodeBorderColor;
+                    : isHovered
+                        ? ObsidianGlassTokens.TextMain
+                        : DefaultNodeBorderColor;
 
-            float borderWidth = (isCurrent || isSelected || isBoss) ? 2.0f : 1.2f;
+            float borderWidth = (isCurrent || isSelected) ? 2.0f : 1.2f;
             DrawRect(nodeRect, borderColor, filled: false, width: borderWidth);
 
             // Current room cyan beacon dot
             if (isCurrent)
             {
                 DrawCircle(pos, nodeSize * 0.24f, ObsidianGlassTokens.AccentCyan);
-            }
-
-            // Boss crimson diamond marker (top-right)
-            if (isBoss)
-            {
-                DrawDiamondMarker(new Vector2(pos.X + half - 1.5f, pos.Y - half + 1.5f), 3.6f, BossCrimsonColor);
-            }
-            else if (hasHostile)
-            {
-                DrawCircle(new Vector2(pos.X + half - 2f, pos.Y - half + 2f), 2.8f, ObsidianGlassTokens.AccentRose);
-            }
-
-            // Shop emerald pip (bottom-left)
-            if (isShop)
-            {
-                DrawCircle(new Vector2(pos.X - half + 2f, pos.Y + half - 2f), 2.8f, ObsidianGlassTokens.AccentEmerald);
-            }
-
-            // Gang Shop amber/gold badge (bottom-right)
-            if (isGangShop)
-            {
-                var badgeRect = new Rect2(pos.X + half - 5.5f, pos.Y + half - 5.5f, 5f, 5f);
-                DrawRect(badgeRect, ObsidianGlassTokens.AccentAmber, filled: true);
-            }
-            else if (hasDown)
-            {
-                DrawCircle(new Vector2(pos.X + half - 2f, pos.Y + half - 2f), 2.4f, ObsidianGlassTokens.AccentViolet);
-            }
-
-            // Secret exit purple dot / Up stair indicator (top-left)
-            if (hasSecret)
-            {
-                DrawCircle(new Vector2(pos.X - half + 2f, pos.Y - half + 2f), 2.6f, SecretPurpleColor);
-            }
-            else if (hasUp)
-            {
-                DrawCircle(new Vector2(pos.X - half + 2f, pos.Y - half + 2f), 2.4f, ObsidianGlassTokens.AccentCyan);
-            }
-
-            // Special command / Room spell arcane center pip (when not current room)
-            if (hasSpecial && !isCurrent)
-            {
-                DrawDiamondMarker(pos, 2.5f, SpecialArcaneColor);
             }
 
             // Recommended Zone Level badge below node when zoomed in enough

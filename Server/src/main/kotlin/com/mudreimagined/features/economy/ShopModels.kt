@@ -34,6 +34,7 @@ data class ShopDefinition(
     companion object {
         const val DEFAULT_BUY_MARKUP_PERCENT = 100
         const val DEFAULT_SELL_PAYOUT_PERCENT = 50
+        const val SHOP_TYPE_TRAINING = 8
     }
 }
 
@@ -341,6 +342,7 @@ class PostgresShopRepository(
             conn.prepareStatement(
                 """
                 SELECT id, name, COALESCE(desc_a, '') AS desc_a,
+                       COALESCE(type, 0) AS shop_type,
                        COALESCE(min_level, 0) AS min_level,
                        COALESCE(max_level, 0) AS max_level,
                        COALESCE(class_limit, 0) AS class_limit,
@@ -358,7 +360,7 @@ class PostgresShopRepository(
                             id = id,
                             name = rs.getString("name")?.takeIf { it.isNotBlank() } ?: "Shop #$id",
                             description = rs.getString("desc_a") ?: "",
-                            shopTypeId = liveShopTypes[id] ?: 0,
+                            shopTypeId = liveShopTypes[id]?.takeIf { it > 0 } ?: rs.getInt("shop_type"),
                             isLawful = true,
                             minLevel = rs.getInt("min_level"),
                             maxLevel = rs.getInt("max_level"),

@@ -118,6 +118,9 @@ public static class ItemComparisonFormatter
         ["bracer"] = SlotWristGeneric,
 
         ["weapon"] = "main_hand",
+        ["weapon_hand"] = "main_hand",
+        ["two_handed"] = "main_hand",
+        ["twohanded"] = "main_hand",
         ["mainhand"] = "main_hand",
         ["main_hand"] = "main_hand",
         ["shield"] = "off_hand",
@@ -128,11 +131,19 @@ public static class ItemComparisonFormatter
         ["chest"] = "chest",
         ["cloak"] = "back",
         ["back"] = "back",
+        ["ear"] = "ears",
+        ["ears"] = "ears",
+        ["eye"] = "eyes",
+        ["eyes"] = "eyes",
+        ["face"] = "face",
     };
 
     private static readonly Dictionary<string, string> SlotDisplayNames = new(StringComparer.OrdinalIgnoreCase)
     {
         ["head"] = "Head",
+        ["eyes"] = "Eyes",
+        ["ears"] = "Ears",
+        ["face"] = "Face",
         ["neck"] = "Neck",
         ["chest"] = "Chest",
         ["back"] = "Back",

@@ -503,7 +503,10 @@ class CommandServiceTest {
             assertTrue(terminalLines.any { it.contains("MUD: Reimagined Server") })
             assertTrue(terminalLines.any { it.contains("Available social actions:") })
             assertTrue(terminalLines.any { it.contains("You forgive Mira") })
-            assertTrue(terminalLines.any { it.contains("Experience Progress") })
+            assertTrue(terminalLines.any { it.contains("Experience") && it.contains("Topic") })
+            assertTrue(terminalLines.any { it.contains("Exp:") && it.contains("Exp needed for next level:") })
+            assertTrue(terminalLines.any { it.contains("Current rate:") })
+            assertTrue(terminalLines.any { it.contains("Level") && it.contains("Estimate at rate") })
             assertTrue(terminalLines.any { it.contains("At 1000 XP/hr") })
         } finally {
             collectorJob.cancel()

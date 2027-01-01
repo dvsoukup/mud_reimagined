@@ -9,6 +9,7 @@ public enum ArtCategory
     Landmarks,
     Monsters,
     Npcs,
+    Items,
 }
 
 public interface IArtAssetRegistry
@@ -33,6 +34,7 @@ public sealed class ArtAssetRegistry : IArtAssetRegistry
         [ArtCategory.Landmarks] = "landmarks",
         [ArtCategory.Monsters] = "monsters",
         [ArtCategory.Npcs] = "npcs",
+        [ArtCategory.Items] = "items",
     };
 
     private readonly Dictionary<string, Texture2D> _cache = new(StringComparer.OrdinalIgnoreCase);

@@ -3,8 +3,11 @@ package com.mudreimagined.features.progression
 import com.mudreimagined.features.character.CharacterFormulas
 import com.mudreimagined.features.character.PlayerCharacter
 import com.mudreimagined.features.character.PrimaryStats
+import com.mudreimagined.features.economy.ShopDefinition
+import com.mudreimagined.features.economy.ShopRepository
 import com.mudreimagined.features.items.CurrencyHelper
 import com.mudreimagined.features.magic.SpellCatalogRepository
+import com.mudreimagined.features.world.navigation.WorldRepository
 import kotlin.random.Random
 
 /**
@@ -22,6 +25,8 @@ data class TrainerDefinition(
     val name: String,
     val roomId: String,
     val allowedClassIds: Set<Int> = emptySet(),
+    val minLevel: Int = 0,
+    val maxLevel: Int = 0,
     val levelTrainingBaseCostCopper: Long = DEFAULT_LEVEL_TRAINING_BASE_COPPER,
     val statUpgradeCostPerPointCopper: Long = DEFAULT_STAT_UPGRADE_COPPER,
 ) {
@@ -199,6 +204,8 @@ interface TrainerService {
 class DefaultTrainerService(
     private val trainerRepository: TrainerRepository,
     private val spellCatalog: SpellCatalogRepository,
+    private val worldRepository: WorldRepository? = null,
+    private val shopRepository: ShopRepository? = null,
 ) : TrainerService {
 
     companion object {
@@ -220,6 +227,19 @@ class DefaultTrainerService(
         val nextLevel = previousLevel + 1
         if (nextLevel > MAX_CHARACTER_LEVEL) {
             return Result.failure(IllegalStateException("You have reached the maximum level ($MAX_CHARACTER_LEVEL)."))
+        }
+
+        if (enforceLocation && trainer != null) {
+            if (trainer.minLevel > 0 && nextLevel < trainer.minLevel) {
+                return Result.failure(
+                    IllegalStateException("You have not progressed far enough to use the training provided here."),
+                )
+            }
+            if (trainer.maxLevel > 0 && nextLevel > trainer.maxLevel) {
+                return Result.failure(
+                    IllegalStateException("You have progressed too far to use the training provided here."),
+                )
+            }
         }
 
         val requiredExp = CharacterFormulas.getTotalExpForLevel(nextLevel, player.race, player.charClass)
@@ -378,6 +398,33 @@ class DefaultTrainerService(
         player: PlayerCharacter,
         enforceLocation: Boolean,
     ): Result<TrainerDefinition?> {
+        // 1. Check PostgreSQL/shop-backed training rooms (MajorMUD ShopType == 8)
+        val room = worldRepository?.getRoom(player.roomId)
+        val roomShop = if (room != null && room.shopId > 0) shopRepository?.getShop(room.shopId)?.definition else null
+        if (roomShop != null) {
+            if (roomShop.shopTypeId == ShopDefinition.SHOP_TYPE_TRAINING) {
+                val shopTrainer = TrainerDefinition(
+                    id = roomShop.id,
+                    name = roomShop.name,
+                    roomId = player.roomId,
+                    allowedClassIds = if (roomShop.classLimit > 0) setOf(roomShop.classLimit) else emptySet(),
+                    minLevel = roomShop.minLevel,
+                    maxLevel = roomShop.maxLevel,
+                )
+                if (enforceLocation && !shopTrainer.acceptsClass(player.charClass.id)) {
+                    return Result.failure(IllegalStateException("This shop is not suitable for your training."))
+                }
+                return Result.success(shopTrainer)
+            }
+            // Non-training shop in this room: check static trainer fallback, otherwise reject
+            val fallbackTrainers = trainerRepository.findTrainersInRoom(player.roomId)
+            val eligibleFallback = fallbackTrainers.firstOrNull { it.acceptsClass(player.charClass.id) }
+            if (!enforceLocation) return Result.success(eligibleFallback)
+            if (eligibleFallback != null) return Result.success(eligibleFallback)
+            return Result.failure(IllegalStateException("This shop is not suitable for your training."))
+        }
+
+        // 2. Fallback to static TrainerRepository rooms
         val trainersInRoom = trainerRepository.findTrainersInRoom(player.roomId)
         val eligible = trainersInRoom.firstOrNull { it.acceptsClass(player.charClass.id) }
         if (!enforceLocation) {
@@ -385,14 +432,12 @@ class DefaultTrainerService(
         }
         if (trainersInRoom.isEmpty()) {
             return Result.failure(
-                IllegalStateException("There is no trainer here. Visit the Halls of Training to advance."),
+                IllegalStateException("You must be in an appropriate training room to train!"),
             )
         }
         if (eligible == null) {
             return Result.failure(
-                IllegalStateException(
-                    "The trainer here does not instruct ${player.charClass.name}s.",
-                ),
+                IllegalStateException("This shop is not suitable for your training."),
             )
         }
         return Result.success(eligible)

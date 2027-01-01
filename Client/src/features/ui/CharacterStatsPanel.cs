@@ -1,4 +1,6 @@
 using Godot;
+using MudReimagined.Features.Hub;
+using MudReimagined.Features.World.Diorama;
 using MudReimagined.Protocol;
 
 namespace MudReimagined.Features.UI;
@@ -17,6 +19,15 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     /// <summary>Raised when a child control (such as the embedded Party rank selector) emits a command.</summary>
     public event Action<string>? CommandRequested;
 
+    /// <summary>Raised when the player clicks the bag button to open or close the Inventory &amp; Equipment window.</summary>
+    public event Action? InventoryToggleRequested;
+
+    /// <summary>Raised whenever the player drags and drops to reorder the character stat pills (Bag/Wealth/Encum/Lives).</summary>
+    public event Action<List<string>>? PillOrderChanged;
+
+    /// <summary>Raised when the player clicks the reset-rate icon button next to the XP bar.</summary>
+    public event Action? ResetXpRateRequested;
+
     private const int SectionSeparationPx = 7;
     private const int VitalBarHeightPx = 20;
     private const int XpBarHeightPx = 15;
@@ -29,6 +40,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     private const int BadgeCornerRadiusPx = 7;
 
     private readonly IObsidianGlassTheme _theme;
+    private readonly IArtAssetRegistry? _art;
 
     private Label _levelBadge = null!;
     private Label _nameLabel = null!;
@@ -38,6 +50,10 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     private GlassyVitalBar _hpBar = null!;
     private GlassyVitalBar _manaBar = null!;
     private GlassyVitalBar _xpBar = null!;
+    private Button _resetXpRateBtn = null!;
+    private XpRateTracker _xpRateTracker = new();
+    private long _lastNextLevelExperience;
+    private double _xpRateRefreshAccum;
     private Label _movementLabel = null!;
     private Label _movementTimeLabel = null!;
     private ProgressBar _movementBar = null!;
@@ -58,9 +74,13 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     private double _logoutElapsedSec;
     private bool _logoutActive;
 
+    private HBoxContainer _pillsRow = null!;
+    private readonly Dictionary<string, DraggableStatPill> _pillsById = new(StringComparer.OrdinalIgnoreCase);
+    private List<string> _pillOrder = new(UiPreferencesStore.DefaultCharacterPillOrder);
     private Label _wealthValueLabel = null!;
-    private Label _encumValueLabel = null!;
+    private RichTextLabel _encumValueLabel = null!;
     private Label _livesValueLabel = null!;
+    private bool _inventoryOpen;
 
     private VBoxContainer _statusEffectsList = null!;
     private VBoxContainer _partySection = null!;
@@ -71,12 +91,13 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     public Control? DragHandleControl { get; private set; }
 
     /// <summary>Parameterless constructor required by Godot node instantiation.</summary>
-    public CharacterStatsPanel() : this(ObsidianGlassStyleFactory.Default) { }
+    public CharacterStatsPanel() : this(ObsidianGlassStyleFactory.Default, null) { }
 
     /// <summary>Creates the Character &amp; Party panel with injected Obsidian Glass theme service.</summary>
-    public CharacterStatsPanel(IObsidianGlassTheme theme)
+    public CharacterStatsPanel(IObsidianGlassTheme theme, IArtAssetRegistry? art = null)
     {
         _theme = theme;
+        _art = art;
     }
 
     public override void _Ready()
@@ -163,13 +184,30 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
         _manaBar.SetGradient(_theme.ActivePalette.ManaGradient);
         barsBox.AddChild(_manaBar);
 
+        var xpRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        xpRow.AddThemeConstantOverride("separation", 4);
+        barsBox.AddChild(xpRow);
+
         _xpBar = new GlassyVitalBar
         {
             CustomMinimumSize = new Vector2(0, XpBarHeightPx),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
             EnableDamageTrail = false,
         };
         _xpBar.SetGradient(_theme.ActivePalette.XpGradient);
-        barsBox.AddChild(_xpBar);
+        xpRow.AddChild(_xpBar);
+
+        _resetXpRateBtn = new Button
+        {
+            Text = "↺",
+            TooltipText = "Reset XP/hr rate",
+            CustomMinimumSize = new Vector2(20, XpBarHeightPx),
+            FocusMode = FocusModeEnum.None,
+        };
+        _resetXpRateBtn.AddThemeFontSizeOverride("font_size", 10);
+        _theme.StyleButton(_resetXpRateBtn, primary: false);
+        _resetXpRateBtn.Pressed += OnResetXpRatePressed;
+        xpRow.AddChild(_resetXpRateBtn);
 
         _theme.ThemeChanged += ApplyActiveTheme;
 
@@ -302,19 +340,20 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
         };
         moveOuterRow.AddChild(_moveSpacer);
 
-        // Compact Recessed Stat Pills (Wealth / Encum / Lives)
-        var pillsGrid = new GridContainer
+        // Compact Drag-and-Drop Reorderable Stat Pills (default: Bag on far left, then Wealth / Encum / Lives)
+        _pillsRow = new HBoxContainer
         {
-            Columns = 3,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        pillsGrid.AddThemeConstantOverride("h_separation", 6);
-        pillsGrid.AddThemeConstantOverride("v_separation", 6);
-        vbox.AddChild(pillsGrid);
+        _pillsRow.AddThemeConstantOverride("separation", 5);
+        vbox.AddChild(_pillsRow);
 
-        _wealthValueLabel = AddStatPill(pillsGrid, "WEALTH", "--", ObsidianGlassTokens.AccentAmber);
-        _encumValueLabel = AddStatPill(pillsGrid, "ENCUM", "--", ObsidianGlassTokens.AccentEmerald);
-        _livesValueLabel = AddStatPill(pillsGrid, "LIVES", "9", ObsidianGlassTokens.AccentCyan);
+        _pillsById["bag"] = CreateBagPill();
+        _pillsById["wealth"] = CreateStatPill("wealth", "WEALTH", "--", ObsidianGlassTokens.AccentAmber, stretchRatio: 1.0f, out _wealthValueLabel);
+        _pillsById["encum"] = CreateEncumPill(stretchRatio: 1.1f, out _encumValueLabel);
+        _pillsById["lives"] = CreateStatPill("lives", "LIVES", "9", ObsidianGlassTokens.AccentCyan, stretchRatio: 0.62f, out _livesValueLabel);
+
+        RebuildPillsOrder();
 
         vbox.AddChild(_theme.CreateDivider());
 
@@ -418,6 +457,75 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
                 _logoutTimeLabel.Text = $"{remainingSec:0.0}s";
             }
         }
+
+        if (_lastExperience.HasValue && _xpBar is not null)
+        {
+            _xpRateRefreshAccum += delta;
+            if (_xpRateRefreshAccum >= 1.0)
+            {
+                _xpRateRefreshAccum = 0.0;
+                RefreshXpBarDisplay();
+            }
+        }
+    }
+
+    /// <summary>Binds a shared <see cref="XpRateTracker"/> instance so resets stay synchronized with Realm Stats.</summary>
+    public void BindXpRateTracker(XpRateTracker tracker)
+    {
+        _xpRateTracker = tracker ?? new XpRateTracker();
+        if (_lastExperience.HasValue)
+        {
+            RefreshXpBarDisplay();
+        }
+    }
+
+    private void OnResetXpRatePressed()
+    {
+        _xpRateTracker.Reset(_lastExperience ?? 0L);
+        RefreshXpBarDisplay();
+        ResetXpRateRequested?.Invoke();
+    }
+
+    private void RefreshXpBarDisplay()
+    {
+        if (_xpBar is null || !_lastExperience.HasValue) return;
+        long exp = _lastExperience.Value;
+        long nextExp = _lastNextLevelExperience;
+        float xpRatio = nextExp > 0 ? (float)exp / nextExp : 0f;
+        var snap = _xpRateTracker.GetSnapshot(exp, nextExp);
+        double rate = snap.SessionXpPerHour > 0.0 ? snap.SessionXpPerHour : snap.RollingXpPerHour;
+        _xpBar.SetProgress(xpRatio, $"XP  {exp:N0} / {nextExp:N0}  ({FormatXpRate(rate)})", animateTrail: false);
+    }
+
+    /// <summary>Formats an XP/hr value compactly (e.g., <c>0/hr</c>, <c>850/hr</c>, <c>5k/hr</c>, <c>1.2M/hr</c>).</summary>
+    public static string FormatXpRate(double xpPerHour)
+    {
+        if (xpPerHour <= 0.0) return "0/hr";
+        if (xpPerHour < 1_000.0) return $"{Math.Round(xpPerHour):0}/hr";
+        if (xpPerHour < 1_000_000.0)
+        {
+            double k = xpPerHour / 1_000.0;
+            return xpPerHour >= 10_000.0 || Math.Abs(k - Math.Round(k)) < 0.05
+                ? $"{Math.Round(k):0}k/hr"
+                : $"{k:0.0}k/hr";
+        }
+        double m = xpPerHour / 1_000_000.0;
+        return Math.Abs(m - Math.Round(m)) < 0.05
+            ? $"{Math.Round(m):0}M/hr"
+            : $"{m:0.0}M/hr";
+    }
+
+    /// <summary>Syncs the visual state of the bag pill when the inventory window opens or closes.</summary>
+    public void SetInventoryOpenState(bool isOpen)
+    {
+        _inventoryOpen = isOpen;
+    }
+
+    /// <summary>Applies a saved client-wide order for the character stat pills (Bag, Wealth, Encum, Lives).</summary>
+    public void ApplyPillOrder(IReadOnlyList<string>? order)
+    {
+        _pillOrder = UiPreferencesStore.NormalizeCharacterPillOrder(order);
+        RebuildPillsOrder();
     }
 
     /// <summary>Updates all character vitals, identity, pills, and status effects from server state.</summary>
@@ -562,31 +670,84 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
             _manaBar.SetProgress(0f, "MA  0 / 0 (Non-Caster)", animateTrail: false);
         }
 
-        // Glossy 3-Stop Liquid XP Bar
-        float xpRatio = s.NextLevelExperience > 0 ? (float)s.Experience / s.NextLevelExperience : 0f;
-        _xpBar.SetProgress(xpRatio, $"XP  {s.Experience:N0} / {s.NextLevelExperience:N0}", animateTrail: false);
+        // Glossy 3-Stop Liquid XP Bar with live XP/hr rate
+        _lastNextLevelExperience = s.NextLevelExperience;
+        _xpRateTracker.RecordXp(s.Experience, s.NextLevelExperience);
+        RefreshXpBarDisplay();
 
         // Compact recessed stat pills
         _wealthValueLabel.Text = ItemComparisonFormatter.FormatCurrency(s.TotalCopper);
         int encumPct = s.MaxEncumbrance > 0 ? (int)MathF.Round((float)s.Encumbrance / s.MaxEncumbrance * 100f) : 0;
-        _encumValueLabel.Text = $"{encumPct}%";
-        _encumValueLabel.AddThemeColorOverride("font_color", encumPct >= 80
-            ? ObsidianGlassTokens.AccentRose
-            : encumPct >= 55
-                ? ObsidianGlassTokens.AccentAmber
-                : ObsidianGlassTokens.AccentEmerald);
+        string encumTier = ResolveEncumbranceTier(encumPct, s.EncumbranceTier);
+        string tierHex = EncumbranceTierColorHex(encumTier);
+        _encumValueLabel.Text = $"[center][color=#0891b2]{encumPct}%[/color] [color={tierHex}]{encumTier}[/color][/center]";
         _livesValueLabel.Text = s.Lives.ToString();
 
         // Status Effects
         RenderStatusEffects(s.ActiveBuffs);
     }
 
-    private Label AddStatPill(GridContainer grid, string caption, string initialValue, Color valueColor)
+    public static string ResolveEncumbranceTier(int encumPct, string? serverTier = null)
     {
-        var pill = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        pill.AddThemeStyleboxOverride("panel", _theme.CreateInsetCardStyle(focused: false, cornerRadius: 8, padH: 6, padV: 4));
+        if (!string.IsNullOrWhiteSpace(serverTier)) return serverTier;
+        if (encumPct < 15) return "None";
+        if (encumPct < 33) return "Light";
+        if (encumPct < 67) return "Medium";
+        return "Heavy";
+    }
 
-        var box = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    public static string EncumbranceTierColorHex(string tier) => tier.Trim().ToLowerInvariant() switch
+    {
+        "none" => "#e6edf7",   // White
+        "light" => "#34d399",  // Green
+        "medium" => "#fbbf24", // Yellow
+        _ => "#f43f5e",        // Red (Heavy)
+    };
+
+    private void RebuildPillsOrder()
+    {
+        if (_pillsRow is null || _pillsById.Count == 0) return;
+        foreach (Node child in _pillsRow.GetChildren())
+        {
+            _pillsRow.RemoveChild(child);
+        }
+        foreach (string id in _pillOrder)
+        {
+            if (_pillsById.TryGetValue(id, out var pill))
+            {
+                _pillsRow.AddChild(pill);
+            }
+        }
+    }
+
+    private void OnPillReordered(string draggedId, string targetId)
+    {
+        int fromIdx = _pillOrder.IndexOf(draggedId);
+        int toIdx = _pillOrder.IndexOf(targetId);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) return;
+
+        _pillOrder.RemoveAt(fromIdx);
+        _pillOrder.Insert(toIdx, draggedId);
+        RebuildPillsOrder();
+        PillOrderChanged?.Invoke(new List<string>(_pillOrder));
+    }
+
+    private DraggableStatPill CreateStatPill(
+        string pillId,
+        string caption,
+        string initialValue,
+        Color valueColor,
+        float stretchRatio,
+        out Label valLbl)
+    {
+        var pill = new DraggableStatPill(pillId, caption, _theme, stretchRatio);
+        pill.PillDroppedOnMe += OnPillReordered;
+
+        var box = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
         box.AddThemeConstantOverride("separation", 1);
         pill.AddChild(box);
 
@@ -594,23 +755,167 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
         {
             Text = caption,
             HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = MouseFilterEnum.Ignore,
         };
-        capLbl.AddThemeFontSizeOverride("font_size", 9);
+        capLbl.AddThemeFontSizeOverride("font_size", 8);
         capLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
         box.AddChild(capLbl);
 
-        var valLbl = new Label
+        valLbl = new Label
         {
             Text = initialValue,
             HorizontalAlignment = HorizontalAlignment.Center,
             ClipText = true,
+            MouseFilter = MouseFilterEnum.Ignore,
         };
         valLbl.AddThemeFontSizeOverride("font_size", 11);
         valLbl.AddThemeColorOverride("font_color", valueColor);
         box.AddChild(valLbl);
 
-        grid.AddChild(pill);
-        return valLbl;
+        return pill;
+    }
+
+    private DraggableStatPill CreateEncumPill(float stretchRatio, out RichTextLabel valLbl)
+    {
+        var pill = new DraggableStatPill("encum", "ENCUM", _theme, stretchRatio);
+        pill.PillDroppedOnMe += OnPillReordered;
+
+        var box = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        box.AddThemeConstantOverride("separation", 1);
+        pill.AddChild(box);
+
+        var capLbl = new Label
+        {
+            Text = "ENCUM",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        capLbl.AddThemeFontSizeOverride("font_size", 8);
+        capLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+        box.AddChild(capLbl);
+
+        valLbl = new RichTextLabel
+        {
+            BbcodeEnabled = true,
+            FitContent = true,
+            ScrollActive = false,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            Text = "[center][color=#0891b2]0%[/color] [color=#e6edf7]None[/color][/center]",
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        valLbl.AddThemeFontSizeOverride("normal_font_size", 10);
+        box.AddChild(valLbl);
+
+        return pill;
+    }
+
+    private DraggableStatPill CreateBagPill()
+    {
+        var pill = new DraggableStatPill("bag", "BAG", _theme, stretchRatio: 0f)
+        {
+            CustomMinimumSize = new Vector2(44, 40),
+            SizeFlagsHorizontal = SizeFlags.ShrinkCenter,
+            TooltipText = "Open Inventory & Equipment (Drag to reorder)",
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+        };
+        pill.PillDroppedOnMe += OnPillReordered;
+        pill.Clicked += () => InventoryToggleRequested?.Invoke();
+
+        var center = new CenterContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        pill.AddChild(center);
+
+        var bagTex = _art?.TryGet(ArtCategory.Items, ItemArtResolver.ShiningBagAssetKey);
+        if (bagTex is not null)
+        {
+            center.AddChild(new TextureRect
+            {
+                Texture = bagTex,
+                CustomMinimumSize = new Vector2(28, 28),
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                MouseFilter = MouseFilterEnum.Ignore,
+            });
+        }
+        else
+        {
+            var lbl = new Label
+            {
+                Text = "BAG",
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            lbl.AddThemeFontSizeOverride("font_size", 10);
+            lbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
+            center.AddChild(lbl);
+        }
+
+        return pill;
+    }
+
+    private partial class DraggableStatPill : PanelContainer
+    {
+        public event Action<string, string>? PillDroppedOnMe;
+        public event Action? Clicked;
+
+        private readonly string _pillId;
+        private readonly string _displayTitle;
+
+        public DraggableStatPill(string pillId, string displayTitle, IObsidianGlassTheme theme, float stretchRatio)
+        {
+            _pillId = pillId;
+            _displayTitle = displayTitle;
+            if (stretchRatio > 0f)
+            {
+                SizeFlagsHorizontal = SizeFlags.ExpandFill;
+                SizeFlagsStretchRatio = stretchRatio;
+            }
+            AddThemeStyleboxOverride("panel", theme.CreateInsetCardStyle(focused: false, cornerRadius: 8, padH: 4, padV: 4));
+            TooltipText = $"{displayTitle} (Drag to reorder)";
+        }
+
+        public override void _GuiInput(InputEvent @event)
+        {
+            if (@event is InputEventMouseButton mb && mb.ButtonIndex == MouseButton.Left && !mb.Pressed)
+            {
+                Clicked?.Invoke();
+            }
+        }
+
+        public override Variant _GetDragData(Vector2 atPosition)
+        {
+            var preview = new Label { Text = _displayTitle };
+            preview.AddThemeFontSizeOverride("font_size", 11);
+            preview.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
+            SetDragPreview(preview);
+            return new Godot.Collections.Dictionary { ["stat_pill_id"] = _pillId };
+        }
+
+        public override bool _CanDropData(Vector2 atPosition, Variant data)
+        {
+            if (data.VariantType != Variant.Type.Dictionary) return false;
+            var dict = data.AsGodotDictionary();
+            return dict.ContainsKey("stat_pill_id") && dict["stat_pill_id"].AsString() != _pillId;
+        }
+
+        public override void _DropData(Vector2 atPosition, Variant data)
+        {
+            if (data.VariantType != Variant.Type.Dictionary) return;
+            var dict = data.AsGodotDictionary();
+            string sourceId = dict["stat_pill_id"].AsString();
+            if (!string.IsNullOrEmpty(sourceId) && sourceId != _pillId)
+            {
+                PillDroppedOnMe?.Invoke(sourceId, _pillId);
+            }
+        }
     }
 
     private void RenderStatusEffects(IEnumerable<ActiveBuffProto> effects)

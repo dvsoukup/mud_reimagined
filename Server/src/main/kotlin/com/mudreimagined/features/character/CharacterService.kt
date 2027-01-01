@@ -45,7 +45,9 @@ interface CharacterService {
         playerId: UUID,
     ): Result<PlayerCharacter>
     fun validateStatAllocation(race: RaceDefinition, stats: PrimaryStats): Result<Int>
-    fun equipItem(player: PlayerCharacter, query: String): Result<ItemInstance>
+    fun equipItem(player: PlayerCharacter, query: String): Result<ItemInstance> =
+        equipItem(player, query, preferredSlotKey = null)
+    fun equipItem(player: PlayerCharacter, query: String, preferredSlotKey: String?): Result<ItemInstance>
     fun unequipItem(player: PlayerCharacter, query: String): Result<ItemInstance>
     fun useItem(player: PlayerCharacter, query: String): Result<String>
     fun trainLevelUp(player: PlayerCharacter): Result<String>
@@ -543,7 +545,7 @@ class DefaultCharacterService(
      * @param query Exact or partial item name in the player's inventory.
      * @return [Result.success] with the equipped [ItemInstance], or [Result.failure] with a reason.
      */
-    override fun equipItem(player: PlayerCharacter, query: String): Result<ItemInstance> {
+    override fun equipItem(player: PlayerCharacter, query: String, preferredSlotKey: String?): Result<ItemInstance> {
         val q = query.trim().lowercase()
         val idx = player.inventory.indexOfFirst { it.template.name.equals(q, ignoreCase = true) }
             .takeIf { it >= 0 }
@@ -579,18 +581,39 @@ class DefaultCharacterService(
             )
         }
 
-        // If equipping a two-handed weapon, unequip off-hand
+        // If equipping a two-handed weapon, unequip off-hand (and extinguish if lit)
         if (template.twoHanded) {
-            player.equipped.remove(WearSlot.OFF_HAND.slotId)?.let { player.inventory.add(it) }
+            player.equipped.remove(WearSlot.OFF_HAND.slotId)?.let { offHand ->
+                offHand.isLit = false
+                player.inventory.add(offHand)
+            }
         }
-        // If equipping off-hand while holding a two-handed weapon, unequip weapon
-        if (slot == WearSlot.OFF_HAND && player.equippedWeapon()?.template?.twoHanded == true) {
-            player.equipped.remove(WearSlot.WEAPON.slotId)?.let { player.inventory.add(it) }
+        // Block equipping an off-hand item while a two-handed weapon is equipped
+        val currentWeapon = player.equippedWeapon()
+        if (slot == WearSlot.OFF_HAND && currentWeapon?.template?.twoHanded == true) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "You cannot equip ${template.name} in your off-hand while wielding ${currentWeapon.template.name}. Remove it first.",
+                ),
+            )
         }
 
-        // Resolve target slot: prefer an empty slot for multi-slot rings/wrists before replacing the primary slot
+        // Resolve target slot: honor explicit side (left/right wrist or finger) when requested,
+        // otherwise prefer an empty slot for multi-slot rings/wrists before replacing the primary slot.
         val candidates = WearSlot.candidateSlotKeys(slot)
-        val targetSlotKey = candidates.firstOrNull { !player.equipped.containsKey(it) } ?: candidates.first()
+        val normalizedPref = preferredSlotKey?.trim()?.lowercase()?.let { pref ->
+            when {
+                pref in candidates -> pref
+                pref == "left" && slot == WearSlot.WRIST -> WearSlot.SLOT_WRIST_LEFT
+                pref == "right" && slot == WearSlot.WRIST -> WearSlot.SLOT_WRIST_RIGHT
+                pref == "left" && slot == WearSlot.FINGER -> WearSlot.SLOT_FINGER_LEFT
+                pref == "right" && slot == WearSlot.FINGER -> WearSlot.SLOT_FINGER_RIGHT
+                else -> null
+            }
+        }
+        val targetSlotKey = normalizedPref
+            ?: candidates.firstOrNull { !player.equipped.containsKey(it) }
+            ?: candidates.first()
 
         player.inventory.removeAt(idx)
         player.equipped.put(targetSlotKey, item)?.let { previous ->
@@ -599,6 +622,7 @@ class DefaultCharacterService(
         if (template.itemType == com.mudreimagined.features.items.ItemType.LIGHT) {
             item.isLit = true
         }
+        persistPlayerState(player)
         return Result.success(item)
     }
 
@@ -611,11 +635,26 @@ class DefaultCharacterService(
         val removed = player.equipped.remove(entry.key)!!
         removed.isLit = false
         player.inventory.add(removed)
+        persistPlayerState(player)
         return Result.success(removed)
     }
 
     override fun useItem(player: PlayerCharacter, query: String): Result<String> {
         val q = query.trim().lowercase()
+        // Check equipped light sources first if the player tries to 'use' a torch/lantern they're already holding
+        val equippedLight = player.equipped.values.firstOrNull {
+            it.template.itemType == com.mudreimagined.features.items.ItemType.LIGHT &&
+                (it.template.name.equals(q, ignoreCase = true) || it.template.name.contains(q, ignoreCase = true))
+        }
+        if (equippedLight != null) {
+            if (equippedLight.isLit) {
+                return Result.failure(IllegalArgumentException("You're already using that item."))
+            }
+            equippedLight.isLit = true
+            persistPlayerState(player)
+            return Result.success("You light your ${equippedLight.template.name}.")
+        }
+
         val idx = player.inventory.indexOfFirst { it.template.name.equals(q, ignoreCase = true) }
             .takeIf { it >= 0 }
             ?: player.inventory.indexOfFirst { it.template.name.contains(q, ignoreCase = true) }
@@ -623,6 +662,16 @@ class DefaultCharacterService(
 
         val item = player.inventory[idx]
         val tmpl = item.template
+
+        if (tmpl.itemType == com.mudreimagined.features.items.ItemType.LIGHT) {
+            if (item.isLit) {
+                return Result.failure(IllegalArgumentException("You're already using that item."))
+            }
+            item.isLit = true
+            persistPlayerState(player)
+            return Result.success("You light your ${tmpl.name}.")
+        }
+
         val effects = mutableListOf<String>()
 
         if (tmpl.teachesSpellId != null) {
@@ -660,6 +709,7 @@ class DefaultCharacterService(
         if (item.remainingUses <= 0) {
             player.inventory.removeAt(idx)
         }
+        persistPlayerState(player)
         return Result.success("You use ${tmpl.name} and ${effects.joinToString(", ")}.")
     }
 
@@ -823,6 +873,13 @@ class DefaultCharacterService(
                         minDamage = item.template.minDamage
                         maxDamage = item.template.maxDamage
                         equipped = true
+                        description = item.template.description
+                        accuracy = item.template.accuracy
+                        strReq = item.template.strReq
+                        twoHanded = item.template.twoHanded
+                        remainingUses = item.remainingUses
+                        maxUses = item.template.maxUses
+                        isLit = item.isLit
                     }
                 },
             )
@@ -840,6 +897,13 @@ class DefaultCharacterService(
                         minDamage = item.template.minDamage
                         maxDamage = item.template.maxDamage
                         equipped = false
+                        description = item.template.description
+                        accuracy = item.template.accuracy
+                        strReq = item.template.strReq
+                        twoHanded = item.template.twoHanded
+                        remainingUses = item.remainingUses
+                        maxUses = item.template.maxUses
+                        isLit = item.isLit
                     }
                 },
             )

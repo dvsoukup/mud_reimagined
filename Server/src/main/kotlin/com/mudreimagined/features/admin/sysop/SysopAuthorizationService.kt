@@ -108,10 +108,13 @@ class SysopAuthorizationService(
         val accountId = actor.accountId
         if (accountId != null) {
             rolesByAccountId[accountId]?.let { candidates.add(it) }
-            val persistedSysop = runCatching { accountRepository?.findById(accountId)?.isSysop == true }
-                .getOrDefault(false)
-            if (persistedSysop) {
+            val account = runCatching { accountRepository?.findById(accountId) }.getOrNull()
+            if (account?.isSysop == true) {
                 candidates.add(SysopRole.SYSOP)
+            }
+            val devEmail = serverConfig?.devAutoLoginEmail?.trim()
+            if (!devEmail.isNullOrEmpty() && account != null && account.email.equals(devEmail, ignoreCase = true)) {
+                candidates.add(SysopRole.SUPER_ADMIN)
             }
         }
         return candidates.maxBy { it.rank }
@@ -277,6 +280,8 @@ class SysopAuthorizationService(
         private val SYSOP_PERMISSIONS: Set<SysopPermission> = GAME_MASTER_PERMISSIONS + setOf(
             SysopPermission.SET_STAT,
             SysopPermission.RELOAD_CONTENT,
+            SysopPermission.MANAGE_ACCESS,
+            SysopPermission.BOARD_RESET,
         )
 
         private val ROLE_PERMISSIONS: Map<SysopRole, Set<SysopPermission>> = mapOf(

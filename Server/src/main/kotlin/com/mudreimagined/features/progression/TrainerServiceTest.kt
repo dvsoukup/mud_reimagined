@@ -172,4 +172,39 @@ class TrainerServiceTest {
         // Unknown stat key fails
         assertTrue(trainerService.upgradeStat(player, "luck", points = 1).isFailure)
     }
+
+    @Test
+    fun `trainer room enforces minLevel and maxLevel for target level`() {
+        val cappedRepo = InMemoryTrainerRepository(
+            seedTrainers = listOf(
+                TrainerDefinition(
+                    id = 99,
+                    name = "Novice Training Hall",
+                    roomId = "1/500",
+                    minLevel = 3,
+                    maxLevel = 5,
+                ),
+            ),
+        )
+        val service = DefaultTrainerService(cappedRepo, InMemorySpellCatalogRepository())
+        val player = createPlayer(level = 1, classId = ClassTitleCatalog.CLASS_ID_WARRIOR, roomId = "1/500")
+        player.experience = 999_999L
+
+        // Target level 2 < minLevel 3 -> rejected
+        val tooLow = service.trainLevelUp(player, enforceLocation = true, chargeCost = false)
+        assertTrue(tooLow.isFailure)
+        assertTrue(tooLow.exceptionOrNull()?.message?.contains("not progressed far enough") == true)
+
+        // Target level 3..5 -> allowed
+        player.level = 2
+        val ok = service.trainLevelUp(player, enforceLocation = true, chargeCost = false)
+        assertTrue(ok.isSuccess)
+        assertEquals(3, player.level)
+
+        // Target level 6 > maxLevel 5 -> rejected
+        player.level = 5
+        val tooHigh = service.trainLevelUp(player, enforceLocation = true, chargeCost = false)
+        assertTrue(tooHigh.isFailure)
+        assertTrue(tooHigh.exceptionOrNull()?.message?.contains("progressed too far") == true)
+    }
 }

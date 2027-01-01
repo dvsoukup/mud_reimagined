@@ -62,6 +62,7 @@ val gameEngineModule = module {
             skillService = getOrNull(),
             worldNavigationService = getOrNull(),
             roomFormatter = getOrNull(),
+            whoAndXpRateService = getOrNull(),
         )
     }
     single {
@@ -110,6 +111,7 @@ val gameEngineModule = module {
             sysopCommandService = getOrNull(),
             movementCooldownTracker = getOrNull(),
             realmLogoutService = getOrNull(),
+            whoAndXpRateService = getOrNull(),
         )
     }
     single { GameTransport(get(), get(), get(), get(), get(), get(), get()) }

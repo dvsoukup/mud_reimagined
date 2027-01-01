@@ -315,6 +315,10 @@ public partial class DioramaWorldController : Node3D
             (ArtCategory.Monsters, "orc_rogue"),
             (ArtCategory.Npcs, "player_hero")
         );
+        foreach (string itemKey in ItemArtResolver.AllAssetKeys)
+        {
+            _art.TryGet(ArtCategory.Items, itemKey);
+        }
     }
 
     private void BuildMultiPaneLayout()
@@ -410,11 +414,14 @@ public partial class DioramaWorldController : Node3D
         _sessionRoot.AddChild(_topMenuHost);
 
         // Interactive 10x10 Snap-to-Grid Workspace hosting all 5 resizable & repositionable cards
+        // Card placement, layout lock, and character pill order are client-wide (shared across all characters).
+        var globalPrefs = UiPreferencesStore.LoadGlobal();
+        _globalUiPrefs = globalPrefs;
         _dashboardGrid = new DashboardGridWorkspace(_uiTheme)
         {
-            IsLocked = _uiPrefs.LayoutLocked,
+            IsLocked = globalPrefs.LayoutLocked,
         };
-        _dashboardGrid.SetLayout(UiPreferencesStore.ExtractValidLayoutOrDefault(_uiPrefs), notify: false);
+        _dashboardGrid.SetLayout(UiPreferencesStore.ExtractValidLayoutOrDefault(globalPrefs), notify: false);
         _dashboardGrid.LayoutChanged += OnDashboardLayoutChanged;
         _sessionRoot.AddChild(_dashboardGrid);
 
@@ -517,8 +524,15 @@ public partial class DioramaWorldController : Node3D
         // =====================================================================
         // CARD 3: Character & Party
         // =====================================================================
-        _statsPanel = new CharacterStatsPanel(_uiTheme);
+        _statsPanel = new CharacterStatsPanel(_uiTheme, _art);
+        _statsPanel.ApplyPillOrder(_globalUiPrefs.CharacterPillOrder);
+        _statsPanel.PillOrderChanged += OnCharacterPillOrderChanged;
         _statsPanel.CommandRequested += OnTerminalCommandSubmitted;
+        _statsPanel.InventoryToggleRequested += () =>
+        {
+            _inventoryPanel.ToggleWindow();
+            _statsPanel.SetInventoryOpenState(_inventoryPanel.Visible);
+        };
         _statsPanel.OnXpGained += xpGain =>
         {
             CombatVfxOverlay.SpawnFloatingXpPopup(_worldViewport, _playerPos, xpGain);
@@ -583,7 +597,7 @@ public partial class DioramaWorldController : Node3D
         _menuHub = new TopLeftMenuHub(_uiTheme) { Visible = false };
         _uiTheme.RegisterThemedRoot(_menuHub);
         _menuHub.MountTopButtonBarInto(_topMenuHost);
-        _menuHub.CustomizeUiTab.SetLayoutLocked(_uiPrefs.LayoutLocked);
+        _menuHub.CustomizeUiTab.SetLayoutLocked(_globalUiPrefs.LayoutLocked);
         _menuHub.CommandRequested += OnTerminalCommandSubmitted;
         _menuHub.AutomationProfileChanged += profile => _automationProfile = profile;
         _menuHub.LogoutRequested += OnLogoutToCharacterSelectRequested;
@@ -600,6 +614,12 @@ public partial class DioramaWorldController : Node3D
             };
         }
         _overlayThemeRoot.AddChild(_menuHub);
+        _statsPanel.BindXpRateTracker(_menuHub.RealmStatsTab.XpTracker);
+        _statsPanel.ResetXpRateRequested += () =>
+        {
+            if (_webSocket.IsConnected)
+                _ = _gameClient.SendCommandAsync("exp reset");
+        };
 
 #if DEBUG
         if (OS.IsDebugBuild())
@@ -607,13 +627,20 @@ public partial class DioramaWorldController : Node3D
             _devToolsBar = new DeveloperToolsBar(_uiTheme);
             _devToolsBar.TeleportRequested += RequestTeleport;
             _devToolsBar.JumpOrSearchRequested += OnJumpOrSearchSubmitted;
+            _devToolsBar.CommandRequested += OnTerminalCommandSubmitted;
+            _devToolsBar.AlmanacSearchRequested += req =>
+            {
+                if (_webSocket.IsConnected)
+                    _ = _gameClient.SearchAlmanacAsync(req);
+            };
             _menuHub.AttachDevTools(_devToolsBar);
         }
 #endif
 
-        _inventoryPanel = new InventoryEquipmentPanel(_uiTheme) { Visible = false };
+        _inventoryPanel = new InventoryEquipmentPanel(_uiTheme, _art) { Visible = false };
         _uiTheme.RegisterThemedRoot(_inventoryPanel);
         _inventoryPanel.CommandRequested += OnTerminalCommandSubmitted;
+        _inventoryPanel.Closed += () => _statsPanel.SetInventoryOpenState(false);
         _overlayThemeRoot.AddChild(_inventoryPanel);
 
         _shopPanel = new ShopVendorPanel(_uiTheme) { Visible = false };
@@ -652,12 +679,13 @@ public partial class DioramaWorldController : Node3D
             _authOverlay.OnCharacterEnteredRealmSession += session =>
             {
                 _localPlayerName = session.Name.Trim();
+                _devToolsBar?.SetLocalPlayerName(_localPlayerName);
                 _characterTabControllers[session.CharacterKey] = this;
                 _realmTabBar.UpsertCharacterSession(session, activate: true);
                 _workspaceRoot.Visible = true;
                 _globalMenuHub.Visible = true;
                 ActivateCharacterTab(session.CharacterKey);
-                _terminalPanel.AppendBbcodeLine($"[color=#4ade80]Entered {MudColorPalette.EscapeBbcode(session.RealmName)} as {MudColorPalette.EscapeBbcode(session.Name)}.[/color]");
+                _terminalPanel.AppendBbcodeLine($"[color=#00aa00]Entered {MudColorPalette.EscapeBbcode(session.RealmName)} as {MudColorPalette.EscapeBbcode(session.Name)}.[/color]");
                 if (_webSocket.IsConnected)
                 {
                     _ = _navClient.EnterWorldAsync(string.IsNullOrWhiteSpace(session.RoomId) ? DefaultStartRoomId : session.RoomId);
@@ -774,7 +802,7 @@ public partial class DioramaWorldController : Node3D
             {
                 _statusQueue.Enqueue($"[color=#94a3b8]Connecting to {ServerWebSocketUrl} (attempt {attempt})...[/color]");
                 await _webSocket.ConnectAsync(new Uri(ServerWebSocketUrl));
-                _statusQueue.Enqueue("[color=#4ade80]Connected to MUD: Reimagined Server! Please sign in to enter Newhaven.[/color]");
+                _statusQueue.Enqueue("[color=#00aa00]Connected to MUD: Reimagined Server! Please sign in to enter Newhaven.[/color]");
                 await _authClient.RequestCatalogAsync();
 #if DEBUG
                 await _authClient.DevLoginAsync();
@@ -808,6 +836,7 @@ public partial class DioramaWorldController : Node3D
             _activeTargetInstanceId = "";
             _activeTargetName = "";
             _inventoryPanel.Visible = false;
+            _statsPanel.SetInventoryOpenState(false);
             _shopPanel.Visible = false;
 
             string departingKey = _activeCharacterPrefsKey;
@@ -886,6 +915,7 @@ public partial class DioramaWorldController : Node3D
         if (!active)
         {
             if (_inventoryPanel is not null && IsInstanceValid(_inventoryPanel)) _inventoryPanel.Visible = false;
+            if (_statsPanel is not null && IsInstanceValid(_statsPanel)) _statsPanel.SetInventoryOpenState(false);
             if (_shopPanel is not null && IsInstanceValid(_shopPanel)) _shopPanel.Visible = false;
         }
         if (_worldViewport is not null && IsInstanceValid(_worldViewport))
@@ -1003,7 +1033,7 @@ public partial class DioramaWorldController : Node3D
                 _characterTabControllers[session.CharacterKey] = c;
                 _realmTabBar.UpsertCharacterSession(session, activate: true);
                 ActivateCharacterTab(session.CharacterKey);
-                c._terminalPanel.AppendBbcodeLine($"[color=#4ade80]Entered {MudColorPalette.EscapeBbcode(session.RealmName)} as {MudColorPalette.EscapeBbcode(session.Name)}.[/color]");
+                c._terminalPanel.AppendBbcodeLine($"[color=#00aa00]Entered {MudColorPalette.EscapeBbcode(session.RealmName)} as {MudColorPalette.EscapeBbcode(session.Name)}.[/color]");
                 if (c._webSocket.IsConnected)
                 {
                     _ = c._navClient.EnterWorldAsync(string.IsNullOrWhiteSpace(session.RoomId) ? DefaultStartRoomId : session.RoomId);
@@ -1421,10 +1451,15 @@ public partial class DioramaWorldController : Node3D
         {
             _uiPrefs = UiPreferencesStore.LoadForCharacter(normalizedKey);
             _uiPrefsLoadedForKey = normalizedKey;
-            _dashboardGrid.IsLocked = _uiPrefs.LayoutLocked;
-            _menuHub.CustomizeUiTab.SetLayoutLocked(_uiPrefs.LayoutLocked);
-            _dashboardGrid.SetLayout(UiPreferencesStore.ExtractValidLayoutOrDefault(_uiPrefs), notify: false);
         }
+
+        // Sync client-wide dashboard grid layout, layout lock, and character pill order
+        var globalPrefs = UiPreferencesStore.LoadGlobal();
+        _globalUiPrefs = globalPrefs;
+        _dashboardGrid.IsLocked = globalPrefs.LayoutLocked;
+        _menuHub.CustomizeUiTab.SetLayoutLocked(globalPrefs.LayoutLocked);
+        _dashboardGrid.SetLayout(UiPreferencesStore.ExtractValidLayoutOrDefault(globalPrefs), notify: false);
+        _statsPanel.ApplyPillOrder(globalPrefs.CharacterPillOrder);
 
         var targetPreset = UiThemeCatalog.TryParsePreset(_uiPrefs.Theme, out var parsed)
             ? parsed
@@ -1449,20 +1484,26 @@ public partial class DioramaWorldController : Node3D
     private void OnLayoutLockChanged(bool locked)
     {
         _dashboardGrid.IsLocked = locked;
-        _uiPrefs.LayoutLocked = locked;
-        if (!string.IsNullOrEmpty(_activeCharacterPrefsKey))
-        {
-            UiPreferencesStore.SaveForCharacter(_activeCharacterPrefsKey, _uiPrefs);
-        }
+        var globalPrefs = UiPreferencesStore.LoadGlobal();
+        globalPrefs.LayoutLocked = locked;
+        _globalUiPrefs = globalPrefs;
+        UiPreferencesStore.SaveGlobal(globalPrefs);
     }
 
     private void OnDashboardLayoutChanged(IReadOnlyDictionary<string, DashboardCardRect> layout)
     {
-        _uiPrefs.Cards = UiPreferencesStore.ToDtos(layout);
-        if (!string.IsNullOrEmpty(_activeCharacterPrefsKey))
-        {
-            UiPreferencesStore.SaveForCharacter(_activeCharacterPrefsKey, _uiPrefs);
-        }
+        var globalPrefs = UiPreferencesStore.LoadGlobal();
+        globalPrefs.Cards = UiPreferencesStore.ToDtos(layout);
+        _globalUiPrefs = globalPrefs;
+        UiPreferencesStore.SaveGlobal(globalPrefs);
+    }
+
+    private void OnCharacterPillOrderChanged(List<string> order)
+    {
+        var globalPrefs = UiPreferencesStore.LoadGlobal();
+        globalPrefs.CharacterPillOrder = UiPreferencesStore.NormalizeCharacterPillOrder(order);
+        _globalUiPrefs = globalPrefs;
+        UiPreferencesStore.SaveGlobal(globalPrefs);
     }
 
     private void ToggleWorldView()
@@ -1698,6 +1739,7 @@ public partial class DioramaWorldController : Node3D
             _shopPanel.SetSellableInventory(charState.Inventory, charState.TotalCopper);
             _actorWheel.UpdateCharacterCapabilities(charState);
             _conversationPanel.SetLocalPlayerName(charState.Name);
+            _devToolsBar?.SetLocalPlayerName(charState.Name);
             _playerAvatar.UpdateIdentity(charState.Name, charState.Level);
             _playerAvatar.SetHealth(charState.CurrentHp, charState.MaxHp, animateTrail: true);
             if (_isChildTab)
@@ -1732,6 +1774,7 @@ public partial class DioramaWorldController : Node3D
 
         while (_almanacQueue.TryDequeue(out var almanacRes))
         {
+            _devToolsBar?.ApplyItemSearchResults(almanacRes);
             if (_isChildTab)
                 ChildAlmanacResultsReceived?.Invoke(almanacRes);
             else

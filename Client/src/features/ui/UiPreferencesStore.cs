@@ -70,11 +70,15 @@ public sealed class CharacterTabDisplayOptions
 }
 
 /// <summary>
-/// Account-wide / global UI preferences independent of any individual character.
+/// Client-wide / global UI preferences shared across all characters
+/// (character tab bar style, dashboard card grid layout, layout lock, and character stat pill order).
 /// </summary>
 public sealed class GlobalUiPreferencesData
 {
     public CharacterTabDisplayOptions CharacterTabs { get; set; } = CharacterTabDisplayOptions.CreateExpanded();
+    public bool LayoutLocked { get; set; }
+    public List<DashboardCardRectDto>? Cards { get; set; }
+    public List<string>? CharacterPillOrder { get; set; }
 }
 
 /// <summary>
@@ -236,15 +240,44 @@ public static class UiPreferencesStore
     private static string NormalizeKey(string? characterKey) =>
         string.IsNullOrWhiteSpace(characterKey) ? "" : characterKey.Trim();
 
-    public static Dictionary<string, DashboardCardRect> ExtractValidLayoutOrDefault(UiPreferencesData data)
+    public static readonly string[] DefaultCharacterPillOrder = { "bag", "wealth", "encum", "lives" };
+
+    public static List<string> NormalizeCharacterPillOrder(IReadOnlyList<string>? order)
     {
-        if (data.Cards is null || data.Cards.Count == 0)
+        var result = new List<string>(DefaultCharacterPillOrder.Length);
+        if (order is not null)
+        {
+            foreach (string raw in order)
+            {
+                string norm = raw?.Trim().ToLowerInvariant() ?? "";
+                if (DefaultCharacterPillOrder.Contains(norm) && !result.Contains(norm))
+                {
+                    result.Add(norm);
+                }
+            }
+        }
+        foreach (string def in DefaultCharacterPillOrder)
+        {
+            if (!result.Contains(def)) result.Add(def);
+        }
+        return result;
+    }
+
+    public static Dictionary<string, DashboardCardRect> ExtractValidLayoutOrDefault(GlobalUiPreferencesData data) =>
+        ExtractValidLayoutFromDtos(data?.Cards);
+
+    public static Dictionary<string, DashboardCardRect> ExtractValidLayoutOrDefault(UiPreferencesData data) =>
+        ExtractValidLayoutFromDtos(data?.Cards);
+
+    private static Dictionary<string, DashboardCardRect> ExtractValidLayoutFromDtos(List<DashboardCardRectDto>? cards)
+    {
+        if (cards is null || cards.Count == 0)
         {
             return DashboardGridLayoutLogic.CreateDefaultLayout();
         }
 
         var map = new Dictionary<string, DashboardCardRect>(StringComparer.OrdinalIgnoreCase);
-        foreach (var dto in data.Cards)
+        foreach (var dto in cards)
         {
             if (string.IsNullOrWhiteSpace(dto.CardId)) continue;
             map[dto.CardId] = new DashboardCardRect(dto.CardId, dto.Col, dto.Row, dto.ColSpan, dto.RowSpan);

@@ -21,6 +21,10 @@ import com.mudreimagined.features.magic.SpellEffectKind
 import com.mudreimagined.features.magic.SpellService
 import com.mudreimagined.features.messages.InMemoryMessageCatalogRepository
 import com.mudreimagined.features.monsters.MonsterService
+import com.mudreimagined.features.quests.DefaultQuestService
+import com.mudreimagined.features.quests.InMemoryQuestRepository
+import com.mudreimagined.features.reputation.DefaultReputationService
+import com.mudreimagined.features.social.gang.InMemoryGangRepository
 import com.mudreimagined.features.realm.ImportPipelineReport
 import com.mudreimagined.features.realm.ImportValidationReport
 import com.mudreimagined.features.realm.LiveContentUpdateReport
@@ -120,6 +124,7 @@ class SysopCommandServiceTest {
         )
 
         override fun getRoom(roomId: String): RoomData? = rooms[roomId]
+        override fun allRooms(): List<RoomData> = rooms.values.toList()
         override fun getRoomCount(): Int = rooms.size
         override fun getBiomeCounts(): Map<String, Int> = emptyMap()
         override fun searchRooms(query: String, maxResults: Int): List<RoomData> = emptyList()
@@ -227,12 +232,17 @@ class SysopCommandServiceTest {
     private fun createFixture(
         accounts: Map<Int, Account> = emptyMap(),
         adminToken: String? = null,
+        devAutoLoginEmail: String? = null,
     ): TestFixture {
         val worldRepo = FakeWorldRepository()
         val itemCatalog = InMemoryItemCatalogRepository()
         val spellCatalog = InMemorySpellCatalogRepository()
         val charCatalog = InMemoryCharacterCatalogRepository()
         val msgCatalog = InMemoryMessageCatalogRepository()
+        val gangRepo = InMemoryGangRepository()
+        val questRepo = InMemoryQuestRepository()
+        val reputationService = DefaultReputationService()
+        val questService = DefaultQuestService(questRepo, reputationService, itemCatalog)
         val messageBus = InMemoryMessageBus()
         val groundRepo = RoomGroundRepository(itemCatalog)
         val secretsService = RoomSecretsService()
@@ -249,6 +259,7 @@ class SysopCommandServiceTest {
             port = 8085,
             database = DatabaseConfig("localhost", 5432, "mud_reimagined_test", "postgres", "postgres"),
             adminToken = adminToken,
+            devAutoLoginEmail = devAutoLoginEmail,
         )
         val authService = SysopAuthorizationService(
             auditRepository = auditRepo,
@@ -271,6 +282,11 @@ class SysopCommandServiceTest {
             roomResetService = roomResetService,
             realmService = realmService,
             messageCatalog = msgCatalog,
+            characterCatalog = charCatalog,
+            gangRepository = gangRepo,
+            questService = questService,
+            questRepository = questRepo,
+            serverConfig = serverConfig,
         )
         val spellService = SpellService(spellCatalog, characterService, monsterService, terminal, messageBus, msgCatalog)
         val combatService = CombatService(
@@ -863,4 +879,149 @@ class SysopCommandServiceTest {
                 fxUnprotected.authService.authorizeAdminHttpRequest(null, "/api/admin/realm/status"),
             )
         }
+
+    // =========================================================================
+    // Reference Sysop Command Suite Tests
+    // =========================================================================
+
+    @Test
+    fun `setlevel, setrace, setclass recalculate vitals and update character`() = runBlocking {
+        val fx = createFixture()
+        val sysop = fx.characterService.createOrReroll(SYSOP_SESSION, "Archon", 1, 1, true)
+        fx.authService.assignRoleToSession(SYSOP_SESSION, SysopRole.SYSOP)
+        val ctx = FakeClientEventContext(SYSOP_SESSION)
+
+        val lvlRes = fx.sysopService.execute(ctx, sysop, "setlevel 15")
+        assertTrue(lvlRes.success, lvlRes.message)
+        assertEquals(15, sysop.level)
+        assertEquals(sysop.maxHp, sysop.currentHp)
+        assertTrue(sysop.maxHp > 50)
+
+        val raceRes = fx.sysopService.execute(ctx, sysop, "setrace Elf")
+        assertTrue(raceRes.success, raceRes.message)
+        assertEquals("Elf", sysop.race.name)
+
+        val classRes = fx.sysopService.execute(ctx, sysop, "setclass Mage")
+        assertTrue(classRes.success, classRes.message)
+        assertEquals("Mage", sysop.charClass.name)
+        assertTrue(sysop.maxMana > 0)
+    }
+
+    @Test
+    fun `giveitem self with quantity, destroyitm, and grantspell all work`() = runBlocking {
+        val fx = createFixture()
+        val sysop = fx.characterService.createOrReroll(SYSOP_SESSION, "Archon", 1, 2, true)
+        fx.authService.assignRoleToSession(SYSOP_SESSION, SysopRole.SYSOP)
+        val ctx = FakeClientEventContext(SYSOP_SESSION)
+
+        val anyItem = fx.itemCatalog.allItems().first()
+        val initialCount = sysop.inventory.count { it.template.id == anyItem.id }
+
+        val giveRes = fx.sysopService.execute(ctx, sysop, "giveitem ${anyItem.id} 3")
+        assertTrue(giveRes.success, giveRes.message)
+        assertEquals(initialCount + 3, sysop.inventory.count { it.template.id == anyItem.id })
+
+        val destroyRes = fx.sysopService.execute(ctx, sysop, "destroyitm ${anyItem.id}")
+        assertTrue(destroyRes.success, destroyRes.message)
+        assertEquals(initialCount + 2, sysop.inventory.count { it.template.id == anyItem.id })
+
+        val grantAllRes = fx.sysopService.execute(ctx, sysop, "grantspell all")
+        assertTrue(grantAllRes.success, grantAllRes.message)
+        assertTrue(sysop.knownSpellIds.isNotEmpty())
+    }
+
+    @Test
+    fun `invis, lightning, jail, pardon, and god subcommands work`() = runBlocking {
+        val fx = createFixture()
+        val sysop = fx.characterService.createOrReroll(SYSOP_SESSION, "Archon", 1, 6, true)
+        val victim = fx.characterService.createOrReroll(TARGET_SESSION, "Victim", 1, 1, true)
+        fx.authService.assignRoleToSession(SYSOP_SESSION, SysopRole.SYSOP)
+        val ctx = FakeClientEventContext(SYSOP_SESSION)
+
+        assertTrue(fx.sysopService.execute(ctx, sysop, "invis full").success)
+        assertTrue(sysop.isSysopInvisible)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "invis noaggro").success)
+        assertFalse(sysop.isSysopInvisible)
+        assertTrue(sysop.isSysopNoAggro)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "invis off").success)
+        assertFalse(sysop.isSysopNoAggro)
+
+        val hpBefore = victim.currentHp
+        assertTrue(fx.sysopService.execute(ctx, sysop, "lightning Victim").success)
+        assertTrue(victim.currentHp < hpBefore)
+
+        assertTrue(fx.sysopService.execute(ctx, sysop, "jail Victim").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "pardon Victim").success)
+
+        assertTrue(fx.sysopService.execute(ctx, sysop, "god Victim addcurrency 5 gold").success)
+        assertTrue(victim.totalCopper >= 5 * CurrencyHelper.COPPER_PER_GOLD)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "god Victim saint").success)
+        assertEquals(-300, victim.evilPoints)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "god Victim add exp 500").success)
+        assertEquals(500L, victim.experience)
+
+        // Self/me alias and multi-word character full names in sys god
+        val multiWord = fx.characterService.createOrReroll("multi-sess", "Aldric Storm", 1, 1, true)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "god self addcurrency 10 gold").success)
+        assertTrue(sysop.totalCopper >= 10 * CurrencyHelper.COPPER_PER_GOLD)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "god me good").success)
+        assertEquals(-100, sysop.evilPoints)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "god Aldric Storm add exp 250").success)
+        assertEquals(250L, multiWord.experience)
+    }
+
+    @Test
+    fun `list, report, map, buffers, diag, configure, reset, cleanup, arena, access, quest, board work`() = runBlocking {
+        val fx = createFixture()
+        val sysop = fx.characterService.createOrReroll(SYSOP_SESSION, "Archon", 1, 6, true)
+        val hero = fx.characterService.createOrReroll(TARGET_SESSION, "Hero", 1, 1, true)
+        fx.authService.assignRoleToSession(SYSOP_SESSION, SysopRole.SYSOP)
+        val ctx = FakeClientEventContext(SYSOP_SESSION)
+
+        assertTrue(fx.sysopService.execute(ctx, sysop, "list users").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "list evil").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "list items").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "list spells").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "list rooms").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "report summary").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "report users").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "map").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "buffers").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "buffers save").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "diag").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "configure").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "reset area").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "cleanup").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "arena combat").success)
+        assertTrue(fx.sysopService.isArenaCombatMode)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "arena normal").success)
+        assertFalse(fx.sysopService.isArenaCombatMode)
+
+        assertTrue(fx.sysopService.execute(ctx, sysop, "access Hero gm").success)
+        assertEquals(SysopRole.GAME_MASTER, fx.authService.resolveRole(hero))
+
+        assertTrue(fx.sysopService.execute(ctx, sysop, "quest").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "quest Hero 1 complete").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "quest Hero").success)
+
+        assertFalse(fx.sysopService.execute(ctx, sysop, "board reset").success)
+        assertTrue(fx.sysopService.execute(ctx, sysop, "board reset confirm").success)
+    }
+
+    @Test
+    fun `devAutoLoginEmail automatically grants SUPER_ADMIN role for local dev`() {
+        val devAccount = Account(
+            id = 42,
+            email = "dev@local.test",
+            passwordHash = "hash",
+            displayName = "Dev",
+            isSysop = false,
+        )
+        val fx = createFixture(
+            accounts = mapOf(42 to devAccount),
+            devAutoLoginEmail = "dev@local.test",
+        )
+        val devChar = fx.characterService.createOrReroll(SYSOP_SESSION, "DevHero", 1, 6, true, accountId = 42)
+        assertEquals(SysopRole.SUPER_ADMIN, fx.authService.resolveRole(devChar))
+    }
 }

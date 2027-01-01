@@ -103,7 +103,7 @@ class MonsterAiService(
         roomId: String,
         rng: Random = Random,
     ): List<MonsterInstance> {
-        if (player.isDead) return emptyList()
+        if (player.isDead || player.isSysopInvisible || player.isSysopNoAggro) return emptyList()
         if (SafeRoomPolicy.isSafeRoom(worldRepository, roomId)) return emptyList()
         val monsters = monsterService.getMonstersInRoom(roomId)
         if (monsters.isEmpty()) return emptyList()

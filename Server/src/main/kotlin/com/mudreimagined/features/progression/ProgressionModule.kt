@@ -7,5 +7,5 @@ import org.koin.dsl.module
  */
 val progressionModule = module {
     single<TrainerRepository> { InMemoryTrainerRepository() }
-    single<TrainerService> { DefaultTrainerService(get(), get()) }
+    single<TrainerService> { DefaultTrainerService(get(), get(), getOrNull(), getOrNull()) }
 }

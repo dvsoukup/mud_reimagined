@@ -32,6 +32,7 @@ interface WorldNavigationService {
     fun move(sessionId: String, rawDirection: String, bypassCooldown: Boolean): MoveOutcome =
         move(sessionId, rawDirection)
     fun searchRooms(query: String, maxResults: Int = 20): SearchRoomsResponse
+    fun refreshRoomSnapshot(sessionId: String, roomId: String): WorldSnapshotPayload? = null
     fun getWorldStats(): Map<String, Any>
     fun clearSession(sessionId: String)
 }
@@ -170,6 +171,11 @@ class DefaultWorldNavigationService(
             }
         }
         return MoveOutcome.Success(buildSnapshot(sessionId, nextRoom, "Moved $dir to ${nextRoom.name} [${nextRoom.id}]."))
+    }
+
+    override fun refreshRoomSnapshot(sessionId: String, roomId: String): WorldSnapshotPayload? {
+        val room = worldRepository.getRoom(roomId) ?: return null
+        return buildSnapshot(sessionId, room, "")
     }
 
     override fun searchRooms(query: String, maxResults: Int): SearchRoomsResponse {
@@ -323,6 +329,17 @@ class DefaultWorldNavigationService(
                                             name = item.template.name
                                             quantity = 1
                                             itemType = item.template.itemType.displayName
+                                            wornSlot = item.template.wearSlot?.displayName ?: ""
+                                            weight = item.totalWeight()
+                                            armorClass = item.template.armorClassTenths / 10
+                                            damageResist = item.template.damageResistTenths / 10
+                                            minDamage = item.template.minDamage
+                                            maxDamage = item.template.maxDamage
+                                            description = item.template.description
+                                            remainingUses = item.remainingUses
+                                            maxUses = item.template.maxUses
+                                            isLit = item.isLit
+                                            twoHanded = item.template.twoHanded
                                         }
                                     },
                                 )

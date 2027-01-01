@@ -316,13 +316,20 @@ class CharacterServiceTest {
         assertTrue(service.equipItem(player, "wooden buckler").isSuccess)
         assertEquals(buckler.instanceId, player.equipped[WearSlot.OFF_HAND.slotId]?.instanceId)
 
+        // Equipping a two-handed weapon un-equips off-hand
         assertTrue(service.equipItem(player, "battle axe").isSuccess)
         assertNull(player.equipped[WearSlot.OFF_HAND.slotId])
         assertEquals(battleAxe.instanceId, player.equipped[WearSlot.WEAPON.slotId]?.instanceId)
 
-        // Equipping off-hand light source un-equips two-handed weapon and lights the torch
-        assertTrue(service.equipItem(player, "torch").isSuccess)
+        // Cannot equip an off-hand item while wielding a two-handed weapon
+        assertTrue(service.equipItem(player, "torch").isFailure)
+        assertNull(player.equipped[WearSlot.OFF_HAND.slotId])
+        assertEquals(battleAxe.instanceId, player.equipped[WearSlot.WEAPON.slotId]?.instanceId)
+
+        // Once the two-handed weapon is removed, off-hand can be equipped again and lights the torch
+        assertTrue(service.unequipItem(player, "battle axe").isSuccess)
         assertNull(player.equipped[WearSlot.WEAPON.slotId])
+        assertTrue(service.equipItem(player, "torch").isSuccess)
         assertTrue(torch.isLit)
 
         // Unequipping extinguishes the torch and returns it to inventory
@@ -521,5 +528,82 @@ class CharacterServiceTest {
         assertEquals(987L, reloaded.totalCopper)
         assertNull(reloaded.equipped["weapon"])
         assertTrue(reloaded.inventory.any { it.template.id == initialEquippedWeapon.template.id })
+    }
+
+    @Test
+    fun `equipItem and unequipItem immediately persist worn slot changes and populate item descriptions in proto`() {
+        val fakeRepo = FakePlayerRepository()
+        val (service, _) = createService(playerRepository = fakeRepo)
+
+        val created = service.createOrReroll(
+            sessionId = FIRST_SESSION_ID,
+            name = "Bram",
+            raceId = HUMAN_RACE_ID,
+            classId = PALADIN_CLASS_ID,
+            lawful = true,
+            accountId = 42,
+        )
+        val playerId = created.persistedPlayerId!!
+
+        val itemCatalog = InMemoryItemCatalogRepository()
+        val bow = itemCatalog.createInstance(40)!! // hunting shortbow (two-handed)
+        created.inventory.add(bow)
+
+        // Equip must immediately persist the worn slot
+        assertTrue(service.equipItem(created, bow.template.name).isSuccess)
+        val persistedAfterEquip = fakeRepo.findById(playerId)!!
+        assertTrue(persistedAfterEquip.inventoryItems.any { it.itemTemplateId == 40 && it.wornSlot == "weapon" })
+
+        // toProto must include description and combat metadata
+        val protoAfterEquip = service.toProto(created)
+        val protoBow = protoAfterEquip.inventoryList.first { it.itemId == 40 }
+        assertTrue(protoBow.equipped)
+        assertEquals(bow.template.description, protoBow.description)
+        assertEquals(bow.template.accuracy, protoBow.accuracy)
+        assertEquals(bow.template.strReq, protoBow.strReq)
+        assertTrue(protoBow.twoHanded)
+
+        // Unequip must immediately clear the worn slot in persistence
+        assertTrue(service.unequipItem(created, bow.template.name).isSuccess)
+        val persistedAfterUnequip = fakeRepo.findById(playerId)!!
+        assertTrue(persistedAfterUnequip.inventoryItems.any { it.itemTemplateId == 40 && it.wornSlot == null })
+    }
+
+    @Test
+    fun `equipItem honors explicit right or left wrist and finger slot placement`() {
+        val (service, _) = createService()
+        val itemCatalog = InMemoryItemCatalogRepository()
+        val player = service.getOrCreateCharacter(FIRST_SESSION_ID)
+
+        val bracer = itemCatalog.createInstance(62)!! // bronze bracer
+        val ring = itemCatalog.createInstance(19)!! // silver ring of warding
+        player.inventory.addAll(listOf(bracer, ring))
+
+        // Equipping directly to right wrist puts it on wrist_right even when wrist_left is empty
+        assertTrue(service.equipItem(player, bracer.template.name, WearSlot.SLOT_WRIST_RIGHT).isSuccess)
+        assertNull(player.equipped[WearSlot.SLOT_WRIST_LEFT])
+        assertEquals(bracer.instanceId, player.equipped[WearSlot.SLOT_WRIST_RIGHT]?.instanceId)
+
+        // Equipping directly to right finger puts it on finger_right even when finger_left is empty
+        assertTrue(service.equipItem(player, ring.template.name, WearSlot.SLOT_FINGER_RIGHT).isSuccess)
+        assertNull(player.equipped[WearSlot.SLOT_FINGER_LEFT])
+        assertEquals(ring.instanceId, player.equipped[WearSlot.SLOT_FINGER_RIGHT]?.instanceId)
+    }
+
+    @Test
+    fun `useItem reports already using when lighting an already-lit torch`() {
+        val (service, _) = createService()
+        val itemCatalog = InMemoryItemCatalogRepository()
+        val player = service.getOrCreateCharacter(FIRST_SESSION_ID)
+
+        val torch = itemCatalog.createInstance(TORCH_ITEM_ID)!!
+        player.inventory.add(torch)
+
+        assertTrue(service.useItem(player, "torch").isSuccess)
+        assertTrue(torch.isLit)
+
+        val secondUse = service.useItem(player, "torch")
+        assertTrue(secondUse.isFailure)
+        assertEquals("You're already using that item.", secondUse.exceptionOrNull()?.message)
     }
 }

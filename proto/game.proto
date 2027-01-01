@@ -186,6 +186,13 @@ message InventoryItemProto {
   int32 min_damage = 9;
   int32 max_damage = 10;
   bool equipped = 11;
+  string description = 12;
+  int32 accuracy = 13;
+  int32 str_req = 14;
+  bool two_handed = 15;
+  int32 remaining_uses = 16;
+  int32 max_uses = 17;
+  bool is_lit = 18;
 }
 
 message SpellSummaryProto {

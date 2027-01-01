@@ -115,7 +115,7 @@ class RoomFormatter(
 
         // 5. "Also here:" (Players first, then Monsters colored by alignment)
         val otherPlayers = characterService.charactersInRoom(room.id, player.realmId)
-            .filter { it.sessionId != player.sessionId && !it.isSneaking }
+            .filter { it.sessionId != player.sessionId && !it.isSneaking && !it.isSysopInvisible }
         val monsters = monsterService.getMonstersInRoom(room.id)
         if (otherPlayers.isNotEmpty() || monsters.isNotEmpty()) {
             val segs = mutableListOf<Pair<String, String>>()

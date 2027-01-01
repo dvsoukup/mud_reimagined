@@ -87,6 +87,7 @@ class CombatService(
     private val skillService: SkillService? = null,
     private val worldNavigationService: com.mudreimagined.features.world.navigation.WorldNavigationService? = null,
     private val roomFormatter: com.mudreimagined.features.commands.RoomFormatter? = null,
+    private val whoAndXpRateService: com.mudreimagined.features.social.who.WhoAndXpRateService? = null,
 ) {
     private val queueStampGen = AtomicLong(1L)
 
@@ -618,6 +619,7 @@ class CombatService(
 
         for (p in participants) {
             p.experience += share
+            whoAndXpRateService?.recordXpGained(p.sessionId, share)
             if (p.sessionId == killer.sessionId) p.kills += 1
             if (p.combatTargetInstanceId == monster.instanceId) {
                 p.inCombat = false
@@ -628,10 +630,6 @@ class CombatService(
             val deathLine = MessageFormatter.formatMonsterDeath(messageCatalog, monster.templateId, monster.name)
             terminal.sendLineToSession(p.sessionId, deathLine, MudColorRole.COMBAT_GOOD, "combat")
             terminal.sendLineToSession(p.sessionId, "You gain $share experience.", MudColorRole.DEFAULT, "combat")
-            val nextExp = CharacterFormulas.getTotalExpForLevel(p.level + 1, p.race, p.charClass)
-            if (p.experience >= nextExp) {
-                terminal.sendLineToSession(p.sessionId, "You have enough experience to advance! Type 'train' to level up.", MudColorRole.COMBAT_GOOD, "system")
-            }
             if (droppedItems.isNotEmpty() || droppedCopper > 0L) {
                 val lootParts = mutableListOf<String>()
                 if (droppedCopper > 0L) lootParts += CurrencyHelper.breakdown(droppedCopper).formatText()
