@@ -10,9 +10,23 @@ public sealed class ItemArtResolverTests
     [InlineData(1, "rusty short sword", "rusty_short_sword")]
     [InlineData(2, "iron longsword", "iron_longsword")]
     [InlineData(3, "steel broadsword", "steel_broadsword")]
+    [InlineData(4, "keen dagger", "keen_dagger")]
     [InlineData(5, "oak quarterstaff", "oak_quarterstaff")]
     [InlineData(6, "iron mace", "iron_mace")]
+    [InlineData(7, "battle axe", "battle_axe")]
+    [InlineData(8, "elven rapier", "elven_rapier")]
+    [InlineData(10, "leather jerkin", "leather_jerkin")]
+    [InlineData(11, "studded leather armor", "studded_leather_armor")]
+    [InlineData(12, "chainmail hauberk", "chainmail_hauberk")]
+    [InlineData(13, "wooden buckler", "wooden_buckler")]
+    [InlineData(14, "iron kite shield", "iron_kite_shield")]
+    [InlineData(15, "cloth robe", "cloth_robe")]
+    [InlineData(16, "leather boots", "leather_boots")]
+    [InlineData(17, "iron helm", "iron_helm")]
+    [InlineData(18, "wolf pelt cloak", "wolf_pelt_cloak")]
+    [InlineData(19, "silver ring of warding", "silver_ring_of_warding")]
     [InlineData(20, "torch", "torch")]
+    [InlineData(21, "minor healing potion", "minor_healing_potion")]
     [InlineData(40, "hunting shortbow", "hunting_shortbow")]
     public void ResolveAssetKeyMatchesPainterlyItemsByIdAndName(int itemId, string name, string expectedKey)
     {
@@ -22,9 +36,9 @@ public sealed class ItemArtResolverTests
     }
 
     [Theory]
-    [InlineData(10, "leather jerkin")]
-    [InlineData(16, "leather boots")]
-    [InlineData(21, "minor healing potion")]
+    [InlineData(22, "greater healing potion")]
+    [InlineData(30, "scroll of fireball")]
+    [InlineData(60, "leather backpack")]
     [InlineData(999, "unknown artifact")]
     public void ResolveAssetKeyReturnsNullForUncreatedAssets(int itemId, string name)
     {
