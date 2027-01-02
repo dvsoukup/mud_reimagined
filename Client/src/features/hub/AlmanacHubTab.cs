@@ -1,5 +1,6 @@
 using Godot;
 using MudReimagined.Features.UI;
+using MudReimagined.Features.World.Diorama;
 using MudReimagined.Protocol;
 
 namespace MudReimagined.Features.Hub;
@@ -40,6 +41,7 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
     };
 
     private readonly IObsidianGlassTheme _theme;
+    private readonly IArtAssetRegistry? _art;
     private readonly Dictionary<string, Button> _categoryButtons = new(StringComparer.OrdinalIgnoreCase);
 
     private LineEdit _searchInput = null!;
@@ -84,12 +86,13 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
     public Control View => this;
 
     /// <summary>Parameterless constructor required by Godot.</summary>
-    public AlmanacHubTab() : this(ObsidianGlassStyleFactory.Default) { }
+    public AlmanacHubTab() : this(ObsidianGlassStyleFactory.Default, null) { }
 
-    /// <summary>Creates the Content Almanac tab with injected Obsidian Glass theme.</summary>
-    public AlmanacHubTab(IObsidianGlassTheme theme)
+    /// <summary>Creates the Content Almanac tab with injected Obsidian Glass theme and optional art registry.</summary>
+    public AlmanacHubTab(IObsidianGlassTheme theme, IArtAssetRegistry? art = null)
     {
         _theme = theme;
+        _art = art;
         Name = "AlmanacHubTab";
         SizeFlagsHorizontal = SizeFlags.ExpandFill;
         SizeFlagsVertical = SizeFlags.ExpandFill;
@@ -551,12 +554,32 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
         card.AddThemeStyleboxOverride("panel", _theme.CreateInsetCardStyle(focused: false, padH: 10, padV: 7));
 
         var vbox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        vbox.AddThemeConstantOverride("separation", 3);
+        vbox.AddThemeConstantOverride("separation", 4);
         card.AddChild(vbox);
+
+        bool isItem = string.Equals(entry.Category, "ITEMS", StringComparison.OrdinalIgnoreCase);
+        bool isMonster = string.Equals(entry.Category, "MONSTERS", StringComparison.OrdinalIgnoreCase);
+
+        VBoxContainer detailsBox = vbox;
+        if (isItem || isMonster)
+        {
+            var topRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            topRow.AddThemeConstantOverride("separation", 10);
+            vbox.AddChild(topRow);
+
+            Texture2D? iconTex = isItem
+                ? ResolveItemIcon(entry)
+                : ResolveMonsterIcon(entry);
+            topRow.AddChild(BuildEntryIconBox(iconTex));
+
+            detailsBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            detailsBox.AddThemeConstantOverride("separation", 3);
+            topRow.AddChild(detailsBox);
+        }
 
         var headerRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         headerRow.AddThemeConstantOverride("separation", 6);
-        vbox.AddChild(headerRow);
+        detailsBox.AddChild(headerRow);
 
         var nameLbl = new Label
         {
@@ -581,7 +604,7 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             var subLbl = new Label { Text = entry.Subtitle };
             subLbl.AddThemeFontSizeOverride("font_size", 11);
             subLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentCyan);
-            vbox.AddChild(subLbl);
+            detailsBox.AddChild(subLbl);
         }
 
         var metrics = BuildMetricSummary(entry);
@@ -594,7 +617,7 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             };
             metricsLbl.AddThemeFontSizeOverride("font_size", 11);
             metricsLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
-            vbox.AddChild(metricsLbl);
+            detailsBox.AddChild(metricsLbl);
         }
 
         var extraDetails = BuildExtraDetails(entry);
@@ -607,26 +630,26 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             };
             extraLbl.AddThemeFontSizeOverride("font_size", 11);
             extraLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
-            vbox.AddChild(extraLbl);
+            detailsBox.AddChild(extraLbl);
         }
 
         // Clickable spell links (for Monsters: Combat Spells & Off-Round Spells; for Items: Teaches Spell)
-        if (string.Equals(entry.Category, "MONSTERS", StringComparison.OrdinalIgnoreCase))
+        if (isMonster)
         {
             if (entry.Attributes.TryGetValue("combatSpells", out var combatSpellsRaw) && !string.IsNullOrWhiteSpace(combatSpellsRaw))
             {
-                vbox.AddChild(BuildSpellLinksRow("Combat Spells:", combatSpellsRaw, entry.Attributes));
+                detailsBox.AddChild(BuildSpellLinksRow("Combat Spells:", combatSpellsRaw, entry.Attributes));
             }
             if (entry.Attributes.TryGetValue("offRoundSpells", out var offRoundRaw) && !string.IsNullOrWhiteSpace(offRoundRaw))
             {
-                vbox.AddChild(BuildSpellLinksRow("Off-Round Spells:", offRoundRaw, entry.Attributes));
+                detailsBox.AddChild(BuildSpellLinksRow("Off-Round Spells:", offRoundRaw, entry.Attributes));
             }
         }
-        else if (string.Equals(entry.Category, "ITEMS", StringComparison.OrdinalIgnoreCase) &&
+        else if (isItem &&
                  entry.Attributes.TryGetValue("teachesSpell", out var teachesRaw) &&
                  !string.IsNullOrWhiteSpace(teachesRaw))
         {
-            vbox.AddChild(BuildSpellLinksRow("Teaches Spell:", teachesRaw, entry.Attributes));
+            detailsBox.AddChild(BuildSpellLinksRow("Teaches Spell:", teachesRaw, entry.Attributes));
         }
 
         if (!string.IsNullOrWhiteSpace(entry.Description))
@@ -635,6 +658,7 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
             {
                 Text = entry.Description,
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
             };
             descLbl.AddThemeFontSizeOverride("font_size", 11);
             descLbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
@@ -642,6 +666,87 @@ public partial class AlmanacHubTab : VBoxContainer, IHubTab
         }
 
         return card;
+    }
+
+    private Texture2D? ResolveItemIcon(AlmanacEntryProto entry)
+    {
+        if (_art is null) return null;
+        int.TryParse(entry.Id, out int itemId);
+        string? assetKey = ItemArtResolver.ResolveAssetKey(itemId, entry.Name);
+        return assetKey is not null ? _art.TryGet(ArtCategory.Items, assetKey) : null;
+    }
+
+    private Texture2D? ResolveMonsterIcon(AlmanacEntryProto entry)
+    {
+        if (_art is null) return null;
+        int.TryParse(entry.Id, out int monsterId);
+        string? assetKey = MonsterArtResolver.ResolveAssetKey(monsterId, entry.Name);
+        if (assetKey is not null)
+        {
+            return _art.TryGet(ArtCategory.Monsters, assetKey);
+        }
+        return null;
+    }
+
+    private static string ToAssetKey(string name)
+    {
+        var sb = new global::System.Text.StringBuilder(name.Length);
+        bool prevUnderscore = false;
+        foreach (char c in name.Trim().ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                sb.Append(c);
+                prevUnderscore = false;
+            }
+            else if (!prevUnderscore && sb.Length > 0)
+            {
+                sb.Append('_');
+                prevUnderscore = true;
+            }
+        }
+        return sb.ToString().TrimEnd('_');
+    }
+
+    private PanelContainer BuildEntryIconBox(Texture2D? iconTex)
+    {
+        const int IconBoxPx = 56;
+        var frame = new PanelContainer
+        {
+            CustomMinimumSize = new Vector2(IconBoxPx, IconBoxPx),
+            SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
+            SizeFlagsVertical = SizeFlags.ShrinkBegin,
+        };
+        frame.AddThemeStyleboxOverride("panel", _theme.CreateInsetCardStyle(focused: false, padH: 3, padV: 3));
+
+        if (iconTex is not null)
+        {
+            var rect = new TextureRect
+            {
+                Texture = iconTex,
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                SizeFlagsVertical = SizeFlags.ExpandFill,
+            };
+            frame.AddChild(rect);
+        }
+        else
+        {
+            var placeholder = new Label
+            {
+                Text = "X",
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                SizeFlagsVertical = SizeFlags.ExpandFill,
+            };
+            placeholder.AddThemeFontSizeOverride("font_size", 20);
+            placeholder.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+            frame.AddChild(placeholder);
+        }
+
+        return frame;
     }
 
     private static string BuildMetricSummary(AlmanacEntryProto entry)

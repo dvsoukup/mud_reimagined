@@ -283,8 +283,11 @@ public sealed class DioramaRoomRenderer
             {
                 var ent = room.Entities[i];
                 var pos = ComputeRoomSlotPosition(center, slot, arcCount);
-                var tex = _art.TryGet(ArtCategory.Monsters, ent.ArtKey) ?? fallbackMobTex;
-                float height = ent.ArtKey == "orc_rogue" ? 2.55f : 2.25f;
+                string? resolvedKey = MonsterArtResolver.ResolveAssetKey(ent);
+                var tex = (resolvedKey is not null ? _art.TryGet(ArtCategory.Monsters, resolvedKey) : null)
+                          ?? _art.TryGet(ArtCategory.Monsters, ent.ArtKey)
+                          ?? fallbackMobTex;
+                float height = MonsterArtResolver.ResolveWorldHeightMeters(ent.MobType, ent.Name, resolvedKey ?? ent.ArtKey);
 
                 var cutout = new AnimatedEntityCutout
                 {
@@ -454,8 +457,11 @@ public sealed class DioramaRoomRenderer
         }
         else
         {
-            tex = _art.TryGet(ArtCategory.Monsters, actor.ArtKey) ?? _art.Get(ArtCategory.Monsters, "shadow_wolf");
-            height = actor.ArtKey == "orc_rogue" ? 2.55f : 2.25f;
+            string? resolvedKey = MonsterArtResolver.ResolveAssetKey(actor);
+            tex = (resolvedKey is not null ? _art.TryGet(ArtCategory.Monsters, resolvedKey) : null)
+                  ?? _art.TryGet(ArtCategory.Monsters, actor.ArtKey)
+                  ?? _art.Get(ArtCategory.Monsters, "shadow_wolf");
+            height = MonsterArtResolver.ResolveWorldHeightMeters(actor.MobType, actor.Name, resolvedKey ?? actor.ArtKey);
         }
 
         var radialDir = new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle)).Normalized();

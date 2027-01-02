@@ -194,6 +194,8 @@ message InventoryItemProto {
   int32 max_uses = 17;
   bool is_lit = 18;
   repeated string requirements = 19;
+  string weapon_type = 20;
+  string armor_type = 21;
 }
 
 message SpellSummaryProto {
@@ -202,6 +204,11 @@ message SpellSummaryProto {
   string name = 3;
   int32 mana_cost = 4;
   string target_type = 5;
+  string effect_kind = 6;
+  int32 duration_seconds = 7;
+  int32 min_level = 8;
+  int32 level_cap = 9;
+  bool is_party_wide = 10;
 }
 
 message AccumulatedStatProto {
@@ -278,6 +285,7 @@ message CharacterStateEvent {
   int64 combat_cooldown_ready_at_epoch_ms = 55; // Server epoch ms when 30s post-combat logout cooldown expires
   repeated AccumulatedStatProto gear_stats = 56;
   repeated AccumulatedStatProto total_ability_bonuses = 57;
+  int32 mana_regen_per_tick = 58;
 }
 
 // Emitted on every melee swing or offensive spell impact so the client can animate
@@ -325,6 +333,12 @@ message PartyMemberProto {
   string rank = 9; // "FRONT", "MID", "BACK"
   bool is_leader = 10;
   string room_id = 11;
+  bool in_combat = 12;
+  string combat_target_name = 13;
+  string combat_target_instance_id = 14;
+  bool is_poisoned = 15;
+  bool is_unconscious = 16;
+  repeated string active_buff_names = 17;
 }
 
 // Authoritative party state pushed to all party members whenever membership, leadership,

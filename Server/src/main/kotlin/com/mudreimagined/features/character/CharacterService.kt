@@ -134,16 +134,11 @@ class DefaultCharacterService(
                 )
             }
         }
-        val spentCp = (stats.strength - race.minStats.strength) +
-            (stats.intellect - race.minStats.intellect) +
-            (stats.willpower - race.minStats.willpower) +
-            (stats.agility - race.minStats.agility) +
-            (stats.health - race.minStats.health) +
-            (stats.charm - race.minStats.charm)
+        val spentCp = calculateTotalStatCpCost(race, stats)
         if (spentCp > race.baseCp) {
             return Result.failure(
                 IllegalArgumentException(
-                    "Allocated $spentCp stat points exceeds ${race.name} creation pool of ${race.baseCp} CP.",
+                    "Allocated $spentCp CP exceeds ${race.name} creation pool of ${race.baseCp} CP.",
                 ),
             )
         }
@@ -558,18 +553,43 @@ class DefaultCharacterService(
         val slot = template.wearSlot
             ?: return Result.failure(IllegalArgumentException("You cannot equip ${template.name}."))
 
-        // Enforce class restriction
-        if (template.allowedClassIds.isNotEmpty() && player.charClass.id !in template.allowedClassIds) {
+        // Enforce explicit class restriction
+        val namedByClass = player.charClass.id in template.allowedClassIds
+        if (template.allowedClassIds.isNotEmpty() && !namedByClass) {
             return Result.failure(
                 IllegalArgumentException("Your class (${player.charClass.name}) cannot equip ${template.name}."),
             )
         }
 
-        // Enforce race restriction
-        if (template.allowedRaceIds.isNotEmpty() && player.race.id !in template.allowedRaceIds) {
+        // Enforce explicit race restriction
+        val namedByRace = player.race.id in template.allowedRaceIds
+        if (template.allowedRaceIds.isNotEmpty() && !namedByRace) {
             return Result.failure(
                 IllegalArgumentException("Your race (${player.race.name}) cannot equip ${template.name}."),
             )
+        }
+
+        // Unless explicitly granted by class/race list, enforce class armour weight cap & weapon proficiency
+        if (!namedByClass && !namedByRace) {
+            if (template.armorType > 0 &&
+                player.charClass.maxArmorType > 0 &&
+                template.armorType > player.charClass.maxArmorType
+            ) {
+                val armorName = template.resolvedArmorType().ifEmpty { "that" }
+                return Result.failure(
+                    IllegalArgumentException("Your class (${player.charClass.name}) cannot wear $armorName armor."),
+                )
+            }
+
+            if ((template.itemType == com.mudreimagined.features.items.ItemType.WEAPON ||
+                    template.itemType == com.mudreimagined.features.items.ItemType.EDGED) &&
+                !canClassUseWeapon(player.charClass.weaponTypeCode, template)
+            ) {
+                val weaponName = template.resolvedWeaponType().ifEmpty { "that type of" }
+                return Result.failure(
+                    IllegalArgumentException("Your class (${player.charClass.name}) cannot wield $weaponName weapons."),
+                )
+            }
         }
 
         // Enforce strength requirement
@@ -882,6 +902,8 @@ class DefaultCharacterService(
                         maxUses = item.template.maxUses
                         isLit = item.isLit
                         requirements.addAll(formatItemRequirements(item.template, catalog))
+                        weaponType = item.template.resolvedWeaponType()
+                        armorType = item.template.resolvedArmorType()
                     }
                 },
             )
@@ -907,18 +929,28 @@ class DefaultCharacterService(
                         maxUses = item.template.maxUses
                         isLit = item.isLit
                         requirements.addAll(formatItemRequirements(item.template, catalog))
+                        weaponType = item.template.resolvedWeaponType()
+                        armorType = item.template.resolvedArmorType()
                     }
                 },
             )
 
             knownSpells.addAll(
                 player.knownSpellIds.mapNotNull { spellCatalog.getById(it) }.map { spell ->
+                    val isBuff = spell.effectKind.name.startsWith("BUFF_")
+                    val effectiveTicks = if (isBuff) spell.durationTicks.coerceAtLeast(10) else spell.durationTicks
                     spellSummaryProto {
                         spellId = spell.id
                         shortName = spell.shortName
                         name = spell.name
                         manaCost = spell.manaCost
                         targetType = spell.targetType.name
+                        effectKind = spell.effectKind.name
+                        durationSeconds = effectiveTicks * com.mudreimagined.features.magic.ActiveSpellEffect.SECONDS_PER_MEDIUM_TICK
+                        minLevel = spell.minLevel
+                        levelCap = spell.levelCap
+                        isPartyWide = spell.targetType.name.contains("PARTY") ||
+                            (spell.targetType.name.contains("BENEFICIAL") && spell.targetType.name.contains("AOE"))
                     }
                 },
             )
@@ -981,6 +1013,7 @@ class DefaultCharacterService(
                     }
                 },
             )
+            manaRegenPerTick = CharacterFormulas.calculateNaturalManaRegen(player.level, stats, player.charClass)
         }
     }
 
@@ -1013,6 +1046,45 @@ class DefaultCharacterService(
         private const val LAWFUL_EVIL_POINTS = -51
         private const val COPPER_CURRENCY_KEY = "copper"
 
+        /**
+         * Progressive CP cost for the 1-based [pointNumber] above racial base:
+         * points 1..10 cost 1 CP each, 11..20 cost 2 CP each, 21..30 cost 3 CP each, etc.
+         */
+        fun pointCpCost(pointNumber: Int): Int =
+            if (pointNumber <= 0) 0 else ((pointNumber - 1) / 10) + 1
+
+        /**
+         * Total CP required to raise a single stat from [raceMin] to [statValue].
+         */
+        fun calculateStatCpCost(statValue: Int, raceMin: Int): Int {
+            val above = statValue - raceMin
+            if (above <= 0) return 0
+            var total = 0
+            for (i in 1..above) {
+                total += pointCpCost(i)
+            }
+            return total
+        }
+
+        /**
+         * Incremental CP cost to raise a single stat from [currentValue] by [delta] points above [raceMin].
+         */
+        fun calculateStatIncrementCpCost(currentValue: Int, raceMin: Int, delta: Int): Int {
+            if (delta <= 0) return 0
+            return calculateStatCpCost(currentValue + delta, raceMin) - calculateStatCpCost(currentValue, raceMin)
+        }
+
+        /**
+         * Total CP spent across all 6 primary attributes above [race]'s racial minimums.
+         */
+        fun calculateTotalStatCpCost(race: RaceDefinition, stats: PrimaryStats): Int =
+            calculateStatCpCost(stats.strength, race.minStats.strength) +
+                calculateStatCpCost(stats.intellect, race.minStats.intellect) +
+                calculateStatCpCost(stats.willpower, race.minStats.willpower) +
+                calculateStatCpCost(stats.agility, race.minStats.agility) +
+                calculateStatCpCost(stats.health, race.minStats.health) +
+                calculateStatCpCost(stats.charm, race.minStats.charm)
+
         fun formatItemRequirements(
             template: com.mudreimagined.features.items.ItemTemplate,
             catalog: CharacterCatalogRepository? = null,
@@ -1023,17 +1095,37 @@ class DefaultCharacterService(
             }
             if (template.allowedClassIds.isNotEmpty()) {
                 val names = template.allowedClassIds.sorted().map { id ->
-                    catalog?.getClass(id)?.name ?: "Class #$id"
+                    catalog?.getClass(id)?.name?.trim()?.ifEmpty { null } ?: "Class #$id"
                 }
                 reqs += "Class: ${names.joinToString(", ")}"
             }
             if (template.allowedRaceIds.isNotEmpty()) {
                 val names = template.allowedRaceIds.sorted().map { id ->
-                    catalog?.getRace(id)?.name ?: "Race #$id"
+                    catalog?.getRace(id)?.name?.trim()?.ifEmpty { null } ?: "Race #$id"
                 }
                 reqs += "Race: ${names.joinToString(", ")}"
             }
             return reqs
+        }
+
+        /**
+         * Evaluates whether a class with MajorMUD weapon proficiency [classWeaponTypeCode] can wield [template].
+         * Codes: `4` = One-Handed Weapons (1H Blunt / 1H Sharp), `7` = Blunt Weapons (1H / 2H Blunt),
+         * `8` = All Weapons, `9` = Staff & Dagger.
+         */
+        fun canClassUseWeapon(
+            classWeaponTypeCode: Int,
+            template: com.mudreimagined.features.items.ItemTemplate,
+        ): Boolean {
+            val wt = template.resolvedWeaponType()
+            return when (classWeaponTypeCode) {
+                8, 0 -> true
+                4 -> !template.twoHanded && (wt == "1H Blunt" || wt == "1H Sharp" || wt.isEmpty())
+                7 -> wt == "1H Blunt" || wt == "2H Blunt"
+                9 -> template.name.contains("staff", ignoreCase = true) ||
+                    template.name.contains("dagger", ignoreCase = true)
+                else -> true
+            }
         }
     }
 }

@@ -1,4 +1,5 @@
 using Godot;
+using MudReimagined.Features.Automation;
 using System.Text.Json;
 
 namespace MudReimagined.Features.UI;
@@ -11,6 +12,7 @@ public sealed class UiPreferencesData
     public string Theme { get; set; } = UiThemePreset.ObsidianGlass.ToString();
     public bool LayoutLocked { get; set; }
     public List<DashboardCardRectDto>? Cards { get; set; }
+    public PartyAutomationSettings? PartyAutomation { get; set; }
 }
 
 /// <summary>

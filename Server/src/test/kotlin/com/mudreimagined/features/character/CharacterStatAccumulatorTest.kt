@@ -180,4 +180,41 @@ class CharacterStatAccumulatorTest {
         val totals = CharacterStatAccumulator.computeTotalAbilityBonuses(player).associateBy { it.label }
         assertNull(totals["Accuracy"])
     }
+
+    @Test
+    fun `cloth wearing class cannot equip platemail while warrior can`() {
+        val messageBus = com.mudreimagined.shared.bus.InMemoryMessageBus()
+        val service = DefaultCharacterService(
+            catalog = InMemoryCharacterCatalogRepository(),
+            itemCatalog = com.mudreimagined.features.items.InMemoryItemCatalogRepository(),
+            spellCatalog = com.mudreimagined.features.magic.InMemorySpellCatalogRepository(),
+            messageBus = messageBus,
+        )
+
+        val plateHelm = ItemTemplate(
+            id = 500,
+            name = "Platinum Greathelm",
+            description = "Heavy plate helm.",
+            itemType = ItemType.ARMOR,
+            wearSlot = WearSlot.HEAD,
+            armorClassTenths = 30,
+            armorType = 9,
+            armorTypeLabel = "Platemail",
+        )
+
+        val mage = samplePlayer().apply {
+            charClass = charClass.copy(id = 12, name = "Mage", maxArmorType = 1, weaponTypeCode = 9)
+            inventory.add(ItemInstance(template = plateHelm))
+        }
+        val mageResult = service.equipItem(mage, "platinum greathelm")
+        assertTrue(mageResult.isFailure)
+        assertTrue(mageResult.exceptionOrNull()?.message?.contains("Platemail") == true)
+
+        val warrior = samplePlayer().apply {
+            charClass = charClass.copy(id = 1, name = "Warrior", maxArmorType = 9, weaponTypeCode = 8)
+            inventory.add(ItemInstance(template = plateHelm))
+        }
+        val warriorResult = service.equipItem(warrior, "platinum greathelm")
+        assertTrue(warriorResult.isSuccess)
+    }
 }

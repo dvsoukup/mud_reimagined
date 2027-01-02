@@ -35,7 +35,7 @@ public partial class TopLeftMenuHub : Control
     private PanelContainer? _devToolsDrawer;
     private Control? _externalButtonBarHost;
     private Control? _attachedDevTools;
-    private HFlowContainer _tabBar = null!;
+    private ConnectedTabBar _tabBar = null!;
     private Control _tabContentHost = null!;
     private bool _isResizingRight;
     private bool _isResizingBottom;
@@ -55,6 +55,9 @@ public partial class TopLeftMenuHub : Control
 
     /// <summary>Emitted when the user updates or toggles the MegaMUD automation profile.</summary>
     public event Action<AutomationProfile>? AutomationProfileChanged;
+
+    /// <summary>Emitted when the user updates per-character Party automation settings.</summary>
+    public event Action<PartyAutomationSettings>? PartySettingsChanged;
 
     /// <summary>Emitted whenever the hub drawer is expanded or collapsed.</summary>
     public event Action<bool>? HubExpandedChanged;
@@ -76,6 +79,9 @@ public partial class TopLeftMenuHub : Control
 
     /// <summary>Built-in Automation Suite tab (F-038.3 &amp; F-037.1).</summary>
     public AutomationHubTab AutomationTab { get; }
+
+    /// <summary>Built-in Party automation &amp; formation settings tab.</summary>
+    public PartyHubTab PartyTab { get; }
 
     /// <summary>Built-in Swing &amp; Casting Calculators tab (F-038.4).</summary>
     public CalculatorsHubTab CalculatorsTab { get; }
@@ -204,11 +210,13 @@ public partial class TopLeftMenuHub : Control
         CalculatorsHubTab calculatorsTab,
         RealmStatsHubTab realmStatsTab,
         AlmanacHubTab almanacTab,
-        CustomizeUiHubTab? customizeUiTab = null)
+        CustomizeUiHubTab? customizeUiTab = null,
+        PartyHubTab? partyTab = null)
     {
         _theme = theme;
         CurrencyTab = currencyTab;
         AutomationTab = automationTab;
+        PartyTab = partyTab ?? new PartyHubTab(theme);
         CalculatorsTab = calculatorsTab;
         RealmStatsTab = realmStatsTab;
         AlmanacTab = almanacTab;
@@ -220,6 +228,7 @@ public partial class TopLeftMenuHub : Control
         WireBuiltInTabEvents();
         RegisterTab(CurrencyTab);
         RegisterTab(AutomationTab);
+        RegisterTab(PartyTab);
         RegisterTab(CalculatorsTab);
         RegisterTab(RealmStatsTab);
         RegisterTab(CustomizeUiTab);
@@ -274,10 +283,10 @@ public partial class TopLeftMenuHub : Control
         {
             bool active = string.Equals(tab.TabId, _activeTabId, StringComparison.OrdinalIgnoreCase);
             tab.View.Visible = active;
-            if (_tabButtons.TryGetValue(tab.TabId, out var btn))
-            {
-                _theme.StyleTabButton(btn, active: active);
-            }
+        }
+        if (_uiBuilt)
+        {
+            _tabBar.SetActiveTab(_activeTabId);
         }
 
         target.OnTabActivated();
@@ -310,9 +319,18 @@ public partial class TopLeftMenuHub : Control
     {
         CurrencyTab.ApplyCarriedCopper(state.TotalCopper);
         AutomationTab.SetCharacterContext(state.Name);
+        PartyTab.ApplyCharacterState(state);
         CalculatorsTab.ApplyCharacterState(state);
         RealmStatsTab.ApplyCharacterState(state);
     }
+
+    /// <summary>Pushes an authoritative party state update into the Party settings tab.</summary>
+    public void ApplyPartyState(PartyStateEvent? state, string? localPlayerName) =>
+        PartyTab.ApplyPartyState(state, localPlayerName);
+
+    /// <summary>Loads saved per-character party settings into the Party settings tab.</summary>
+    public void ApplyPartySettings(PartyAutomationSettings? settings) =>
+        PartyTab.ApplySettings(settings);
 
     /// <summary>Updates the bank balance readout on the Currency tab.</summary>
     public void ApplyBankBalance(long bankCopper) => CurrencyTab.ApplyBankCopper(bankCopper);
@@ -337,6 +355,8 @@ public partial class TopLeftMenuHub : Control
         CurrencyTab.CommandRequested += cmd => CommandRequested?.Invoke(cmd);
         AutomationTab.CommandRequested += cmd => CommandRequested?.Invoke(cmd);
         AutomationTab.ProfileChanged += profile => AutomationProfileChanged?.Invoke(profile);
+        PartyTab.CommandRequested += cmd => CommandRequested?.Invoke(cmd);
+        PartyTab.SettingsChanged += settings => PartySettingsChanged?.Invoke(settings);
         RealmStatsTab.CommandRequested += cmd => CommandRequested?.Invoke(cmd);
         AlmanacTab.OnAlmanacSearchRequested += req => OnAlmanacSearchRequested?.Invoke(req);
         CustomizeUiTab.ThemeSelected += preset => ThemeSelected?.Invoke(preset);
@@ -540,22 +560,37 @@ public partial class TopLeftMenuHub : Control
         headerRow.AddChild(closeBtn);
         rootVBox.AddChild(headerRow);
 
-        _tabBar = new HFlowContainer
+        var tabGroup = new VBoxContainer
         {
+            Name = "CharacterHubTabGroup",
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
         };
-        _tabBar.AddThemeConstantOverride("h_separation", TabBarGapPx);
-        _tabBar.AddThemeConstantOverride("v_separation", TabBarGapPx);
-        rootVBox.AddChild(_tabBar);
+        tabGroup.AddThemeConstantOverride("separation", 0);
+        rootVBox.AddChild(tabGroup);
 
-        rootVBox.AddChild(_theme.CreateDivider());
+        _tabBar = new ConnectedTabBar(_theme)
+        {
+            Name = "CharacterHubTabBar",
+        };
+        tabGroup.AddChild(_tabBar);
+
+        var tabContentCard = new PanelContainer
+        {
+            Name = "CharacterHubTabContentCard",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            ZIndex = 0,
+        };
+        _theme.StyleTabContentCard(tabContentCard, padH: 10, padV: 10);
+        tabGroup.AddChild(tabContentCard);
 
         _tabContentHost = new MarginContainer
         {
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill,
         };
-        rootVBox.AddChild(_tabContentHost);
+        tabContentCard.AddChild(_tabContentHost);
 
         // Subtle bottom-right resize grip indicator so players know the hub is drag-resizable
         var footerRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -670,14 +705,12 @@ public partial class TopLeftMenuHub : Control
             : _drawerPanel.Size.Y;
 
         _drawerPanel.Size = new Vector2(newW, newH);
+        _tabBar.QueueRelayout();
     }
 
     private void RebuildTabBarAndViews()
     {
-        foreach (Node child in _tabBar.GetChildren())
-        {
-            child.QueueFree();
-        }
+        _tabBar.ClearTabs();
         _tabButtons.Clear();
 
         foreach (var tab in _tabs)
@@ -691,7 +724,7 @@ public partial class TopLeftMenuHub : Control
             string capturedId = tab.TabId;
             btn.Pressed += () => SelectTab(capturedId);
             _tabButtons[tab.TabId] = btn;
-            _tabBar.AddChild(btn);
+            _tabBar.AddTabButton(tab.TabId, btn);
 
             if (tab.View.GetParent() != _tabContentHost)
             {
@@ -701,7 +734,11 @@ public partial class TopLeftMenuHub : Control
 
             bool isActive = string.Equals(tab.TabId, _activeTabId, StringComparison.OrdinalIgnoreCase);
             tab.View.Visible = isActive;
-            _theme.StyleTabButton(btn, active: isActive);
+        }
+
+        if (!string.IsNullOrEmpty(_activeTabId))
+        {
+            _tabBar.SetActiveTab(_activeTabId);
         }
     }
 }

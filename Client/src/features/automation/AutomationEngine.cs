@@ -26,6 +26,11 @@ public enum AutomationActionKind
     Meditate = 16,
     TownRun = 17,
     AdvanceLoop = 18,
+    PartyRank = 19,
+    PartyCriticalHeal = 20,
+    PartyHeal = 21,
+    PartyCurePoison = 22,
+    PartyBuff = 23,
 }
 
 /// <summary>
@@ -35,7 +40,29 @@ public readonly record struct AutomationRoomTarget(
     string Name,
     bool IsHostile,
     int Level = 1,
-    int CurrentHp = 1);
+    int CurrentHp = 1,
+    string InstanceId = "");
+
+/// <summary>
+/// Lightweight snapshot of a single party member used by party automation rules.
+/// </summary>
+public readonly record struct AutomationPartyMember(
+    string Name,
+    string Rank,
+    bool IsLeader,
+    string RoomId,
+    int CurrentHp,
+    int MaxHp,
+    bool InCombat,
+    string CombatTargetName,
+    string CombatTargetInstanceId,
+    bool IsPoisoned,
+    bool IsUnconscious,
+    IReadOnlyList<string> ActiveBuffs)
+{
+    /// <summary>Member HP as a percentage [0..100].</summary>
+    public double HpPercent => MaxHp > 0 ? Math.Clamp((CurrentHp * 100.0) / MaxHp, 0.0, 100.0) : 0.0;
+}
 
 /// <summary>
 /// Immutable snapshot of character and room state evaluated on each automation tick.
@@ -70,6 +97,14 @@ public sealed class AutomationSnapshot
     public IReadOnlyList<string> InventoryItems { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> AvailableExits { get; init; } = Array.Empty<string>();
 
+    public string LocalPlayerName { get; init; } = string.Empty;
+    public string CurrentRoomId { get; init; } = string.Empty;
+    public IReadOnlyList<AutomationPartyMember> PartyMembers { get; init; } = Array.Empty<AutomationPartyMember>();
+    public IReadOnlyList<PartyBuffSpellInfo> KnownPartyBuffSpells { get; init; } = Array.Empty<PartyBuffSpellInfo>();
+
+    /// <summary>True when the character is currently in a multi-member party.</summary>
+    public bool IsInParty => PartyMembers.Count > 1;
+
     /// <summary>Current HP as a percentage [0..100].</summary>
     public double HpPercent => MaxHp > 0 ? Math.Clamp((CurrentHp * 100.0) / MaxHp, 0.0, 100.0) : 0.0;
 
@@ -87,7 +122,8 @@ public sealed class AutomationSnapshot
     public static AutomationSnapshot FromProto(
         CharacterStateEvent character,
         RoomNodeProto? currentRoom = null,
-        AutomationProfile? profile = null)
+        AutomationProfile? profile = null,
+        PartyStateEvent? partyState = null)
     {
         var activeBuffs = character.ActiveBuffs
             .Where(b => b.Beneficial)
@@ -108,7 +144,7 @@ public sealed class AutomationSnapshot
             ? new List<AutomationRoomTarget>()
             : currentRoom.Entities
                 .Where(e => e.CurrentHp > 0)
-                .Select(e => new AutomationRoomTarget(e.Name, e.Hostile, e.Level, e.CurrentHp))
+                .Select(e => new AutomationRoomTarget(e.Name, e.Hostile, e.Level, e.CurrentHp, e.InstanceId ?? string.Empty))
                 .ToList();
 
         var groundItems = currentRoom is null
@@ -118,6 +154,29 @@ public sealed class AutomationSnapshot
         var exits = currentRoom is null
             ? new List<string>()
             : currentRoom.Exits.Select(e => e.Direction).ToList();
+
+        var partyMembers = partyState is null
+            ? new List<AutomationPartyMember>()
+            : partyState.Members
+                .Select(m => new AutomationPartyMember(
+                    Name: m.Name,
+                    Rank: m.Rank,
+                    IsLeader: m.IsLeader,
+                    RoomId: m.RoomId,
+                    CurrentHp: m.CurrentHp,
+                    MaxHp: m.MaxHp,
+                    InCombat: m.InCombat,
+                    CombatTargetName: m.CombatTargetName,
+                    CombatTargetInstanceId: m.CombatTargetInstanceId,
+                    IsPoisoned: m.IsPoisoned,
+                    IsUnconscious: m.IsUnconscious,
+                    ActiveBuffs: m.ActiveBuffNames.ToList()))
+                .ToList();
+
+        var knownPartyBuffs = character.KnownSpells
+            .Where(PartySpellClassifier.IsPartyBuffSpell)
+            .Select(PartyBuffSpellInfo.FromProto)
+            .ToList();
 
         var lockedDoor = currentRoom?.Exits.FirstOrDefault(e => e.IsDoor && !e.IsRevealed);
         bool hasHidden = currentRoom?.Exits.Any(e => e.IsHidden && !e.IsRevealed) ?? false;
@@ -151,6 +210,10 @@ public sealed class AutomationSnapshot
             GroundItems = groundItems,
             InventoryItems = inventoryNames,
             AvailableExits = exits,
+            LocalPlayerName = character.Name ?? string.Empty,
+            CurrentRoomId = currentRoom?.RoomId ?? string.Empty,
+            PartyMembers = partyMembers,
+            KnownPartyBuffSpells = knownPartyBuffs,
         };
     }
 
@@ -207,16 +270,34 @@ public sealed class AutomationEngine
             return fleeDecision;
         }
 
-        // 2. Emergency Heal Spell or Healing Potion
+        // 2a. Critical Party Heal (emergency teammate rescue)
+        if (TryEvaluatePartyHeal(state, profile, criticalOnly: true, out var critPartyHealDecision))
+        {
+            return critPartyHealDecision;
+        }
+
+        // 2b. Emergency Heal Spell or Healing Potion (self)
         if (TryEvaluateEmergencyHeal(state, profile, out var healDecision))
         {
             return healDecision;
         }
 
-        // 3. Cure Poison
+        // 2c. Standard Party Heal
+        if (TryEvaluatePartyHeal(state, profile, criticalOnly: false, out var partyHealDecision))
+        {
+            return partyHealDecision;
+        }
+
+        // 3a. Cure Poison (self)
         if (TryEvaluateCurePoison(state, profile, out var cureDecision))
         {
             return cureDecision;
+        }
+
+        // 3b. Cure Poison (party teammates)
+        if (TryEvaluatePartyCurePoison(state, profile, out var partyCureDecision))
+        {
+            return partyCureDecision;
         }
 
         // 4. Mana Potion when critically low on mana
@@ -225,10 +306,16 @@ public sealed class AutomationEngine
             return manaPotionDecision;
         }
 
-        // 5. Buff Upkeep
+        // 5a. Buff Upkeep (self)
         if (TryEvaluateBuffUpkeep(state, profile, out var buffDecision))
         {
             return buffDecision;
+        }
+
+        // 5b. Party Buff Upkeep
+        if (TryEvaluatePartyBuffUpkeep(state, profile, out var partyBuffDecision))
+        {
+            return partyBuffDecision;
         }
 
         // 6. Combat Spell or Melee Attack
@@ -465,7 +552,13 @@ public sealed class AutomationEngine
         AutomationProfile profile,
         out AutomationDecision decision)
     {
-        var target = SelectBestTarget(state.RoomTargets, profile.Combat);
+        if (state.IsInParty && ShouldHoldFireForParty(state, profile.Party, out string holdReason))
+        {
+            decision = AutomationDecision.None(holdReason);
+            return true;
+        }
+
+        var target = SelectBestTarget(state, profile);
         if (target is null)
         {
             decision = default;
@@ -691,11 +784,196 @@ public sealed class AutomationEngine
         return false;
     }
 
-    private static AutomationRoomTarget? SelectBestTarget(
-        IReadOnlyList<AutomationRoomTarget> targets,
-        AutoCombatSettings combat)
+    private static bool TryEvaluatePartyHeal(
+        AutomationSnapshot state,
+        AutomationProfile profile,
+        bool criticalOnly,
+        out AutomationDecision decision)
     {
-        var eligible = targets
+        decision = default;
+        var party = profile.Party;
+        if (!state.IsInParty || state.CurrentMana <= 0) return false;
+
+        bool enabled = criticalOnly ? party.CriticalPartyHealEnabled : party.AutoHealPartyEnabled;
+        string spell = (criticalOnly ? party.CriticalPartyHealSpellName : party.PartyHealSpellName)?.Trim() ?? string.Empty;
+        int threshold = criticalOnly ? party.CriticalPartyHealThresholdPercent : party.PartyHealThresholdPercent;
+
+        if (!enabled || string.IsNullOrWhiteSpace(spell)) return false;
+
+        var candidates = GetSameRoomPartyMembers(state, includeSelf: true)
+            .Where(m => !m.IsUnconscious && m.MaxHp > 0 && m.HpPercent <= threshold)
+            .OrderBy(m => m.HpPercent)
+            .ThenByDescending(m => party.PrioritizeLeaderHealing && m.IsLeader)
+            .ThenByDescending(m => party.PrioritizeLeaderHealing && string.Equals(m.Rank, "FRONT", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (candidates.Count == 0) return false;
+
+        var target = candidates[0];
+        bool isSelf = IsLocalPlayer(target.Name, state.LocalPlayerName);
+        string cmd = isSelf ? $"cast {spell}" : $"cast {spell} {target.Name}";
+        string label = criticalOnly ? "Critical party heal" : "Party heal";
+        decision = new AutomationDecision(
+            criticalOnly ? AutomationActionKind.PartyCriticalHeal : AutomationActionKind.PartyHeal,
+            cmd,
+            $"{label}: {target.Name} at {target.HpPercent:0.#}% HP (≤ {threshold}%) — casting '{spell}'.");
+        return true;
+    }
+
+    private static bool TryEvaluatePartyCurePoison(
+        AutomationSnapshot state,
+        AutomationProfile profile,
+        out AutomationDecision decision)
+    {
+        decision = default;
+        var party = profile.Party;
+        if (!state.IsInParty
+            || !party.AutoCurePartyPoisonEnabled
+            || string.IsNullOrWhiteSpace(party.PartyCurePoisonSpellName)
+            || state.CurrentMana <= 0)
+        {
+            return false;
+        }
+
+        var poisoned = GetSameRoomPartyMembers(state, includeSelf: false)
+            .Where(m => m.IsPoisoned && !m.IsUnconscious)
+            .OrderByDescending(m => party.PrioritizeLeaderHealing && m.IsLeader)
+            .ThenBy(m => m.HpPercent)
+            .ToList();
+
+        if (poisoned.Count == 0) return false;
+
+        string spell = party.PartyCurePoisonSpellName.Trim();
+        var target = poisoned[0];
+        decision = new AutomationDecision(
+            AutomationActionKind.PartyCurePoison,
+            $"cast {spell} {target.Name}",
+            $"Party member '{target.Name}' is poisoned: casting '{spell}'.");
+        return true;
+    }
+
+    private static bool TryEvaluatePartyBuffUpkeep(
+        AutomationSnapshot state,
+        AutomationProfile profile,
+        out AutomationDecision decision)
+    {
+        decision = default;
+        var party = profile.Party;
+        if (!state.IsInParty || party.PartyBuffSpells.Count == 0 || state.CurrentMana <= 0)
+        {
+            return false;
+        }
+
+        if (state.MaxMana > 0 && state.ManaPercent < party.BuffMinManaPercent)
+        {
+            return false;
+        }
+
+        if (party.SkipBuffsInCombat && state.InCombat)
+        {
+            return false;
+        }
+
+        var members = GetSameRoomPartyMembers(state, includeSelf: party.IncludeSelfInPartyBuffs)
+            .Where(m => !m.IsUnconscious)
+            .OrderByDescending(m => m.IsLeader)
+            .ToList();
+
+        if (members.Count == 0) return false;
+
+        foreach (string rawBuff in party.PartyBuffSpells)
+        {
+            if (string.IsNullOrWhiteSpace(rawBuff)) continue;
+            string buffToken = rawBuff.Trim();
+
+            var knownMeta = state.KnownPartyBuffSpells.FirstOrDefault(s =>
+                string.Equals(s.ShortName, buffToken, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.Name, buffToken, StringComparison.OrdinalIgnoreCase));
+
+            string castToken = !string.IsNullOrWhiteSpace(knownMeta.ShortName) ? knownMeta.ShortName : buffToken;
+            string matchName = !string.IsNullOrWhiteSpace(knownMeta.Name) ? knownMeta.Name : buffToken;
+            bool isPartyWide = knownMeta.IsPartyWide;
+
+            foreach (var member in members)
+            {
+                bool hasBuff = member.ActiveBuffs.Any(b =>
+                    b.Contains(matchName, StringComparison.OrdinalIgnoreCase)
+                    || b.Contains(castToken, StringComparison.OrdinalIgnoreCase));
+
+                if (!hasBuff)
+                {
+                    bool isSelf = IsLocalPlayer(member.Name, state.LocalPlayerName);
+                    string cmd = (isPartyWide || isSelf)
+                        ? $"cast {castToken}"
+                        : $"cast {castToken} {member.Name}";
+                    decision = new AutomationDecision(
+                        AutomationActionKind.PartyBuff,
+                        cmd,
+                        isPartyWide
+                            ? $"Party buff '{matchName}' missing on {member.Name}: casting room-wide '{castToken}'."
+                            : $"Party buff '{matchName}' missing on {member.Name}: casting '{castToken}'.");
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ShouldHoldFireForParty(
+        AutomationSnapshot state,
+        PartyAutomationSettings party,
+        out string reason)
+    {
+        reason = string.Empty;
+        var leader = state.PartyMembers.FirstOrDefault(m => m.IsLeader);
+        bool isSelfLeader = !string.IsNullOrEmpty(leader.Name) && IsLocalPlayer(leader.Name, state.LocalPlayerName);
+
+        if (party.OnlyAttackInLeaderRoom
+            && !isSelfLeader
+            && !string.IsNullOrEmpty(leader.Name)
+            && !string.IsNullOrWhiteSpace(leader.RoomId)
+            && !string.IsNullOrWhiteSpace(state.CurrentRoomId)
+            && !string.Equals(leader.RoomId, state.CurrentRoomId, StringComparison.OrdinalIgnoreCase))
+        {
+            reason = $"Waiting for party leader '{leader.Name}' (currently in another room).";
+            return true;
+        }
+
+        if (party.WaitForLeaderToEngage
+            && !isSelfLeader
+            && !state.InCombat
+            && !string.IsNullOrEmpty(leader.Name)
+            && !leader.InCombat)
+        {
+            reason = $"Holding fire until party leader '{leader.Name}' engages.";
+            return true;
+        }
+
+        if (party.AttackLastInParty && !state.InCombat)
+        {
+            var otherSameRoomMembers = GetSameRoomPartyMembers(state, includeSelf: false)
+                .Where(m => !m.IsUnconscious)
+                .ToList();
+
+            if (otherSameRoomMembers.Any(m => !m.InCombat))
+            {
+                reason = "Attack-last-in-party: waiting for teammates to engage first.";
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static AutomationRoomTarget? SelectBestTarget(
+        AutomationSnapshot state,
+        AutomationProfile profile)
+    {
+        var combat = profile.Combat;
+        var party = profile.Party;
+
+        var eligible = state.RoomTargets
             .Where(t => t.IsHostile && t.CurrentHp > 0 && !MatchesAny(t.Name, combat.IgnoreTargetList))
             .ToList();
 
@@ -704,10 +982,69 @@ public sealed class AutomationEngine
             return null;
         }
 
-        foreach (string priorityToken in combat.TargetPriorityList)
+        if (state.IsInParty && party.AttackInReverseOrder)
+        {
+            eligible.Reverse();
+        }
+
+        // 1. Attack what party leader attacks
+        if (state.IsInParty && party.AttackLeaderTarget)
+        {
+            var leader = state.PartyMembers.FirstOrDefault(m => m.IsLeader);
+            if (!string.IsNullOrEmpty(leader.Name)
+                && !IsLocalPlayer(leader.Name, state.LocalPlayerName)
+                && IsSameRoom(leader.RoomId, state.CurrentRoomId))
+            {
+                if (!string.IsNullOrWhiteSpace(leader.CombatTargetInstanceId))
+                {
+                    var byId = eligible.FirstOrDefault(t =>
+                        string.Equals(t.InstanceId, leader.CombatTargetInstanceId, StringComparison.OrdinalIgnoreCase));
+                    if (!string.IsNullOrEmpty(byId.Name)) return byId;
+                }
+                if (!string.IsNullOrWhiteSpace(leader.CombatTargetName))
+                {
+                    var byName = eligible.FirstOrDefault(t =>
+                        string.Equals(t.Name, leader.CombatTargetName, StringComparison.OrdinalIgnoreCase));
+                    if (!string.IsNullOrEmpty(byName.Name)) return byName;
+                }
+            }
+        }
+
+        // 2. Attack different enemy (prefer hostiles not currently targeted by any other party member)
+        var candidates = eligible;
+        if (state.IsInParty && party.AttackDifferentEnemy)
+        {
+            var otherMembers = GetSameRoomPartyMembers(state, includeSelf: false).ToList();
+            var targetedIds = new HashSet<string>(
+                otherMembers.Where(m => !string.IsNullOrWhiteSpace(m.CombatTargetInstanceId)).Select(m => m.CombatTargetInstanceId),
+                StringComparer.OrdinalIgnoreCase);
+            var targetedNames = new HashSet<string>(
+                otherMembers.Where(m => string.IsNullOrWhiteSpace(m.CombatTargetInstanceId) && !string.IsNullOrWhiteSpace(m.CombatTargetName)).Select(m => m.CombatTargetName),
+                StringComparer.OrdinalIgnoreCase);
+
+            var untargeted = eligible.Where(t =>
+            {
+                if (!string.IsNullOrWhiteSpace(t.InstanceId) && targetedIds.Contains(t.InstanceId)) return false;
+                if (string.IsNullOrWhiteSpace(t.InstanceId) && targetedNames.Contains(t.Name)) return false;
+                if (targetedNames.Count > 0 && targetedIds.Count == 0 && targetedNames.Contains(t.Name)) return false;
+                return true;
+            }).ToList();
+
+            if (untargeted.Count > 0)
+            {
+                candidates = untargeted;
+            }
+        }
+
+        // 3. Priority list matching (reversed if AttackInReverseOrder)
+        IEnumerable<string> priorities = (state.IsInParty && party.AttackInReverseOrder)
+            ? combat.TargetPriorityList.AsEnumerable().Reverse()
+            : combat.TargetPriorityList;
+
+        foreach (string priorityToken in priorities)
         {
             if (string.IsNullOrWhiteSpace(priorityToken)) continue;
-            var match = eligible.FirstOrDefault(t =>
+            var match = candidates.FirstOrDefault(t =>
                 t.Name.Contains(priorityToken.Trim(), StringComparison.OrdinalIgnoreCase));
             if (!string.IsNullOrEmpty(match.Name))
             {
@@ -715,8 +1052,35 @@ public sealed class AutomationEngine
             }
         }
 
-        return eligible[0];
+        // 4. Attack last listed enemy vs first listed enemy
+        if (state.IsInParty && party.AttackLastListedEnemy)
+        {
+            return candidates[^1];
+        }
+
+        return candidates[0];
     }
+
+    private static IEnumerable<AutomationPartyMember> GetSameRoomPartyMembers(
+        AutomationSnapshot state,
+        bool includeSelf)
+    {
+        foreach (var member in state.PartyMembers)
+        {
+            if (!includeSelf && IsLocalPlayer(member.Name, state.LocalPlayerName)) continue;
+            if (!IsSameRoom(member.RoomId, state.CurrentRoomId)) continue;
+            yield return member;
+        }
+    }
+
+    private static bool IsSameRoom(string memberRoomId, string currentRoomId) =>
+        string.IsNullOrWhiteSpace(memberRoomId)
+        || string.IsNullOrWhiteSpace(currentRoomId)
+        || string.Equals(memberRoomId, currentRoomId, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLocalPlayer(string memberName, string localPlayerName) =>
+        !string.IsNullOrWhiteSpace(localPlayerName)
+        && string.Equals(memberName, localPlayerName, StringComparison.OrdinalIgnoreCase);
 
     private static bool MatchesAny(string value, IReadOnlyList<string> patterns)
     {

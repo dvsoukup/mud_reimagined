@@ -15,6 +15,10 @@ public static class PainterlyAuthTheme
     public const string DragonFrameTexturePath = "res://assets/art/ui/auth/dragon_filigree_frame.png";
     public const string RunicFrameTexturePath = "res://assets/art/ui/auth/runic_inscription_frame.png";
     public const string GoldCtaButtonTexturePath = "res://assets/art/ui/auth/gold_cta_button.png";
+    public const string RosterPanelFrameTexturePath = "res://assets/art/ui/auth/roster_border_9slice.png";
+    public const string HeroCardSelectedTexturePath = "res://assets/art/ui/auth/hero_card_selected.png";
+    public const string HeroCardNormalTexturePath = "res://assets/art/ui/auth/hero_card_normal.png";
+    public const string HeroesTitleFlourishTexturePath = "res://assets/art/ui/auth/heroes_title_flourish.png";
 
     // Core Painterly Twilight & Antique Gold Palette
     public static readonly Color TwilightBg = Color.FromHtml("#141926");
@@ -48,6 +52,25 @@ public static class PainterlyAuthTheme
     private static Texture2D? _dragonFrameTex;
     private static Texture2D? _runicFrameTex;
     private static Texture2D? _goldCtaButtonTex;
+    private static Texture2D? _rosterPanelFrameTex;
+    private static Texture2D? _heroCardSelectedTex;
+    private static Texture2D? _heroCardNormalTex;
+    private static Texture2D? _heroesTitleFlourishTex;
+    private static readonly Dictionary<string, Texture2D?> ClassEmblemCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static Texture2D? GetClassEmblemTexture(string? className)
+    {
+        string key = string.IsNullOrWhiteSpace(className) ? "default" : className.Trim().ToLowerInvariant();
+        if (ClassEmblemCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        string path = $"res://assets/art/ui/classes/class_{key}.png";
+        var tex = LoadTexture(path) ?? LoadTexture("res://assets/art/ui/classes/class_default.png");
+        ClassEmblemCache[key] = tex;
+        return tex;
+    }
 
     public static Texture2D? LoadTexture(string path)
     {
@@ -80,6 +103,10 @@ public static class PainterlyAuthTheme
     public static Texture2D? DragonFrameTexture => _dragonFrameTex ??= LoadTexture(DragonFrameTexturePath);
     public static Texture2D? RunicFrameTexture => _runicFrameTex ??= LoadTexture(RunicFrameTexturePath);
     public static Texture2D? GoldCtaButtonTexture => _goldCtaButtonTex ??= LoadTexture(GoldCtaButtonTexturePath);
+    public static Texture2D? RosterPanelFrameTexture => _rosterPanelFrameTex ??= LoadTexture(RosterPanelFrameTexturePath);
+    public static Texture2D? HeroCardSelectedTexture => _heroCardSelectedTex ??= LoadTexture(HeroCardSelectedTexturePath);
+    public static Texture2D? HeroCardNormalTexture => _heroCardNormalTex ??= LoadTexture(HeroCardNormalTexturePath);
+    public static Texture2D? HeroesTitleFlourishTexture => _heroesTitleFlourishTex ??= LoadTexture(HeroesTitleFlourishTexturePath);
 
     /// <summary>
     /// Creates an auto-sizing ornate painterly twilight-velvet <see cref="PanelContainer"/> wrapped with our
@@ -179,6 +206,150 @@ public static class PainterlyAuthTheme
         root.AddChild(contentHost);
 
         return root;
+    }
+
+    /// <summary>
+    /// Creates the sleek dark velvet-slate panel with thin double antique-gold filigree border
+    /// used for the Part B Character Selection "YOUR HEROES" left pane (harmonizing cleanly inside
+    /// the full-screen outer Dragon &amp; Runic border without visual clutter).
+    /// </summary>
+    public static PanelContainer CreateSleekGoldPanel(
+        out MarginContainer contentHost,
+        int padH = 22,
+        int padV = 20)
+    {
+        var root = new PanelContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            MouseFilter = Control.MouseFilterEnum.Pass,
+        };
+
+        var outerStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.086f, 0.114f, 0.165f, 0.90f),
+            BorderColor = AntiqueGold,
+            BorderWidthLeft = 2,
+            BorderWidthRight = 2,
+            BorderWidthTop = 2,
+            BorderWidthBottom = 2,
+            CornerRadiusTopLeft = 6,
+            CornerRadiusTopRight = 6,
+            CornerRadiusBottomLeft = 6,
+            CornerRadiusBottomRight = 6,
+            ContentMarginLeft = 0,
+            ContentMarginRight = 0,
+            ContentMarginTop = 0,
+            ContentMarginBottom = 0,
+            ShadowColor = new Color(0.02f, 0.03f, 0.06f, 0.78f),
+            ShadowSize = 24,
+            ShadowOffset = new Vector2(0, 8),
+        };
+        root.AddThemeStyleboxOverride("panel", outerStyle);
+
+        // Subtle recessed inner filigree hairline border
+        var innerTrimHost = new MarginContainer
+        {
+            CustomMinimumSize = Vector2.Zero,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        innerTrimHost.AddThemeConstantOverride("margin_left", 6);
+        innerTrimHost.AddThemeConstantOverride("margin_right", 6);
+        innerTrimHost.AddThemeConstantOverride("margin_top", 6);
+        innerTrimHost.AddThemeConstantOverride("margin_bottom", 6);
+        root.AddChild(innerTrimHost);
+
+        var innerTrim = new Panel { MouseFilter = Control.MouseFilterEnum.Ignore };
+        innerTrim.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+        {
+            BgColor = new Color(0, 0, 0, 0),
+            BorderColor = new Color(AntiqueGoldBright.R, AntiqueGoldBright.G, AntiqueGoldBright.B, 0.36f),
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 4,
+            CornerRadiusTopRight = 4,
+            CornerRadiusBottomLeft = 4,
+            CornerRadiusBottomRight = 4,
+        });
+        innerTrimHost.AddChild(innerTrim);
+
+        contentHost = new MarginContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical = Control.SizeFlags.ExpandFill,
+            MouseFilter = Control.MouseFilterEnum.Pass,
+        };
+        contentHost.AddThemeConstantOverride("margin_left", padH);
+        contentHost.AddThemeConstantOverride("margin_right", padH);
+        contentHost.AddThemeConstantOverride("margin_top", padV);
+        contentHost.AddThemeConstantOverride("margin_bottom", padV);
+        root.AddChild(contentHost);
+
+        return root;
+    }
+
+    /// <summary>
+    /// Builds a full-viewport outer Dragon &amp; Tail Filigree + Runic Inscription border frame
+    /// that wraps the entire screen on Character Selection and Character Creation.
+    /// </summary>
+    public static Control CreateFullScreenOuterFrame()
+    {
+        var frameHost = new Control
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+        };
+        frameHost.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+
+        if (RunicFrameTexture is not null)
+        {
+            var runic = new NinePatchRect
+            {
+                Texture = RunicFrameTexture,
+                DrawCenter = false,
+                PatchMarginLeft = 62,
+                PatchMarginRight = 62,
+                PatchMarginTop = 62,
+                PatchMarginBottom = 62,
+                AxisStretchHorizontal = NinePatchRect.AxisStretchMode.TileFit,
+                AxisStretchVertical = NinePatchRect.AxisStretchMode.TileFit,
+                Modulate = new Color(1f, 0.96f, 0.88f, 0.82f),
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            runic.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            runic.OffsetLeft = 4;
+            runic.OffsetTop = 4;
+            runic.OffsetRight = -4;
+            runic.OffsetBottom = -4;
+            frameHost.AddChild(runic);
+        }
+
+        if (DragonFrameTexture is not null)
+        {
+            var dragon = new NinePatchRect
+            {
+                Texture = DragonFrameTexture,
+                DrawCenter = false,
+                PatchMarginLeft = 120,
+                PatchMarginRight = 120,
+                PatchMarginTop = 186,
+                PatchMarginBottom = 94,
+                AxisStretchHorizontal = NinePatchRect.AxisStretchMode.Stretch,
+                AxisStretchVertical = NinePatchRect.AxisStretchMode.Stretch,
+                Modulate = new Color(1f, 0.98f, 0.94f, 0.96f),
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            dragon.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            dragon.OffsetLeft = 0;
+            dragon.OffsetTop = 0;
+            dragon.OffsetRight = 0;
+            dragon.OffsetBottom = 0;
+            frameHost.AddChild(dragon);
+        }
+
+        return frameHost;
     }
 
     public static StyleBoxFlat CreateVelvetPanelStyle(int radius = 10)
@@ -490,18 +661,57 @@ public static class PainterlyAuthTheme
 
     public static void StyleOptionButton(OptionButton option)
     {
-        StyleSecondaryButton(option, active: false);
+        var normal = new StyleBoxFlat
+        {
+            BgColor = Color.FromHtml("#3d301d"),
+            BorderColor = Color.FromHtml("#dfb970"),
+            BorderWidthLeft = 2,
+            BorderWidthRight = 2,
+            BorderWidthTop = 2,
+            BorderWidthBottom = 2,
+            BorderBlend = true,
+            CornerRadiusTopLeft = 6,
+            CornerRadiusTopRight = 6,
+            CornerRadiusBottomLeft = 6,
+            CornerRadiusBottomRight = 6,
+            ContentMarginLeft = 12,
+            ContentMarginRight = 12,
+            ContentMarginTop = 6,
+            ContentMarginBottom = 6,
+            ShadowColor = new Color(0.02f, 0.02f, 0.03f, 0.45f),
+            ShadowSize = 6,
+            ShadowOffset = new Vector2(0, 2),
+        };
+
+        var hover = (StyleBoxFlat)normal.Duplicate();
+        hover.BgColor = Color.FromHtml("#524026");
+        hover.BorderColor = Color.FromHtml("#fff0c4");
+        hover.ShadowColor = new Color(CandlelightGlow.R, CandlelightGlow.G, CandlelightGlow.B, 0.36f);
+        hover.ShadowSize = 10;
+
+        var pressed = (StyleBoxFlat)normal.Duplicate();
+        pressed.BgColor = Color.FromHtml("#2e2314");
+
+        option.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
+        option.AddThemeStyleboxOverride("normal", normal);
+        option.AddThemeStyleboxOverride("hover", hover);
+        option.AddThemeStyleboxOverride("pressed", pressed);
+        option.AddThemeStyleboxOverride("focus", hover);
+        option.AddThemeColorOverride("font_color", Color.FromHtml("#fff5df"));
+        option.AddThemeColorOverride("font_hover_color", Colors.White);
+        option.AddThemeColorOverride("font_pressed_color", AntiqueGoldBright);
+
         var popup = option.GetPopup();
         if (popup is not null)
         {
             var popupStyle = new StyleBoxFlat
             {
-                BgColor = new Color(0.098f, 0.122f, 0.176f, 0.98f),
-                BorderColor = AntiqueGold,
-                BorderWidthLeft = 1,
-                BorderWidthRight = 1,
-                BorderWidthTop = 1,
-                BorderWidthBottom = 1,
+                BgColor = new Color(0.088f, 0.114f, 0.165f, 0.98f),
+                BorderColor = AntiqueGoldBright,
+                BorderWidthLeft = 2,
+                BorderWidthRight = 2,
+                BorderWidthTop = 2,
+                BorderWidthBottom = 2,
                 CornerRadiusTopLeft = 6,
                 CornerRadiusTopRight = 6,
                 CornerRadiusBottomLeft = 6,
@@ -513,7 +723,7 @@ public static class PainterlyAuthTheme
             };
             var hoverStyle = new StyleBoxFlat
             {
-                BgColor = VelvetCardSelectedBg,
+                BgColor = Color.FromHtml("#4b3920"),
                 CornerRadiusTopLeft = 4,
                 CornerRadiusTopRight = 4,
                 CornerRadiusBottomLeft = 4,
@@ -522,7 +732,7 @@ public static class PainterlyAuthTheme
             popup.AddThemeStyleboxOverride("panel", popupStyle);
             popup.AddThemeStyleboxOverride("hover", hoverStyle);
             popup.AddThemeColorOverride("font_color", ParchmentIvory);
-            popup.AddThemeColorOverride("font_hover_color", AntiqueGoldBright);
+            popup.AddThemeColorOverride("font_hover_color", Color.FromHtml("#fff5df"));
         }
     }
 
@@ -550,20 +760,26 @@ public static class PainterlyAuthTheme
         };
         panel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
         {
-            BgColor = new Color(accentColor.R * 0.28f, accentColor.G * 0.28f, accentColor.B * 0.28f, 0.72f),
-            BorderColor = new Color(accentColor.R, accentColor.G, accentColor.B, 0.65f),
+            BgColor = new Color(accentColor.R * 0.34f, accentColor.G * 0.34f, accentColor.B * 0.34f, 0.88f),
+            BorderColor = new Color(
+                Mathf.Lerp(accentColor.R, AntiqueGoldBright.R, 0.45f),
+                Mathf.Lerp(accentColor.G, AntiqueGoldBright.G, 0.45f),
+                Mathf.Lerp(accentColor.B, AntiqueGoldBright.B, 0.45f),
+                0.82f),
             BorderWidthLeft = 1,
             BorderWidthRight = 1,
             BorderWidthTop = 1,
             BorderWidthBottom = 1,
-            CornerRadiusTopLeft = 5,
-            CornerRadiusTopRight = 5,
-            CornerRadiusBottomLeft = 5,
-            CornerRadiusBottomRight = 5,
-            ContentMarginLeft = 8,
-            ContentMarginRight = 8,
+            CornerRadiusTopLeft = 4,
+            CornerRadiusTopRight = 4,
+            CornerRadiusBottomLeft = 4,
+            CornerRadiusBottomRight = 4,
+            ContentMarginLeft = 9,
+            ContentMarginRight = 9,
             ContentMarginTop = 3,
             ContentMarginBottom = 3,
+            ShadowColor = new Color(0, 0, 0, 0.38f),
+            ShadowSize = 3,
         });
 
         var lbl = new Label
@@ -576,6 +792,159 @@ public static class PainterlyAuthTheme
         panel.AddChild(lbl);
         return panel;
     }
+
+    /// <summary>
+    /// Creates a centered antique-gold section divider header (e.g. "── ◆ REALM ◆ ──") matching the concept art.
+    /// </summary>
+    public static HBoxContainer CreateSectionBanner(string title)
+    {
+        var row = new HBoxContainer
+        {
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            Alignment = BoxContainer.AlignmentMode.Center,
+        };
+        row.AddThemeConstantOverride("separation", 8);
+
+        row.AddChild(CreateGoldDivider());
+
+        var lbl = new Label
+        {
+            Text = $"◆  {title}  ◆",
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        lbl.AddThemeFontSizeOverride("font_size", 12);
+        lbl.AddThemeColorOverride("font_color", AntiqueGoldBright);
+        row.AddChild(lbl);
+
+        row.AddChild(CreateGoldDivider());
+        return row;
+    }
+
+    /// <summary>
+    /// Styles a sculpted rounded velvet-and-gold pill button for Realm selectors, Reset, and Back buttons
+    /// matching the concept art (radiant honeyed-amber with golden bloom when active; deep plum-velvet
+    /// with antique-gold beveled rim when inactive).
+    /// </summary>
+    public static void StylePillButton(Button btn, bool active)
+    {
+        var normal = new StyleBoxFlat
+        {
+            BgColor = active ? Color.FromHtml("#b07b29") : Color.FromHtml("#22243a"),
+            BorderColor = active ? Color.FromHtml("#ffe8a6") : Color.FromHtml("#cfa962"),
+            BorderWidthLeft = 2,
+            BorderWidthRight = 2,
+            BorderWidthTop = 2,
+            BorderWidthBottom = 2,
+            BorderBlend = true,
+            CornerRadiusTopLeft = 16,
+            CornerRadiusTopRight = 16,
+            CornerRadiusBottomLeft = 16,
+            CornerRadiusBottomRight = 16,
+            ContentMarginLeft = 16,
+            ContentMarginRight = 16,
+            ContentMarginTop = 6,
+            ContentMarginBottom = 6,
+            ShadowColor = active
+                ? new Color(CandlelightGlow.R, CandlelightGlow.G, CandlelightGlow.B, 0.56f)
+                : new Color(0.02f, 0.02f, 0.05f, 0.55f),
+            ShadowSize = active ? 14 : 6,
+            ShadowOffset = new Vector2(0, 2),
+        };
+
+        var hover = (StyleBoxFlat)normal.Duplicate();
+        hover.BgColor = active ? Color.FromHtml("#c78e34") : Color.FromHtml("#2e314d");
+        hover.BorderColor = Color.FromHtml("#fff3cc");
+        hover.ShadowColor = new Color(CandlelightGlow.R, CandlelightGlow.G, CandlelightGlow.B, active ? 0.68f : 0.34f);
+        hover.ShadowSize = active ? 18 : 10;
+
+        var pressed = (StyleBoxFlat)normal.Duplicate();
+        pressed.BgColor = active ? Color.FromHtml("#8a5d1c") : Color.FromHtml("#1a1c2e");
+
+        btn.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
+        btn.AddThemeStyleboxOverride("normal", normal);
+        btn.AddThemeStyleboxOverride("hover", hover);
+        btn.AddThemeStyleboxOverride("pressed", pressed);
+        btn.AddThemeStyleboxOverride("focus", hover);
+        btn.AddThemeColorOverride("font_color", active ? Colors.White : Color.FromHtml("#f5ecd9"));
+        btn.AddThemeColorOverride("font_hover_color", Colors.White);
+        btn.AddThemeColorOverride("font_pressed_color", AntiqueGoldBright);
+        btn.AddThemeColorOverride("font_outline_color", new Color(0.10f, 0.07f, 0.04f, 0.85f));
+        btn.AddThemeConstantOverride("outline_size", 1);
+    }
+
+    /// <summary>
+    /// Styles a circular antique-bronze "-" / "+" stat button matching the Right Panel concept art.
+    /// </summary>
+    public static void StyleCircularStatButton(Button btn)
+    {
+        var normal = new StyleBoxFlat
+        {
+            BgColor = new Color(0.24f, 0.19f, 0.13f, 0.95f),
+            BorderColor = AntiqueGold,
+            BorderWidthLeft = 2,
+            BorderWidthRight = 2,
+            BorderWidthTop = 2,
+            BorderWidthBottom = 2,
+            CornerRadiusTopLeft = 14,
+            CornerRadiusTopRight = 14,
+            CornerRadiusBottomLeft = 14,
+            CornerRadiusBottomRight = 14,
+            ContentMarginLeft = 0,
+            ContentMarginRight = 0,
+            ContentMarginTop = 0,
+            ContentMarginBottom = 0,
+        };
+
+        var hover = (StyleBoxFlat)normal.Duplicate();
+        hover.BgColor = new Color(0.38f, 0.29f, 0.17f, 0.98f);
+        hover.BorderColor = Color.FromHtml("#fff0c4");
+        hover.ShadowColor = new Color(CandlelightGlow.R, CandlelightGlow.G, CandlelightGlow.B, 0.42f);
+        hover.ShadowSize = 8;
+
+        var pressed = (StyleBoxFlat)normal.Duplicate();
+        pressed.BgColor = new Color(0.18f, 0.14f, 0.09f, 0.98f);
+
+        var disabled = (StyleBoxFlat)normal.Duplicate();
+        disabled.BgColor = new Color(0.11f, 0.13f, 0.18f, 0.60f);
+        disabled.BorderColor = new Color(PatinatedSilver.R, PatinatedSilver.G, PatinatedSilver.B, 0.25f);
+
+        btn.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
+        btn.AddThemeStyleboxOverride("normal", normal);
+        btn.AddThemeStyleboxOverride("hover", hover);
+        btn.AddThemeStyleboxOverride("pressed", pressed);
+        btn.AddThemeStyleboxOverride("focus", hover);
+        btn.AddThemeStyleboxOverride("disabled", disabled);
+        btn.AddThemeColorOverride("font_color", AntiqueGoldBright);
+        btn.AddThemeColorOverride("font_hover_color", Colors.White);
+        btn.AddThemeColorOverride("font_disabled_color", new Color(MutedSandstone.R, MutedSandstone.G, MutedSandstone.B, 0.35f));
+    }
+
+    /// <summary>
+    /// Creates an ornate gold-trimmed recessed tray for Race Perks, Class Abilities, or Level 1 Derived Stats.
+    /// </summary>
+    public static StyleBoxFlat CreateGildedTrayStyle(int padH = 12, int padV = 10)
+    {
+        return new StyleBoxFlat
+        {
+            BgColor = new Color(0.082f, 0.118f, 0.165f, 0.92f),
+            BorderColor = new Color(AntiqueGold.R, AntiqueGold.G, AntiqueGold.B, 0.62f),
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 7,
+            CornerRadiusTopRight = 7,
+            CornerRadiusBottomLeft = 7,
+            CornerRadiusBottomRight = 7,
+            ContentMarginLeft = padH,
+            ContentMarginRight = padH,
+            ContentMarginTop = padV,
+            ContentMarginBottom = padV,
+            ShadowColor = new Color(0, 0, 0, 0.42f),
+            ShadowSize = 6,
+            ShadowOffset = new Vector2(0, 2),
+        };
+    }
 }
 
 /// <summary>
@@ -587,7 +956,22 @@ public partial class PainterlyDungeonBackdrop : Control
     private TextureRect? _bgRect;
     private float _time;
     private Vector2 _parallaxOffset;
+    private bool _sanctuaryStageEnabled;
+    private float _stageCenterXRatio = 0.70f;
+    private float _stageFootYRatio = 0.78f;
     private readonly EmberMote[] _embers = new EmberMote[34];
+
+    /// <summary>
+    /// Enables or disables the baked-in floor runic sanctuary pedestal and faint descending beam of light
+    /// used on Character Selection and Character Creation.
+    /// </summary>
+    public void SetSanctuaryStage(bool enabled, float centerXRatio = 0.70f, float footYRatio = 0.78f)
+    {
+        _sanctuaryStageEnabled = enabled;
+        _stageCenterXRatio = centerXRatio;
+        _stageFootYRatio = footYRatio;
+        QueueRedraw();
+    }
 
     private struct EmberMote
     {
@@ -696,6 +1080,12 @@ public partial class PainterlyDungeonBackdrop : Control
         DrawRect(new Rect2(0, 0, sz.X, sz.Y * 0.16f), new Color(0.05f, 0.06f, 0.10f, 0.42f));
         DrawRect(new Rect2(0, sz.Y * 0.84f, sz.X, sz.Y * 0.16f), new Color(0.05f, 0.06f, 0.10f, 0.48f));
 
+        // Grounded floor runic pedestal + faint descending beam of light (Character Select & Creation)
+        if (_sanctuaryStageEnabled)
+        {
+            DrawSanctuaryFloorPedestalAndBeam(sz);
+        }
+
         // Drifting warm torchlight embers
         for (int i = 0; i < _embers.Length; i++)
         {
@@ -708,6 +1098,63 @@ public partial class PainterlyDungeonBackdrop : Control
             DrawCircle(pos, e.Radius * 2.6f, new Color(0.95f, 0.68f, 0.34f, a * 0.22f));
             DrawCircle(pos, e.Radius, new Color(1.0f, 0.86f, 0.58f, a));
         }
+    }
+
+    private void DrawSanctuaryFloorPedestalAndBeam(Vector2 sz)
+    {
+        float cx = sz.X * _stageCenterXRatio;
+        float footY = sz.Y * _stageFootYRatio;
+        float daisW = Math.Clamp(sz.X * 0.34f, 320f, 520f);
+        float daisH = daisW * 0.40f;
+        float pulse = 0.86f + 0.14f * Mathf.Sin(_time * 1.6f);
+
+        // 1. Faint ethereal volumetric beam of light descending from the upper dungeon vault onto the avatar
+        float topW = daisW * 0.44f;
+        float botW = daisW * 0.82f;
+        var outerBeam = new Vector2[]
+        {
+            new(cx - topW * 0.65f, 0f),
+            new(cx + topW * 0.65f, 0f),
+            new(cx + botW * 0.62f, footY + daisH * 0.12f),
+            new(cx - botW * 0.62f, footY + daisH * 0.12f),
+        };
+        DrawColoredPolygon(outerBeam, new Color(0.92f, 0.84f, 0.66f, 0.055f * pulse));
+
+        var innerBeam = new Vector2[]
+        {
+            new(cx - topW * 0.34f, 0f),
+            new(cx + topW * 0.34f, 0f),
+            new(cx + botW * 0.36f, footY + daisH * 0.08f),
+            new(cx - botW * 0.36f, footY + daisH * 0.08f),
+        };
+        DrawColoredPolygon(innerBeam, new Color(0.98f, 0.90f, 0.72f, 0.075f * pulse));
+
+        // 2. Ground ambient occlusion & warm torchlight floor bounce around the stone dais
+        DrawSoftEllipse(new Vector2(cx, footY + daisH * 0.12f), daisW * 0.62f, daisH * 0.52f, new Color(0.03f, 0.04f, 0.07f, 0.54f));
+        DrawSoftEllipse(new Vector2(cx, footY + daisH * 0.02f), daisW * 0.54f, daisH * 0.44f, new Color(0.94f, 0.72f, 0.38f, 0.16f * pulse));
+
+        // 3. Baked-in perspective stone runic pedestal recessed into the dungeon flagstones
+        var daisTex = PainterlyAuthTheme.RunicDaisTexture;
+        if (daisTex is not null)
+        {
+            var daisRect = new Rect2(cx - daisW * 0.5f, footY - daisH * 0.44f, daisW, daisH);
+            DrawTextureRect(daisTex, daisRect, false, new Color(0.92f, 0.88f, 0.82f, 0.90f));
+        }
+
+        // 4. Soft radiant rune ring glow on top surface of the dais
+        DrawSoftEllipse(new Vector2(cx, footY - daisH * 0.02f), daisW * 0.34f, daisH * 0.22f, new Color(1.0f, 0.85f, 0.52f, 0.14f * pulse));
+    }
+
+    private void DrawSoftEllipse(Vector2 center, float rx, float ry, Color color)
+    {
+        const int segs = 32;
+        var pts = new Vector2[segs];
+        for (int i = 0; i < segs; i++)
+        {
+            float a = (i / (float)segs) * Mathf.Tau;
+            pts[i] = new Vector2(center.X + Mathf.Cos(a) * rx, center.Y + Mathf.Sin(a) * ry);
+        }
+        DrawColoredPolygon(pts, color);
     }
 }
 
@@ -811,36 +1258,100 @@ public partial class PainterlyCpOrbControl : Control
 }
 
 /// <summary>
-/// Painterly stat progress bar showing allocated attribute within its racial [min..max] range.
+/// Painterly stat progress bar showing allocated attribute within its racial [min..max] range,
+/// shifting smoothly from misty sea-teal → honeyed amber-gold → warm crimson as the stat climbs,
+/// with a glowing slider bead and an inline progressive CP tier cost tag ("1 CP" / "2 CP" / "3 CP").
 /// </summary>
 public partial class PainterlyStatBar : Control
 {
-    private float _ratio = 0.5f;
+    private float _ratio = 0.2f;
+    private int _nextCpCost = 1;
+    private bool _atMax;
+    private Label? _costLabel;
 
     public PainterlyStatBar()
     {
-        CustomMinimumSize = new Vector2(88, 10);
+        CustomMinimumSize = new Vector2(96, 18);
         SizeFlagsVertical = SizeFlags.ShrinkCenter;
     }
 
-    public void SetRangeValue(int value, int min, int max)
+    public override void _Ready()
+    {
+        _costLabel = new Label
+        {
+            Text = "1 CP",
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _costLabel.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _costLabel.OffsetRight = -5;
+        _costLabel.AddThemeFontSizeOverride("font_size", 10);
+        _costLabel.AddThemeColorOverride("font_color", PainterlyAuthTheme.AntiqueGoldBright);
+        AddChild(_costLabel);
+    }
+
+    public void SetRangeValue(int value, int min, int max, int nextCpCost = 1)
     {
         float span = Math.Max(1, max - min);
-        _ratio = Mathf.Clamp((value - min) / span, 0.06f, 1f);
+        _ratio = Mathf.Clamp((value - min) / span, 0.04f, 1f);
+        _nextCpCost = nextCpCost;
+        _atMax = value >= max;
+        if (_costLabel is not null)
+        {
+            _costLabel.Text = _atMax ? "MAX" : $"{_nextCpCost} CP";
+            _costLabel.AddThemeColorOverride("font_color",
+                _atMax ? PainterlyAuthTheme.SoftSageSuccess
+                : (_nextCpCost >= 3 ? Color.FromHtml("#f08070")
+                : (_nextCpCost == 2 ? PainterlyAuthTheme.CandlelightGlow : PainterlyAuthTheme.AntiqueGoldBright)));
+        }
         QueueRedraw();
     }
 
     public override void _Draw()
     {
-        var bgRect = new Rect2(0, 1, Size.X, Size.Y - 2);
-        DrawRect(bgRect, new Color(0.07f, 0.09f, 0.14f, 0.90f));
-        DrawRect(bgRect, new Color(PainterlyAuthTheme.AntiqueGold.R, PainterlyAuthTheme.AntiqueGold.G, PainterlyAuthTheme.AntiqueGold.B, 0.40f), filled: false, width: 1f);
+        float w = Size.X;
+        float h = Size.Y;
+        if (w < 30 || h < 8) return;
 
-        float fillW = Math.Max(3f, (Size.X - 2f) * _ratio);
-        var fillRect = new Rect2(1, 2, fillW, Size.Y - 4);
-        Color fillColor = PainterlyAuthTheme.MistySeaTeal.Lerp(PainterlyAuthTheme.AntiqueGoldBright, _ratio);
-        DrawRect(fillRect, fillColor);
-        DrawRect(new Rect2(1, 2, fillW, 2), new Color(1f, 0.98f, 0.90f, 0.35f));
+        // Recessed dark bar track with gilded antique-bronze border
+        var trackRect = new Rect2(0, 2, w, h - 4);
+        DrawRect(trackRect, new Color(0.06f, 0.085f, 0.13f, 0.94f));
+        DrawRect(trackRect, new Color(PainterlyAuthTheme.AntiqueGold.R, PainterlyAuthTheme.AntiqueGold.G, PainterlyAuthTheme.AntiqueGold.B, 0.55f), filled: false, width: 1.2f);
+
+        // Reserve right 34px inside bar for the crisp "1 CP" / "2 CP" label
+        float barAreaW = Math.Max(14f, w - 36f);
+        float fillW = Math.Max(4f, barAreaW * _ratio);
+        float fillY = 4f;
+        float fillH = Math.Max(4f, h - 8f);
+
+        // Multi-segment smooth color progression: Sea-Teal -> Honeyed Amber -> Warm Crimson
+        Color teal = Color.FromHtml("#56a5a6");
+        Color amber = Color.FromHtml("#e6b04c");
+        Color crimson = Color.FromHtml("#d94e45");
+
+        const int slices = 16;
+        float sliceW = fillW / slices;
+        for (int i = 0; i < slices; i++)
+        {
+            float t = ((i + 0.5f) / slices) * _ratio;
+            Color c = t < 0.55f
+                ? teal.Lerp(amber, t / 0.55f)
+                : amber.Lerp(crimson, (t - 0.55f) / 0.45f);
+            DrawRect(new Rect2(2f + i * sliceW, fillY, sliceW + 0.6f, fillH), c);
+        }
+
+        // Upper liquid sheen highlight
+        DrawRect(new Rect2(2f, fillY, fillW, Math.Max(1.5f, fillH * 0.34f)), new Color(1f, 0.98f, 0.90f, 0.34f));
+
+        // Glowing golden slider bead at the tip of the filled bar
+        float beadX = Math.Min(2f + fillW, w - 36f);
+        float beadY = h * 0.5f;
+        Color tipColor = _ratio < 0.55f
+            ? teal.Lerp(amber, _ratio / 0.55f)
+            : amber.Lerp(crimson, (_ratio - 0.55f) / 0.45f);
+        DrawCircle(new Vector2(beadX, beadY), 5.2f, new Color(tipColor.R, tipColor.G, tipColor.B, 0.35f));
+        DrawCircle(new Vector2(beadX, beadY), 3.3f, Color.FromHtml("#ffe8ad"));
     }
 }
 
@@ -952,5 +1463,285 @@ public partial class PainterlyGoldButton : Button
 
             DrawRect(new Rect2(Vector2.Zero, sz), PainterlyAuthTheme.BurnishedGoldMid);
         }
+    }
+}
+
+/// <summary>
+/// Clean Part B "YOUR HEROES" roster panel built with a smooth dark twilight-teal canvas
+/// and a crisp non-stretching 9-slice hand-painted antique-gold filigree border (<c>roster_border_9slice.png</c>).
+/// </summary>
+public partial class PainterlyRosterFramePanel : PanelContainer
+{
+    public PainterlyRosterFramePanel(out MarginContainer contentHost, int padH = 28, int padV = 28)
+    {
+        SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        SizeFlagsVertical = SizeFlags.ExpandFill;
+        MouseFilter = MouseFilterEnum.Pass;
+
+        AddThemeStyleboxOverride("panel", new StyleBoxEmpty());
+
+        // Smooth dark twilight-teal backdrop inset cleanly inside the gold filigree rail
+        var bgMargin = new MarginContainer
+        {
+            CustomMinimumSize = Vector2.Zero,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        bgMargin.AddThemeConstantOverride("margin_left", 9);
+        bgMargin.AddThemeConstantOverride("margin_right", 9);
+        bgMargin.AddThemeConstantOverride("margin_top", 16);
+        bgMargin.AddThemeConstantOverride("margin_bottom", 8);
+        AddChild(bgMargin);
+
+        var bgPanel = new Panel { MouseFilter = MouseFilterEnum.Ignore };
+        bgPanel.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+        {
+            BgColor = new Color(0.068f, 0.114f, 0.158f, 0.93f),
+            CornerRadiusTopLeft = 4,
+            CornerRadiusTopRight = 4,
+            CornerRadiusBottomLeft = 4,
+            CornerRadiusBottomRight = 4,
+            ShadowColor = new Color(0.01f, 0.02f, 0.04f, 0.72f),
+            ShadowSize = 24,
+            ShadowOffset = new Vector2(0, 8),
+        });
+        bgMargin.AddChild(bgPanel);
+
+        // Crisp 9-slice hand-painted antique-gold corner scrolls + thin gold rails (never stretches corners!)
+        if (PainterlyAuthTheme.RosterPanelFrameTexture is not null)
+        {
+            var borderOverlay = new Control
+            {
+                CustomMinimumSize = Vector2.Zero,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            AddChild(borderOverlay);
+
+            var ninePatch = new NinePatchRect
+            {
+                Texture = PainterlyAuthTheme.RosterPanelFrameTexture,
+                DrawCenter = false,
+                PatchMarginLeft = 64,
+                PatchMarginRight = 64,
+                PatchMarginTop = 64,
+                PatchMarginBottom = 64,
+                AxisStretchHorizontal = NinePatchRect.AxisStretchMode.Stretch,
+                AxisStretchVertical = NinePatchRect.AxisStretchMode.Stretch,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            ninePatch.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            borderOverlay.AddChild(ninePatch);
+        }
+
+        contentHost = new MarginContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Pass,
+        };
+        contentHost.AddThemeConstantOverride("margin_left", padH);
+        contentHost.AddThemeConstantOverride("margin_right", padH);
+        contentHost.AddThemeConstantOverride("margin_top", padV);
+        contentHost.AddThemeConstantOverride("margin_bottom", padV);
+        AddChild(contentHost);
+    }
+}
+
+/// <summary>
+/// Ornate antique-gold horizontal flourish divider with center diamond &amp; symmetrical curls (matching Part B).
+/// </summary>
+public partial class PainterlyFiligreeDivider : Control
+{
+    public PainterlyFiligreeDivider()
+    {
+        CustomMinimumSize = new Vector2(0, 14);
+        SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        MouseFilter = MouseFilterEnum.Ignore;
+    }
+
+    public override void _Draw()
+    {
+        float w = Size.X;
+        float cy = Size.Y * 0.5f;
+        float cx = w * 0.5f;
+        if (w < 40f) return;
+
+        Color lineCol = new(PainterlyAuthTheme.AntiqueGold.R, PainterlyAuthTheme.AntiqueGold.G, PainterlyAuthTheme.AntiqueGold.B, 0.55f);
+        Color bright = PainterlyAuthTheme.AntiqueGoldBright;
+
+        DrawLine(new Vector2(8f, cy), new Vector2(cx - 20f, cy), lineCol, 1.2f, antialiased: true);
+        DrawLine(new Vector2(cx + 20f, cy), new Vector2(w - 8f, cy), lineCol, 1.2f, antialiased: true);
+
+        // Symmetrical delicate curls flanking center diamond
+        DrawArc(new Vector2(cx - 13f, cy), 4.5f, Mathf.Pi * 0.2f, Mathf.Pi * 1.4f, 12, bright, 1.3f, antialiased: true);
+        DrawArc(new Vector2(cx + 13f, cy), 4.5f, -Mathf.Pi * 0.4f, Mathf.Pi * 0.8f, 12, bright, 1.3f, antialiased: true);
+
+        var d = new Vector2[]
+        {
+            new(cx, cy - 4.5f),
+            new(cx + 6f, cy),
+            new(cx, cy + 4.5f),
+            new(cx - 6f, cy),
+        };
+        DrawColoredPolygon(d, bright);
+    }
+}
+
+/// <summary>
+/// Part B painterly hero roster card using crisp 9-slice hand-painted textures
+/// (<c>hero_card_selected.png</c> / <c>hero_card_normal.png</c>) so notched gold corners stay razor-sharp
+/// at every width, paired with the circular painted class emblem and warm candlelight selection glow.
+/// </summary>
+public partial class PainterlyHeroRosterCard : PanelContainer
+{
+    private readonly bool _selected;
+    private readonly Action _onPressed;
+    private readonly NinePatchRect? _cardPatch;
+    private readonly NinePatchRect? _glowPatch;
+
+    public PainterlyHeroRosterCard(
+        string heroName,
+        string subtitle,
+        Texture2D? emblemTexture,
+        bool selected,
+        Action onPressed)
+    {
+        _selected = selected;
+        _onPressed = onPressed;
+
+        SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        CustomMinimumSize = new Vector2(0, 74);
+        AddThemeStyleboxOverride("panel", new StyleBoxEmpty());
+
+        var tex = selected ? PainterlyAuthTheme.HeroCardSelectedTexture : PainterlyAuthTheme.HeroCardNormalTexture;
+        if (tex is not null)
+        {
+            var bgHost = new Control
+            {
+                CustomMinimumSize = Vector2.Zero,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            AddChild(bgHost);
+
+            if (selected)
+            {
+                _glowPatch = new NinePatchRect
+                {
+                    Texture = tex,
+                    PatchMarginLeft = 24,
+                    PatchMarginRight = 24,
+                    PatchMarginTop = 18,
+                    PatchMarginBottom = 18,
+                    Modulate = new Color(1.0f, 0.85f, 0.50f, 0.28f),
+                    MouseFilter = MouseFilterEnum.Ignore,
+                };
+                _glowPatch.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+                _glowPatch.OffsetLeft = -3;
+                _glowPatch.OffsetTop = -3;
+                _glowPatch.OffsetRight = 3;
+                _glowPatch.OffsetBottom = 3;
+                bgHost.AddChild(_glowPatch);
+            }
+
+            _cardPatch = new NinePatchRect
+            {
+                Texture = tex,
+                PatchMarginLeft = 24,
+                PatchMarginRight = 24,
+                PatchMarginTop = 18,
+                PatchMarginBottom = 18,
+                Modulate = Colors.White,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            _cardPatch.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            bgHost.AddChild(_cardPatch);
+        }
+
+        var pad = new MarginContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        pad.AddThemeConstantOverride("margin_left", 14);
+        pad.AddThemeConstantOverride("margin_right", 14);
+        pad.AddThemeConstantOverride("margin_top", 10);
+        pad.AddThemeConstantOverride("margin_bottom", 10);
+        AddChild(pad);
+
+        var row = new HBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        row.AddThemeConstantOverride("separation", 14);
+        pad.AddChild(row);
+
+        if (emblemTexture is not null)
+        {
+            var emblem = new TextureRect
+            {
+                Texture = emblemTexture,
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                CustomMinimumSize = new Vector2(52, 52),
+                SizeFlagsVertical = SizeFlags.ShrinkCenter,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            row.AddChild(emblem);
+        }
+
+        var textVBox = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        textVBox.AddThemeConstantOverride("separation", 2);
+        row.AddChild(textVBox);
+
+        var nameLbl = new Label
+        {
+            Text = heroName,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        nameLbl.AddThemeFontSizeOverride("font_size", 17);
+        nameLbl.AddThemeColorOverride("font_color", selected ? Colors.White : PainterlyAuthTheme.ParchmentIvory);
+        nameLbl.AddThemeColorOverride("font_outline_color", new Color(0.06f, 0.05f, 0.03f, 0.80f));
+        nameLbl.AddThemeConstantOverride("outline_size", 1);
+        textVBox.AddChild(nameLbl);
+
+        var subLbl = new Label
+        {
+            Text = subtitle,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        subLbl.AddThemeFontSizeOverride("font_size", 12);
+        subLbl.AddThemeColorOverride("font_color", selected ? PainterlyAuthTheme.AntiqueGoldBright : PainterlyAuthTheme.MutedSandstone);
+        textVBox.AddChild(subLbl);
+
+        var emptyBox = new StyleBoxEmpty();
+        var hitBtn = new Button
+        {
+            Flat = true,
+            FocusMode = FocusModeEnum.None,
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+        };
+        hitBtn.AddThemeStyleboxOverride("normal", emptyBox);
+        hitBtn.AddThemeStyleboxOverride("hover", emptyBox);
+        hitBtn.AddThemeStyleboxOverride("pressed", emptyBox);
+        hitBtn.AddThemeStyleboxOverride("hover_pressed", emptyBox);
+        hitBtn.AddThemeStyleboxOverride("focus", emptyBox);
+        hitBtn.AddThemeStyleboxOverride("disabled", emptyBox);
+        hitBtn.MouseEntered += () =>
+        {
+            if (_cardPatch is not null) _cardPatch.Modulate = new Color(1.14f, 1.11f, 1.06f, 1f);
+        };
+        hitBtn.MouseExited += () =>
+        {
+            if (_cardPatch is not null) _cardPatch.Modulate = Colors.White;
+        };
+        hitBtn.Pressed += () => _onPressed();
+        AddChild(hitBtn);
     }
 }

@@ -228,7 +228,8 @@ class CharacterServiceTest {
         assertEquals("Kira Moonclaw", created.name)
         assertEquals("Nekojin", created.race.name)
         assertEquals(validCustomStats, created.baseStats)
-        assertEquals(nekojins.baseCp - 20, created.characterPoints)
+        // agility +12 costs 10*1 + 2*2 = 14 CP; intellect +8 costs 8*1 = 8 CP -> 22 CP total
+        assertEquals(nekojins.baseCp - 22, created.characterPoints)
         assertEquals(appearance, created.appearance)
         assertEquals(DefaultCharacterService.SPAWN_ROOM_ID, created.roomId)
         assertEquals(PERSISTED_PLAYER_ID, created.persistedPlayerId)

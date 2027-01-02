@@ -104,7 +104,9 @@ class PostgresItemCatalogRepository(
                     ac,
                     dr,
                     weapon,
+                    weapon_type,
                     armour,
+                    armour_type,
                     accuracy,
                     req_str,
                     speed,
@@ -122,10 +124,14 @@ class PostgresItemCatalogRepository(
                         val rawType = rs.getInt("type")
                         val wornOn = rs.getInt("worn_on")
                         val weaponCode = rs.getInt("weapon")
+                        val dbWeaponType = rs.getString("weapon_type")?.trim().orEmpty()
                         val armourCode = rs.getInt("armour")
+                        val dbArmourType = rs.getString("armour_type")?.trim().orEmpty()
                         val itemType = mapItemType(rawType, wornOn, weaponCode, name)
                         val wearSlot = mapWearSlot(wornOn, weaponCode)
-                        val twoHanded = weaponCode == DB_WEAPON_TWO_HANDED
+                        val twoHanded = rawType == DB_TYPE_WEAPON &&
+                            (weaponCode == DB_WEAPON_TWO_HANDED_BLUNT || weaponCode == DB_WEAPON_TWO_HANDED_SHARP)
+                        val weaponTypeLabel = dbWeaponType.ifEmpty { mapWeaponTypeLabel(rawType, weaponCode) }
                         val weaponStyle = mapWeaponStyle(rawType, weaponCode, name)
                         val speed = rs.getInt("speed").takeIf { it > 0 } ?: DEFAULT_SPEED
                         val uses = rs.getInt("uses").coerceAtLeast(0)
@@ -162,6 +168,8 @@ class PostgresItemCatalogRepository(
                             allowedClassIds = allowedClasses[id]?.toSet() ?: emptySet(),
                             allowedRaceIds = allowedRaces[id]?.toSet() ?: emptySet(),
                             containerCapacityWeight = if (itemType == ItemType.CONTAINER) DEFAULT_CONTAINER_CAPACITY else 0,
+                            weaponType = weaponTypeLabel,
+                            armorTypeLabel = dbArmourType,
                         )
                     }
                 }
@@ -196,7 +204,7 @@ class PostgresItemCatalogRepository(
     }
 
     private fun mapWearSlot(wornOn: Int, weaponCode: Int): WearSlot? = when (wornOn) {
-        1 -> if (weaponCode == DB_WEAPON_TWO_HANDED) WearSlot.TWO_HANDED else WearSlot.WEAPON
+        1 -> if (weaponCode == DB_WEAPON_TWO_HANDED_BLUNT || weaponCode == DB_WEAPON_TWO_HANDED_SHARP) WearSlot.TWO_HANDED else WearSlot.WEAPON
         2 -> WearSlot.HEAD
         3 -> WearSlot.HANDS
         4 -> WearSlot.FINGER
@@ -229,10 +237,22 @@ class PostgresItemCatalogRepository(
             lower.contains("staff") || lower.contains("quarterstaff") || lower.contains("pole") -> WeaponStyle.STAFF
             lower.contains("dart") || lower.contains("sling") || lower.contains("javelin") || lower.contains("shuriken") -> WeaponStyle.THROWN
             lower.contains("sword") || lower.contains("blade") || lower.contains("scimitar") || lower.contains("katana") || lower.contains("rapier") || lower.contains("sabre") -> WeaponStyle.SWORD
-            weaponCode == DB_WEAPON_BLUNT -> WeaponStyle.MACE
-            weaponCode == DB_WEAPON_ONE_HAND_EDGED || weaponCode == DB_WEAPON_TWO_HANDED -> WeaponStyle.SWORD
+            weaponCode == DB_WEAPON_ONE_HAND_BLUNT || weaponCode == DB_WEAPON_TWO_HANDED_BLUNT -> WeaponStyle.MACE
+            weaponCode == DB_WEAPON_ONE_HAND_EDGED || weaponCode == DB_WEAPON_TWO_HANDED_SHARP -> WeaponStyle.SWORD
             else -> WeaponStyle.UNARMED
         }
+    }
+
+    private fun mapWeaponTypeLabel(rawType: Int, weaponCode: Int): String = when (rawType) {
+        DB_TYPE_PROJECTILE -> "Projectile"
+        DB_TYPE_WEAPON -> when (weaponCode) {
+            DB_WEAPON_ONE_HAND_BLUNT -> "1H Blunt"
+            DB_WEAPON_TWO_HANDED_BLUNT -> "2H Blunt"
+            DB_WEAPON_ONE_HAND_EDGED -> "1H Sharp"
+            DB_WEAPON_TWO_HANDED_SHARP -> "2H Sharp"
+            else -> "Weapon"
+        }
+        else -> ""
     }
 
     private fun toCopper(cost: Int, costType: Int): Long {
@@ -265,9 +285,10 @@ class PostgresItemCatalogRepository(
 
         private const val DB_WORN_OFF_HAND = 12
 
-        private const val DB_WEAPON_BLUNT = 1
+        private const val DB_WEAPON_ONE_HAND_BLUNT = 0
+        private const val DB_WEAPON_TWO_HANDED_BLUNT = 1
         private const val DB_WEAPON_ONE_HAND_EDGED = 2
-        private const val DB_WEAPON_TWO_HANDED = 3
+        private const val DB_WEAPON_TWO_HANDED_SHARP = 3
 
         private const val DB_COST_COPPER = 0
         private const val DB_COST_SILVER = 1

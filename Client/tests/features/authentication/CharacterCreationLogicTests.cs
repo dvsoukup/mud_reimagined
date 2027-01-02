@@ -71,22 +71,44 @@ public sealed class CharacterCreationLogicTests
         Assert.False(_logic.TryDecrementStat(race.Id, stats, PrimaryStatKind.Strength, out var unchanged));
         Assert.Equal(stats, unchanged);
 
-        // Incrementing consumes CP
+        // Incrementing 10 points above racial base costs 10 CP (1 CP each for points 1..10)
         Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Strength, out stats, step: 10));
         Assert.Equal(race.MinStats.Strength + 10, stats.Strength);
         Assert.Equal(race.BaseCp - 10, _logic.CalculateRemainingCp(race, stats));
 
-        // Spend remaining CP completely across stats within racial max bounds (10 + 50 + 40 = 100 CP)
-        Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Intellect, out stats, step: 50));
-        Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Willpower, out stats, step: race.BaseCp - 60));
+        // 11th point above base costs 2 CP; points 11..20 cost 20 CP (total 30 CP for +20)
+        Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Strength, out stats, step: 1));
+        Assert.Equal(race.BaseCp - 12, _logic.CalculateRemainingCp(race, stats));
+        Assert.True(_logic.TryDecrementStat(race.Id, stats, PrimaryStatKind.Strength, out stats, step: 1));
+        Assert.Equal(race.BaseCp - 10, _logic.CalculateRemainingCp(race, stats));
+
+        // Spend remaining 90 CP completely across stats (Intellect +20 = 30 CP, Willpower +20 = 30 CP, Agility +20 = 30 CP)
+        Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Intellect, out stats, step: 20));
+        Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Willpower, out stats, step: 20));
+        Assert.True(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Agility, out stats, step: 20));
         Assert.Equal(0, _logic.CalculateRemainingCp(race, stats));
 
         // Cannot increment when CP budget is exhausted
-        Assert.False(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Agility, out _));
+        Assert.False(_logic.TryIncrementStat(race.Id, stats, PrimaryStatKind.Health, out _));
 
-        // Decrementing refunds CP
+        // Decrementing 5 points within tier 1 refunds 5 CP
         Assert.True(_logic.TryDecrementStat(race.Id, stats, PrimaryStatKind.Strength, out stats, step: 5));
         Assert.Equal(5, _logic.CalculateRemainingCp(race, stats));
+    }
+
+    [Fact]
+    public void ProgressiveCpCostTiersFollowTenPointBrackets()
+    {
+        // Base 40 -> 50 (+10 pts): 10 CP (1 CP/pt)
+        Assert.Equal(10, CharacterCreationLogic.CalculateStatCpCost(50, 40));
+        // 50 -> 51 (11th pt): +2 CP => 12 CP total
+        Assert.Equal(2, CharacterCreationLogic.CalculateStatIncrementCpCost(50, 40, 1));
+        Assert.Equal(12, CharacterCreationLogic.CalculateStatCpCost(51, 40));
+        // 40 -> 60 (+20 pts): 10 + 20 = 30 CP
+        Assert.Equal(30, CharacterCreationLogic.CalculateStatCpCost(60, 40));
+        // 60 -> 61 (21st pt): +3 CP => 33 CP total
+        Assert.Equal(3, CharacterCreationLogic.CalculateStatIncrementCpCost(60, 40, 1));
+        Assert.Equal(33, CharacterCreationLogic.CalculateStatCpCost(61, 40));
     }
 
     [Fact]
@@ -107,8 +129,16 @@ public sealed class CharacterCreationLogicTests
         {
             var randomized = _logic.RandomizeStats(race.Id, rng);
 
-            Assert.Equal(race.BaseCp, _logic.CalculateSpentCp(race, randomized));
-            Assert.Equal(0, _logic.CalculateRemainingCp(race, randomized));
+            int spent = _logic.CalculateSpentCp(race, randomized);
+            int remaining = _logic.CalculateRemainingCp(race, randomized);
+            Assert.InRange(spent, race.BaseCp - 3, race.BaseCp);
+            Assert.InRange(remaining, 0, 3);
+
+            // Verify no eligible stat can be raised further with the leftover CP
+            foreach (var stat in CharacterCreationLogic.AllStats)
+            {
+                Assert.False(_logic.TryIncrementStat(race.Id, randomized, stat, out _));
+            }
 
             var validation = _logic.ValidateCreation("Aldric", race.Id, classId: 1, randomized);
             Assert.True(validation.IsValid, $"Randomized stats for {race.Name} failed validation: {validation.ErrorMessage}");

@@ -141,7 +141,7 @@ class ResourceWorldRepository(
                             entityId = eid,
                             name = ename,
                             hostile = hostile,
-                            artKey = inferArtKey(ename, hostile),
+                            artKey = inferArtKey(eid, ename, hostile),
                         )
                     }
                 }
@@ -243,8 +243,11 @@ class ResourceWorldRepository(
         return attrs
     }
 
-    private fun inferArtKey(name: String, hostile: Boolean): String {
-        val lower = name.lowercase()
+    private fun inferArtKey(entityId: Int, name: String, hostile: Boolean): String {
+        val lower = name.trim().lowercase()
+        if (lower == "orc rogue") return "orc_rogue"
+        if (lower == "shadow wolf") return "shadow_wolf"
+        if (entityId > 0) return "monster_$entityId"
         return when {
             lower.contains("wolf") || lower.contains("hound") || lower.contains("dog") ||
                 lower.contains("rat") || lower.contains("spider") || lower.contains("bear") ||

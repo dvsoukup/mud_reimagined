@@ -1051,18 +1051,30 @@ public partial class InventoryEquipmentPanel : Control
     {
         var sb = new StringBuilder();
         string slotLabel = ItemComparisonFormatter.FormatSlotDisplayName(item.WornSlot);
-        string typeTag = string.IsNullOrWhiteSpace(item.ItemType) ? "Item" : item.ItemType;
-        string twoHandTag = item.TwoHanded ? " • 2H" : "";
+        string weaponTypeTag = item.WeaponType?.Trim() ?? "";
+        string armorTypeTag = item.ArmorType?.Trim() ?? "";
+        string subTypeTag = !string.IsNullOrWhiteSpace(weaponTypeTag)
+            ? weaponTypeTag
+            : !string.IsNullOrWhiteSpace(armorTypeTag)
+                ? armorTypeTag
+                : "";
+        string typeTag = !string.IsNullOrWhiteSpace(subTypeTag)
+            ? subTypeTag
+            : string.IsNullOrWhiteSpace(item.ItemType) ? "Item" : item.ItemType;
+        string twoHandTag = item.TwoHanded && !typeTag.Contains("2H", StringComparison.OrdinalIgnoreCase) ? " • 2H" : "";
         string groundTag = isFromGround ? (isHidden ? " • Ground (Hidden)" : " • Ground") : "";
         string? duration = ItemStackingHelper.FormatDurationEstimate(item.RemainingUses, item.MaxUses, item.ItemType);
         string durationTag = duration is not null ? $" ({duration}{(item.IsLit ? ", lit" : "")})" : "";
         string badgeColor = isEquippedHeader ? ObsidianGlassTokens.AccentEmeraldHex : ObsidianGlassTokens.TextDimHex;
-        string badgePrefix = isEquippedHeader ? "Equipped • " : $"{typeTag} • ";
+        string badgePrefix = isEquippedHeader
+            ? (!string.IsNullOrWhiteSpace(subTypeTag) ? $"Equipped • {subTypeTag} • " : "Equipped • ")
+            : $"{typeTag} • ";
 
         sb.Append($"[color={ObsidianGlassTokens.TextMainHex}][b]{MudColorPalette.EscapeBbcode(item.Name)}{MudColorPalette.EscapeBbcode(durationTag)}[/b][/color]\n");
         sb.Append($"[color={badgeColor}]{MudColorPalette.EscapeBbcode(badgePrefix + slotLabel + twoHandTag + groundTag)}[/color]\n");
         sb.Append(FormatItemStatsLine(item));
 
+        // Always a blank line ABOVE the Required section
         var reqList = new List<string>(item.Requirements);
         if (reqList.Count == 0 && item.StrReq > 0)
         {
@@ -1070,9 +1082,10 @@ public partial class InventoryEquipmentPanel : Control
         }
         if (reqList.Count > 0)
         {
-            sb.Append($"\n[color={ObsidianGlassTokens.TextMainHex}][b]Required:[/b][/color]");
-            foreach (string req in reqList)
+            sb.Append($"\n\n[color={ObsidianGlassTokens.TextMainHex}][b]Required:[/b][/color]");
+            foreach (string rawReq in reqList)
             {
+                string req = rawReq.Trim();
                 bool? met = ItemStackingHelper.IsRequirementMet(req, _lastCharacterState);
                 string textColor = met == false ? "#fda4af" : ObsidianGlassTokens.TextDimHex;
                 string mark = met switch
@@ -1085,31 +1098,38 @@ public partial class InventoryEquipmentPanel : Control
             }
         }
 
+        // Always a blank line ABOVE the Description section
         if (!string.IsNullOrWhiteSpace(item.Description))
         {
-            sb.Append($"\n[color={ObsidianGlassTokens.TextDimHex}][i]{MudColorPalette.EscapeBbcode(item.Description)}[/i][/color]");
+            sb.Append($"\n\n[color={ObsidianGlassTokens.TextDimHex}][i]{MudColorPalette.EscapeBbcode(item.Description.Trim())}[/i][/color]");
         }
 
+        // Always a blank line ABOVE the "vs Currently Equipped" section
         if (includeDeltasAgainstInventory && !string.IsNullOrWhiteSpace(item.WornSlot))
         {
-            var results = ItemComparisonFormatter.CompareAgainstEquipped(item, _inventory);
-            foreach (var r in results)
+            var results = ItemComparisonFormatter.CompareAgainstEquipped(item, _inventory)
+                .Where(r => r.Deltas.Count > 0)
+                .ToList();
+            if (results.Count > 0)
             {
-                if (r.Deltas.Count == 0) continue;
                 sb.Append('\n');
-                string vsName = string.IsNullOrEmpty(r.ComparedToName) ? "Empty Slot" : r.ComparedToName;
-                sb.Append($"[color={ObsidianGlassTokens.TextDimHex}]vs {MudColorPalette.EscapeBbcode(vsName)}: [/color]");
-                for (int i = 0; i < r.Deltas.Count; i++)
+                foreach (var r in results)
                 {
-                    var d = r.Deltas[i];
-                    string hex = d.Sentiment switch
+                    sb.Append('\n');
+                    string vsName = string.IsNullOrEmpty(r.ComparedToName) ? "Empty Slot" : r.ComparedToName;
+                    sb.Append($"[color={ObsidianGlassTokens.TextDimHex}]vs {MudColorPalette.EscapeBbcode(vsName)}: [/color]");
+                    for (int i = 0; i < r.Deltas.Count; i++)
                     {
-                        DeltaSentiment.Better => "#34d399",
-                        DeltaSentiment.Worse => "#f43f5e",
-                        _ => "#8da2bf",
-                    };
-                    sb.Append($"[color={hex}]{MudColorPalette.EscapeBbcode(d.FormattedText)}[/color]");
-                    if (i < r.Deltas.Count - 1) sb.Append("  •  ");
+                        var d = r.Deltas[i];
+                        string hex = d.Sentiment switch
+                        {
+                            DeltaSentiment.Better => "#34d399",
+                            DeltaSentiment.Worse => "#f43f5e",
+                            _ => "#8da2bf",
+                        };
+                        sb.Append($"[color={hex}]{MudColorPalette.EscapeBbcode(d.FormattedText)}[/color]");
+                        if (i < r.Deltas.Count - 1) sb.Append("  •  ");
+                    }
                 }
             }
         }
@@ -1537,15 +1557,15 @@ public partial class InventoryEquipmentPanel : Control
 
         private static readonly SlotLayoutDef[] SlotDefs =
         {
-            // Left column (7 rows matching Concept Art 1: Head..Hands + paired L/R Wrist)
+            // Left column (7 rows: Head..Arms -> paired L/R Wrist -> Hands to match anatomy & avoid line crossing)
             new("head", "Head", SlotRegion.LeftSingle, 0, new Vector2(0.475f, 0.085f)),
             new("ears", "Ears", SlotRegion.LeftSingle, 1, new Vector2(0.440f, 0.128f)),
             new("neck", "Neck", SlotRegion.LeftSingle, 2, new Vector2(0.475f, 0.215f)),
             new("back", "Back", SlotRegion.LeftSingle, 3, new Vector2(0.390f, 0.275f)),
             new("arms", "Arms", SlotRegion.LeftSingle, 4, new Vector2(0.320f, 0.370f)),
-            new("hands", "Hands", SlotRegion.LeftSingle, 5, new Vector2(0.285f, 0.545f)),
-            new(ItemComparisonFormatter.SlotWristLeft, "L. Wrist", SlotRegion.LeftPairOuter, 6, new Vector2(0.305f, 0.470f), CornerTag: "L", GroupLabel: "L/R Wrist"),
-            new(ItemComparisonFormatter.SlotWristRight, "R. Wrist", SlotRegion.LeftPairInner, 6, new Vector2(0.695f, 0.470f), CornerTag: "R"),
+            new(ItemComparisonFormatter.SlotWristLeft, "L. Wrist", SlotRegion.LeftPairOuter, 5, new Vector2(0.305f, 0.470f), CornerTag: "L", GroupLabel: "L/R Wrist"),
+            new(ItemComparisonFormatter.SlotWristRight, "R. Wrist", SlotRegion.LeftPairInner, 5, new Vector2(0.695f, 0.470f), CornerTag: "R"),
+            new("hands", "Hands", SlotRegion.LeftSingle, 6, new Vector2(0.285f, 0.545f)),
 
             // Right column (7 rows matching Concept Art 1: Eyes..Waist + paired L/R Finger + Legs..Feet)
             new("eyes", "Eyes", SlotRegion.RightSingle, 0, new Vector2(0.525f, 0.112f)),
@@ -1947,16 +1967,6 @@ public partial class InventoryEquipmentPanel : Control
                 _silhouetteBounds.Position.X + nx * _silhouetteBounds.Size.X,
                 _silhouetteBounds.Position.Y + ny * _silhouetteBounds.Size.Y);
 
-            // Subtle radial-like holographic platform halo under warrior feet
-            Vector2 feetCenter = P(0.50f, 0.96f);
-            Color glowCol = new(pal.AccentPrimary.R, pal.AccentPrimary.G, pal.AccentPrimary.B, 0.14f);
-            DrawLine(
-                new Vector2(feetCenter.X - _silhouetteBounds.Size.X * 0.38f, feetCenter.Y),
-                new Vector2(feetCenter.X + _silhouetteBounds.Size.X * 0.38f, feetCenter.Y),
-                glowCol,
-                2.0f,
-                antialiased: true);
-
             // Draw angled leader lines from each square slot to its anatomical anchor on the silhouette
             foreach (var def in SlotDefs)
             {
@@ -1996,9 +2006,9 @@ public partial class InventoryEquipmentPanel : Control
                 if (def.Region is SlotRegion.BottomLeft or SlotRegion.BottomRight)
                 {
                     Vector2 slotTop = new(box.Position.X + box.Size.X * 0.5f, box.Position.Y);
-                    Vector2 elbow = new(slotTop.X, Mathf.Lerp(slotTop.Y, anchor.Y, 0.28f));
-                    DrawLine(slotTop, elbow, lineCol, lineW, antialiased: true);
-                    DrawLine(elbow, anchor, lineCol, lineW, antialiased: true);
+                    float stubY = MathF.Min(12f, MathF.Abs(slotTop.Y - anchor.Y) * 0.22f);
+                    Vector2 elbow = new(slotTop.X, slotTop.Y - stubY);
+                    DrawPolyline(new[] { slotTop, elbow, anchor }, lineCol, lineW, antialiased: true);
                     DrawCircle(anchor, isHovered ? 3.2f : hasItem ? 2.6f : 2.0f, lineCol);
                 }
                 else
@@ -2007,10 +2017,10 @@ public partial class InventoryEquipmentPanel : Control
                     float slotEdgeX = isLeft ? (box.Position.X + box.Size.X) : box.Position.X;
                     float slotMidY = box.Position.Y + box.Size.Y * 0.5f;
                     Vector2 slotEdge = new(slotEdgeX, slotMidY);
-                    float elbowX = Mathf.Lerp(slotEdge.X, anchor.X, 0.36f);
+                    float stubX = MathF.Min(14f, MathF.Abs(anchor.X - slotEdge.X) * 0.28f);
+                    float elbowX = isLeft ? (slotEdge.X + stubX) : (slotEdge.X - stubX);
                     Vector2 elbow = new(elbowX, slotMidY);
-                    DrawLine(slotEdge, elbow, lineCol, lineW, antialiased: true);
-                    DrawLine(elbow, anchor, lineCol, lineW, antialiased: true);
+                    DrawPolyline(new[] { slotEdge, elbow, anchor }, lineCol, lineW, antialiased: true);
                     DrawCircle(anchor, isHovered ? 3.2f : hasItem ? 2.6f : 2.0f, lineCol);
                 }
             }

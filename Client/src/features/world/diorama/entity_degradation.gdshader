@@ -1,7 +1,7 @@
 shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque;
 
-uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic;
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
 uniform float flip_h = 0.0;
 uniform float materialize : hint_range(0.0, 1.0) = 1.0;
 uniform float hp_ratio : hint_range(0.0, 1.0) = 1.0;
@@ -83,14 +83,17 @@ void fragment() {
         if (target_highlight > 0.01 && materialize > 0.5 && death_fade < 0.05) {
             float o = 0.0075;
             float max_n = 0.0;
-            max_n = max(max_n, texture(albedo_tex, uv + vec2( o,  0.0)).a);
-            max_n = max(max_n, texture(albedo_tex, uv + vec2(-o,  0.0)).a);
-            max_n = max(max_n, texture(albedo_tex, uv + vec2(0.0,  o)).a);
-            max_n = max(max_n, texture(albedo_tex, uv + vec2(0.0, -o)).a);
-            max_n = max(max_n, texture(albedo_tex, uv + vec2( o * 0.7,  o * 0.7)).a);
-            max_n = max(max_n, texture(albedo_tex, uv + vec2(-o * 0.7,  o * 0.7)).a);
-            max_n = max(max_n, texture(albedo_tex, uv + vec2( o * 0.7, -o * 0.7)).a);
-            max_n = max(max_n, texture(albedo_tex, uv + vec2(-o * 0.7, -o * 0.7)).a);
+            vec2 offs[8] = vec2[8](
+                vec2( o,  0.0), vec2(-o,  0.0), vec2(0.0,  o), vec2(0.0, -o),
+                vec2( o * 0.7,  o * 0.7), vec2(-o * 0.7,  o * 0.7),
+                vec2( o * 0.7, -o * 0.7), vec2(-o * 0.7, -o * 0.7)
+            );
+            for (int i = 0; i < 8; i++) {
+                vec2 suv = uv + offs[i];
+                if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+                    max_n = max(max_n, texture(albedo_tex, suv).a);
+                }
+            }
             if (max_n >= 0.42) {
                 ALBEDO = vec3(1.0, 0.88, 0.24);
                 EMISSION = vec3(0.65, 0.55, 0.10) * (0.85 + 0.25 * sin(TIME * 4.5));

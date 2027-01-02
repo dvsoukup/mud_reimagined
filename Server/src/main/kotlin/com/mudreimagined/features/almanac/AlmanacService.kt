@@ -7,6 +7,7 @@ import com.mudreimagined.features.items.ItemType
 import com.mudreimagined.features.items.WeaponStyle
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.magic.SpellDefinition
+import com.mudreimagined.features.magic.SpellTargetType
 import com.mudreimagined.features.monsters.MobType
 import com.mudreimagined.features.world.navigation.RoomData
 import com.mudreimagined.features.world.navigation.WorldRepository
@@ -677,6 +678,7 @@ class DefaultAlmanacService(
                     val maxValue: Int,
                     val energy: Int,
                     val duration: Int,
+                    val target: Int,
                     val description: String,
                 )
                 val dbSpells = mutableMapOf<Int, DbSpellMeta>()
@@ -691,6 +693,7 @@ class DefaultAlmanacService(
                                COALESCE(max_value, 0) AS max_value,
                                COALESCE(energy, 0) AS energy,
                                COALESCE(duration, 0) AS duration,
+                               COALESCE(target, -1) AS target,
                                COALESCE(description, '') AS description
                         FROM content.spells
                         """.trimIndent(),
@@ -710,6 +713,7 @@ class DefaultAlmanacService(
                                         maxValue = rs.getInt("max_value"),
                                         energy = rs.getInt("energy"),
                                         duration = rs.getInt("duration"),
+                                        target = rs.getInt("target"),
                                         description = rs.getString("description")?.trim().orEmpty(),
                                     )
                                 }
@@ -743,6 +747,7 @@ class DefaultAlmanacService(
                     if (minV != 0 || maxV != 0) stats += "Power $minV..$maxV"
                     if (dur > 0) stats += "Dur $dur"
                     val abilities = formatSpellAbilities(spellId, minV, maxV)
+                    val targetLabel = formatSpellTargetLabel(db?.target, cat?.targetType)
                     val desc = db?.description?.takeIf { it.isNotBlank() }
                         ?: cat?.castMessage?.takeIf { it.isNotBlank() }
                         ?: ""
@@ -751,6 +756,10 @@ class DefaultAlmanacService(
                         if (stats.isNotEmpty()) {
                             append('\n')
                             append(stats.joinToString(" • "))
+                        }
+                        if (targetLabel != null) {
+                            append("\nTarget: ")
+                            append(targetLabel)
                         }
                         if (abilities.isNotEmpty()) {
                             append("\nEffects: ")
@@ -979,6 +988,25 @@ class DefaultAlmanacService(
         }.onFailure { ex ->
             logger.warn("Failed to load content.monsters for Almanac", ex)
         }.getOrDefault(emptyList())
+    }
+
+    private fun formatSpellTargetLabel(dbTarget: Int?, catTarget: SpellTargetType?): String? = when (dbTarget) {
+        0 -> "Single Target"
+        1 -> "Self Only"
+        2 -> "Single Target (Self/Ally)"
+        4 -> "Single Monster"
+        6 -> "Room / Area"
+        7 -> "Item"
+        8 -> "Single Target Attack"
+        12 -> "Room Attack (AoE)"
+        13 -> "Room / Party Buff"
+        else -> when (catTarget) {
+            SpellTargetType.SELF -> "Self Only"
+            SpellTargetType.BENEFICIAL_SINGLE -> "Single Target (Beneficial)"
+            SpellTargetType.OFFENSIVE_SINGLE -> "Single Target Attack"
+            SpellTargetType.OFFENSIVE_ROOM_AOE -> "Room Attack (AoE)"
+            null -> null
+        }
     }
 
     private fun computeRoomRecommendedLevel(room: RoomData): Int {

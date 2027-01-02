@@ -39,7 +39,7 @@ public interface IObsidianGlassTheme
     StyleBoxFlat CreateButtonStyle(bool active = false, bool hovered = false, int cornerRadius = -1);
 
     /// <summary>Creates a connected folder-style tab StyleBoxFlat (flat bottom, top accent when active).</summary>
-    StyleBoxFlat CreateTabStyle(bool active = false, bool hovered = false);
+    StyleBoxFlat CreateTabStyle(bool active = false, bool hovered = false, bool isUpperRow = false);
 
     /// <summary>Creates a floating overlay pill StyleBoxFlat for HUD elements over the 3D world viewport.</summary>
     StyleBoxFlat CreateWorldOverlayPillStyle(int cornerRadius = ObsidianGlassTokens.PillCornerRadiusPx);
@@ -63,7 +63,10 @@ public interface IObsidianGlassTheme
     void StyleButton(Button button, bool primary = false);
 
     /// <summary>Applies connected folder-tab styling to a tab Button.</summary>
-    void StyleTabButton(Button tab, bool active = false);
+    void StyleTabButton(Button tab, bool active = false, bool isUpperRow = false);
+
+    /// <summary>Applies connected content-card styling directly beneath a folder-style tab bar.</summary>
+    void StyleTabContentCard(PanelContainer card, int padH = 10, int padV = 10);
 
     /// <summary>Applies active theme styling to an OptionButton dropdown and its expanded PopupMenu.</summary>
     void StyleOptionButton(OptionButton option);
@@ -210,7 +213,8 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
 
     private readonly List<(PanelContainer Panel, ObsidianSpecularAccent Accent, int CustomCornerRadius)> _floatingPanes = new();
     private readonly List<(Button Button, bool Primary)> _buttons = new();
-    private readonly List<(Button Tab, bool Active)> _tabButtons = new();
+    private readonly List<(Button Tab, bool Active, bool IsUpperRow)> _tabButtons = new();
+    private readonly List<(PanelContainer Card, int PadH, int PadV)> _tabContentCards = new();
     private readonly List<LineEdit> _lineEdits = new();
     private readonly List<OptionButton> _optionButtons = new();
     private readonly List<MenuButton> _menuButtons = new();
@@ -337,12 +341,20 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         };
     }
 
+    private Color ResolveConnectedTabBg()
+    {
+        var baseCol = new Color(_palette.InputBg.R, _palette.InputBg.G, _palette.InputBg.B, 1.0f);
+        var tintCol = new Color(_palette.TabActiveBg.R, _palette.TabActiveBg.G, _palette.TabActiveBg.B, 1.0f);
+        float blend = Math.Clamp(_palette.TabActiveBg.A * 0.45f, 0.08f, 0.35f);
+        return baseCol.Lerp(tintCol, blend);
+    }
+
     /// <inheritdoc />
-    public StyleBoxFlat CreateTabStyle(bool active = false, bool hovered = false)
+    public StyleBoxFlat CreateTabStyle(bool active = false, bool hovered = false, bool isUpperRow = false)
     {
         int r = Math.Max(0, _palette.ControlCornerRadiusPx);
         Color bg = active
-            ? _palette.TabActiveBg
+            ? ResolveConnectedTabBg()
             : (hovered ? _palette.ButtonHoverBg : _palette.TabInactiveBg);
 
         Color border = active
@@ -352,19 +364,43 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         return new StyleBoxFlat
         {
             BgColor = bg,
-            BorderColor = active ? _palette.TabActiveTopAccent : border,
+            BorderColor = border,
             BorderWidthTop = active ? 2 : 1,
             BorderWidthLeft = 1,
             BorderWidthRight = 1,
-            BorderWidthBottom = active ? 0 : 1,
+            BorderWidthBottom = isUpperRow ? 1 : 0,
+            ExpandMarginBottom = active && !isUpperRow ? 2 : 0,
             CornerRadiusTopLeft = r,
             CornerRadiusTopRight = r,
             CornerRadiusBottomLeft = 0,
             CornerRadiusBottomRight = 0,
             ContentMarginLeft = 10,
             ContentMarginRight = 10,
-            ContentMarginTop = active ? 5 : 4,
-            ContentMarginBottom = active ? 6 : 4,
+            ContentMarginTop = isUpperRow ? 6 : (active ? 5 : 4),
+            ContentMarginBottom = isUpperRow ? 5 : (active ? 6 : 4),
+            AntiAliasing = true,
+        };
+    }
+
+    private StyleBoxFlat CreateTabContentCardStyle(int padH, int padV)
+    {
+        int r = Math.Max(0, _palette.ControlCornerRadiusPx);
+        return new StyleBoxFlat
+        {
+            BgColor = ResolveConnectedTabBg(),
+            BorderColor = _palette.TabActiveBorder,
+            BorderWidthTop = 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 0,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = r,
+            CornerRadiusBottomRight = r,
+            ContentMarginLeft = padH,
+            ContentMarginRight = padH,
+            ContentMarginTop = padV,
+            ContentMarginBottom = padV,
             AntiAliasing = true,
         };
     }
@@ -447,10 +483,19 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
     }
 
     /// <inheritdoc />
-    public void StyleTabButton(Button tab, bool active = false)
+    public void StyleTabButton(Button tab, bool active = false, bool isUpperRow = false)
     {
-        ApplyTabButtonStyle(tab, active);
-        TrackTabButton(tab, active);
+        ApplyTabButtonStyle(tab, active, isUpperRow);
+        TrackTabButton(tab, active, isUpperRow);
+    }
+
+    /// <inheritdoc />
+    public void StyleTabContentCard(PanelContainer card, int padH = 10, int padV = 10)
+    {
+        card.AddThemeStyleboxOverride("panel", CreateTabContentCardStyle(padH, padV));
+        int idx = _tabContentCards.FindIndex(c => c.Card == card);
+        if (idx >= 0) _tabContentCards[idx] = (card, padH, padV);
+        else _tabContentCards.Add((card, padH, padV));
     }
 
     /// <inheritdoc />
@@ -529,23 +574,71 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         var btnNormal = CreateButtonStyle(active: false, hovered: false);
         var btnHover = CreateButtonStyle(active: false, hovered: true);
         var btnPressed = CreateButtonStyle(active: true, hovered: true);
+        var btnDisabled = CreateButtonStyle(active: false, hovered: false);
+        btnDisabled.BgColor = new Color(btnDisabled.BgColor.R, btnDisabled.BgColor.G, btnDisabled.BgColor.B, btnDisabled.BgColor.A * 0.55f);
+        var btnFocus = CreateFocusRingStyle(padH: 10, padV: 4);
+
         foreach (string typeName in new[] { "OptionButton", "MenuButton", "Button" })
         {
             theme.SetStylebox("normal", typeName, btnNormal);
             theme.SetStylebox("hover", typeName, btnHover);
             theme.SetStylebox("pressed", typeName, btnPressed);
-            theme.SetStylebox("focus", typeName, btnHover);
+            theme.SetStylebox("hover_pressed", typeName, btnPressed);
+            theme.SetStylebox("disabled", typeName, btnDisabled);
+            theme.SetStylebox("focus", typeName, btnFocus);
             theme.SetColor("font_color", typeName, _palette.TextMain);
             theme.SetColor("font_hover_color", typeName, _palette.IsLightSurface ? _palette.TextMain : _palette.TextOnActive);
             theme.SetColor("font_pressed_color", typeName, _palette.TextOnActive);
+            theme.SetColor("font_hover_pressed_color", typeName, _palette.TextOnActive);
+            theme.SetColor("font_disabled_color", typeName, _palette.TextDim);
+            theme.SetConstant("h_separation", typeName, 6);
         }
+
+        // CheckBox & CheckButton inherit from Button in Godot 4: give them dedicated, uniform
+        // StyleBoxes across every state (normal/hover/pressed/hover_pressed/disabled/focus)
+        // with identical margins so clicking or hovering never shifts text into the icon.
+        var checkIdle = CreateCheckControlStyle(hovered: false);
+        var checkHover = CreateCheckControlStyle(hovered: true);
+        var checkFocus = new StyleBoxEmpty
+        {
+            ContentMarginLeft = 4,
+            ContentMarginRight = 6,
+            ContentMarginTop = 3,
+            ContentMarginBottom = 3,
+        };
+        foreach (string checkType in new[] { "CheckBox", "CheckButton" })
+        {
+            theme.SetStylebox("normal", checkType, checkIdle);
+            theme.SetStylebox("hover", checkType, checkHover);
+            theme.SetStylebox("pressed", checkType, checkIdle);
+            theme.SetStylebox("hover_pressed", checkType, checkHover);
+            theme.SetStylebox("disabled", checkType, checkIdle);
+            theme.SetStylebox("focus", checkType, checkFocus);
+            theme.SetColor("font_color", checkType, _palette.TextMain);
+            theme.SetColor("font_hover_color", checkType, _palette.TextMain);
+            theme.SetColor("font_pressed_color", checkType, _palette.TextMain);
+            theme.SetColor("font_hover_pressed_color", checkType, _palette.TextMain);
+            theme.SetColor("font_focus_color", checkType, _palette.TextMain);
+            theme.SetColor("font_disabled_color", checkType, _palette.TextDim);
+            theme.SetConstant("h_separation", checkType, 6);
+        }
+
+        // Consistent LineEdit styling globally (covers standalone LineEdits and SpinBox inner LineEdits)
+        var lineNormal = CreateInsetCardStyle(focused: false, padH: 10, padV: 5);
+        var lineReadOnly = CreateInsetCardStyle(focused: false, padH: 10, padV: 5);
+        lineReadOnly.BgColor = new Color(lineReadOnly.BgColor.R, lineReadOnly.BgColor.G, lineReadOnly.BgColor.B, lineReadOnly.BgColor.A * 0.65f);
+        var lineFocus = CreateFocusRingStyle(padH: 10, padV: 5);
+        theme.SetStylebox("normal", "LineEdit", lineNormal);
+        theme.SetStylebox("read_only", "LineEdit", lineReadOnly);
+        theme.SetStylebox("focus", "LineEdit", lineFocus);
+        theme.SetColor("font_color", "LineEdit", _palette.TextMain);
+        theme.SetColor("font_placeholder_color", "LineEdit", _palette.TextDim);
+        theme.SetColor("font_uneditable_color", "LineEdit", _palette.TextDim);
+        theme.SetColor("caret_color", "LineEdit", _palette.AccentPrimary);
 
         theme.SetColor("font_color", "Label", _palette.TextMain);
         theme.SetColor("default_color", "RichTextLabel", _palette.TextMain);
         theme.SetStylebox("focus", "RichTextLabel", new StyleBoxEmpty());
-        theme.SetColor("font_color", "CheckBox", _palette.TextMain);
-        theme.SetColor("font_hover_color", "CheckBox", _palette.TextMain);
-        theme.SetColor("font_pressed_color", "CheckBox", _palette.AccentPrimary);
 
         // Opaque themed hover tooltips (TooltipPanel + TooltipLabel)
         var tooltipPanel = new StyleBoxFlat
@@ -699,9 +792,15 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         }
 
         _tabButtons.RemoveAll(t => !GodotObject.IsInstanceValid(t.Tab));
-        foreach (var (tab, active) in _tabButtons)
+        foreach (var (tab, active, isUpperRow) in _tabButtons)
         {
-            ApplyTabButtonStyle(tab, active);
+            ApplyTabButtonStyle(tab, active, isUpperRow);
+        }
+
+        _tabContentCards.RemoveAll(c => !GodotObject.IsInstanceValid(c.Card));
+        foreach (var (card, padH, padV) in _tabContentCards)
+        {
+            card.AddThemeStyleboxOverride("panel", CreateTabContentCardStyle(padH, padV));
         }
 
         _lineEdits.RemoveAll(le => !GodotObject.IsInstanceValid(le));
@@ -788,32 +887,53 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
 
     private void ApplyLineEditStyle(LineEdit input)
     {
-        input.AddThemeStyleboxOverride("normal", CreateInsetCardStyle(focused: false, padH: 10, padV: 5));
-        input.AddThemeStyleboxOverride("focus", CreateInsetCardStyle(focused: true, padH: 10, padV: 5));
+        var normal = CreateInsetCardStyle(focused: false, padH: 10, padV: 5);
+        var readOnly = CreateInsetCardStyle(focused: false, padH: 10, padV: 5);
+        readOnly.BgColor = new Color(readOnly.BgColor.R, readOnly.BgColor.G, readOnly.BgColor.B, readOnly.BgColor.A * 0.65f);
+        input.AddThemeStyleboxOverride("normal", normal);
+        input.AddThemeStyleboxOverride("read_only", readOnly);
+        input.AddThemeStyleboxOverride("focus", CreateFocusRingStyle(padH: 10, padV: 5));
         input.AddThemeColorOverride("font_color", _palette.TextMain);
         input.AddThemeColorOverride("font_placeholder_color", _palette.TextDim);
+        input.AddThemeColorOverride("font_uneditable_color", _palette.TextDim);
         input.AddThemeColorOverride("caret_color", _palette.AccentPrimary);
     }
 
     private void ApplyButtonStyle(Button button, bool primary)
     {
-        button.AddThemeStyleboxOverride("normal", CreateButtonStyle(active: primary, hovered: false));
-        button.AddThemeStyleboxOverride("hover", CreateButtonStyle(active: primary, hovered: true));
-        button.AddThemeStyleboxOverride("pressed", CreateButtonStyle(active: true, hovered: true));
-        button.AddThemeStyleboxOverride("focus", CreateButtonStyle(active: primary, hovered: true));
+        var normal = CreateButtonStyle(active: primary, hovered: false);
+        var hover = CreateButtonStyle(active: primary, hovered: true);
+        var pressed = CreateButtonStyle(active: true, hovered: true);
+        var disabled = CreateButtonStyle(active: primary, hovered: false);
+        disabled.BgColor = new Color(disabled.BgColor.R, disabled.BgColor.G, disabled.BgColor.B, disabled.BgColor.A * 0.55f);
+
+        button.AddThemeStyleboxOverride("normal", normal);
+        button.AddThemeStyleboxOverride("hover", hover);
+        button.AddThemeStyleboxOverride("pressed", pressed);
+        button.AddThemeStyleboxOverride("hover_pressed", pressed);
+        button.AddThemeStyleboxOverride("disabled", disabled);
+        button.AddThemeStyleboxOverride("focus", CreateFocusRingStyle(padH: 10, padV: 4));
+
         Color normalFg = primary && !_palette.IsLightSurface ? _palette.TextOnActive : _palette.TextMain;
         Color hoverFg = _palette.IsLightSurface ? _palette.TextMain : _palette.TextOnActive;
         button.AddThemeColorOverride("font_color", normalFg);
         button.AddThemeColorOverride("font_hover_color", hoverFg);
         button.AddThemeColorOverride("font_pressed_color", _palette.TextOnActive);
+        button.AddThemeColorOverride("font_hover_pressed_color", _palette.TextOnActive);
+        button.AddThemeColorOverride("font_disabled_color", _palette.TextDim);
+        button.AddThemeConstantOverride("h_separation", 6);
     }
 
-    private void ApplyTabButtonStyle(Button tab, bool active)
+    private void ApplyTabButtonStyle(Button tab, bool active, bool isUpperRow = false)
     {
-        tab.AddThemeStyleboxOverride("normal", CreateTabStyle(active: active, hovered: false));
-        tab.AddThemeStyleboxOverride("hover", CreateTabStyle(active: active, hovered: true));
-        tab.AddThemeStyleboxOverride("pressed", CreateTabStyle(active: true, hovered: true));
-        tab.AddThemeStyleboxOverride("focus", CreateTabStyle(active: active, hovered: true));
+        var normal = CreateTabStyle(active: active, hovered: false, isUpperRow: isUpperRow);
+        var hover = CreateTabStyle(active: active, hovered: true, isUpperRow: isUpperRow);
+        var pressed = CreateTabStyle(active: true, hovered: true, isUpperRow: isUpperRow);
+        tab.AddThemeStyleboxOverride("normal", normal);
+        tab.AddThemeStyleboxOverride("hover", hover);
+        tab.AddThemeStyleboxOverride("pressed", pressed);
+        tab.AddThemeStyleboxOverride("hover_pressed", pressed);
+        tab.AddThemeStyleboxOverride("focus", new StyleBoxEmpty());
         Color fg = active
             ? (_palette.IsLightSurface ? _palette.TextMain : _palette.TextOnActive)
             : _palette.TextDim;
@@ -821,6 +941,58 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         tab.AddThemeColorOverride("font_color", fg);
         tab.AddThemeColorOverride("font_hover_color", hoverFg);
         tab.AddThemeColorOverride("font_pressed_color", hoverFg);
+        tab.AddThemeColorOverride("font_hover_pressed_color", hoverFg);
+    }
+
+    private StyleBoxFlat CreateCheckControlStyle(bool hovered)
+    {
+        int r = Math.Min(6, _palette.ControlCornerRadiusPx);
+        Color bg = hovered
+            ? new Color(_palette.ButtonHoverBg.R, _palette.ButtonHoverBg.G, _palette.ButtonHoverBg.B, MathF.Min(0.35f, _palette.ButtonHoverBg.A))
+            : new Color(0f, 0f, 0f, 0f);
+        return new StyleBoxFlat
+        {
+            BgColor = bg,
+            DrawCenter = hovered,
+            BorderColor = new Color(0f, 0f, 0f, 0f),
+            BorderWidthTop = 0,
+            BorderWidthBottom = 0,
+            BorderWidthLeft = 0,
+            BorderWidthRight = 0,
+            CornerRadiusTopLeft = r,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = r,
+            CornerRadiusBottomRight = r,
+            ContentMarginLeft = 4,
+            ContentMarginRight = 6,
+            ContentMarginTop = 3,
+            ContentMarginBottom = 3,
+            AntiAliasing = true,
+        };
+    }
+
+    private StyleBoxFlat CreateFocusRingStyle(int padH, int padV)
+    {
+        int r = _palette.ControlCornerRadiusPx;
+        return new StyleBoxFlat
+        {
+            DrawCenter = false,
+            BgColor = new Color(0f, 0f, 0f, 0f),
+            BorderColor = _palette.TabActiveBorder,
+            BorderWidthTop = 1,
+            BorderWidthBottom = 1,
+            BorderWidthLeft = 1,
+            BorderWidthRight = 1,
+            CornerRadiusTopLeft = r,
+            CornerRadiusTopRight = r,
+            CornerRadiusBottomLeft = r,
+            CornerRadiusBottomRight = r,
+            ContentMarginLeft = padH,
+            ContentMarginRight = padH,
+            ContentMarginTop = padV,
+            ContentMarginBottom = padV,
+            AntiAliasing = true,
+        };
     }
 
     private void ApplyPopupMenuStyle(PopupMenu popup)
@@ -875,11 +1047,11 @@ public sealed class ObsidianGlassStyleFactory : IObsidianGlassTheme
         else _buttons.Add((button, primary));
     }
 
-    private void TrackTabButton(Button tab, bool active)
+    private void TrackTabButton(Button tab, bool active, bool isUpperRow)
     {
         int idx = _tabButtons.FindIndex(t => t.Tab == tab);
-        if (idx >= 0) _tabButtons[idx] = (tab, active);
-        else _tabButtons.Add((tab, active));
+        if (idx >= 0) _tabButtons[idx] = (tab, active, isUpperRow);
+        else _tabButtons.Add((tab, active, isUpperRow));
     }
 
     private StyleBoxFlat CreatePopupPanelStyle() => new()

@@ -1452,34 +1452,48 @@ class CommandService(
         }
         val statKey = tokens[0].lowercase()
         val amount = tokens[1].toIntOrNull() ?: 0
-        if (amount <= 0 || amount > player.characterPoints) {
+        if (amount <= 0) {
             terminal.sendLineToSession(player.sessionId, "Invalid amount (you have ${player.characterPoints} CP available).", MudColorRole.COMBAT_HIT, "system")
             return
         }
         val cur = player.baseStats
+        val min = player.race.minStats
         val max = player.race.maxStats
-        val updated: PrimaryStats = when (statKey) {
-            "str", "strength" -> cur.copy(strength = (cur.strength + amount).coerceAtMost(max.strength))
-            "int", "intellect" -> cur.copy(intellect = (cur.intellect + amount).coerceAtMost(max.intellect))
-            "wil", "wis", "willpower" -> cur.copy(willpower = (cur.willpower + amount).coerceAtMost(max.willpower))
-            "agi", "agility" -> cur.copy(agility = (cur.agility + amount).coerceAtMost(max.agility))
-            "hlt", "hea", "health" -> cur.copy(health = (cur.health + amount).coerceAtMost(max.health))
-            "chm", "charm" -> cur.copy(charm = (cur.charm + amount).coerceAtMost(max.charm))
+        val curVal: Int
+        val minVal: Int
+        val maxVal: Int
+        val applyFn: (Int) -> PrimaryStats
+        when (statKey) {
+            "str", "strength" -> { curVal = cur.strength; minVal = min.strength; maxVal = max.strength; applyFn = { cur.copy(strength = it) } }
+            "int", "intellect" -> { curVal = cur.intellect; minVal = min.intellect; maxVal = max.intellect; applyFn = { cur.copy(intellect = it) } }
+            "wil", "wis", "willpower" -> { curVal = cur.willpower; minVal = min.willpower; maxVal = max.willpower; applyFn = { cur.copy(willpower = it) } }
+            "agi", "agility" -> { curVal = cur.agility; minVal = min.agility; maxVal = max.agility; applyFn = { cur.copy(agility = it) } }
+            "hlt", "hea", "health" -> { curVal = cur.health; minVal = min.health; maxVal = max.health; applyFn = { cur.copy(health = it) } }
+            "chm", "charm" -> { curVal = cur.charm; minVal = min.charm; maxVal = max.charm; applyFn = { cur.copy(charm = it) } }
             else -> {
                 terminal.sendLineToSession(player.sessionId, "Unknown stat '$statKey'. Use str, int, wil, agi, hlt, or chm.", MudColorRole.COMBAT_HIT, "system")
                 return
             }
         }
-        val spent = (updated.strength - cur.strength) + (updated.intellect - cur.intellect) +
-            (updated.willpower - cur.willpower) + (updated.agility - cur.agility) +
-            (updated.health - cur.health) + (updated.charm - cur.charm)
-        if (spent <= 0) {
+        val actualGain = (curVal + amount).coerceAtMost(maxVal) - curVal
+        if (actualGain <= 0) {
             terminal.sendLineToSession(player.sessionId, "That stat is already at your racial maximum!", MudColorRole.DEFAULT, "system")
             return
         }
-        player.baseStats = updated
-        player.characterPoints -= spent
-        terminal.sendLineToSession(player.sessionId, "Allocated +$spent to ${statKey.uppercase()}. (${player.characterPoints} CP remaining)", MudColorRole.COMBAT_GOOD, "system")
+        val cpCost = com.mudreimagined.features.character.DefaultCharacterService.calculateStatIncrementCpCost(curVal, minVal, actualGain)
+        if (cpCost > player.characterPoints) {
+            val nextCost = com.mudreimagined.features.character.DefaultCharacterService.calculateStatIncrementCpCost(curVal, minVal, 1)
+            terminal.sendLineToSession(
+                player.sessionId,
+                "Raising ${statKey.uppercase()} by +$actualGain costs $cpCost CP (next point costs $nextCost CP), but you only have ${player.characterPoints} CP available.",
+                MudColorRole.COMBAT_HIT,
+                "system",
+            )
+            return
+        }
+        player.baseStats = applyFn(curVal + actualGain)
+        player.characterPoints -= cpCost
+        terminal.sendLineToSession(player.sessionId, "Allocated +$actualGain to ${statKey.uppercase()} for $cpCost CP. (${player.characterPoints} CP remaining)", MudColorRole.COMBAT_GOOD, "system")
         characterService.publishState(player)
     }
 

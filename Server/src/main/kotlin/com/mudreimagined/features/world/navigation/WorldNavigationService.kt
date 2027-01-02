@@ -352,6 +352,8 @@ class DefaultWorldNavigationService(
                                                 ),
                                             )
                                             isHidden = false
+                                            weaponType = item.template.resolvedWeaponType()
+                                            armorType = item.template.resolvedArmorType()
                                         }
                                     },
                                 )
@@ -385,6 +387,8 @@ class DefaultWorldNavigationService(
                                                 ),
                                             )
                                             isHidden = true
+                                            weaponType = item.template.resolvedWeaponType()
+                                            armorType = item.template.resolvedArmorType()
                                         }
                                     },
                                 )

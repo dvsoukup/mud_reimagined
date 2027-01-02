@@ -117,6 +117,8 @@ data class ClassDefinition(
     val isMartialArtist: Boolean = false,
     val levelTitles: List<String>,
     val starterItemIds: List<Int>,
+    val maxArmorType: Int = 9,
+    val weaponTypeCode: Int = 8,
 )
 
 /**

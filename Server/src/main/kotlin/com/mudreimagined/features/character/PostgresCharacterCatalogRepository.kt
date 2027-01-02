@@ -101,7 +101,7 @@ class PostgresCharacterCatalogRepository(
 
                         result[id] = RaceDefinition(
                             id = id,
-                            name = rs.getString("name") ?: "Race $id",
+                            name = rs.getString("name")?.trim()?.ifEmpty { null } ?: "Race $id",
                             minStats = PrimaryStats(
                                 strength = bounds["strength"]?.first ?: 40,
                                 intellect = bounds["intellect"]?.first ?: 40,
@@ -151,7 +151,7 @@ class PostgresCharacterCatalogRepository(
 
             conn.prepareStatement(
                 """
-                SELECT id, name, min_hp, max_hp, exp_percent, magic_type, magic_level, combat
+                SELECT id, name, min_hp, max_hp, exp_percent, magic_type, magic_level, weapon, armour, combat
                 FROM content.character_classes
                 ORDER BY id
                 """.trimIndent()
@@ -159,7 +159,7 @@ class PostgresCharacterCatalogRepository(
                 stmt.executeQuery().use { rs ->
                     while (rs.next()) {
                         val id = rs.getInt("id")
-                        val name = rs.getString("name") ?: "Class $id"
+                        val name = rs.getString("name")?.trim()?.ifEmpty { null } ?: "Class $id"
                         val minHp = rs.getInt("min_hp")
                         val maxHp = rs.getInt("max_hp")
                         val abilities = abilitiesByClass[id].orEmpty()
@@ -177,6 +177,8 @@ class PostgresCharacterCatalogRepository(
                             isMartialArtist = abilities.any { it.first == ABILITY_MARTIAL_ARTS },
                             levelTitles = listOf(name),
                             starterItemIds = emptyList(),
+                            maxArmorType = rs.getInt("armour").coerceAtLeast(0),
+                            weaponTypeCode = rs.getInt("weapon").coerceAtLeast(0),
                         )
                     }
                 }

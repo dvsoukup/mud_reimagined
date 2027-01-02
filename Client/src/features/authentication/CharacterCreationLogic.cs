@@ -703,16 +703,56 @@ public sealed class CharacterCreationLogic
     }
 
     /// <summary>
-    /// Computes how many creation CP points have been allocated above <paramref name="race"/>'s minimums.
+    /// Computes the CP cost for a single point above racial base (<paramref name="pointNumber"/> is 1-based).
+    /// Points 1–10 cost 1 CP each, 11–20 cost 2 CP each, 21–30 cost 3 CP each, etc.
+    /// </summary>
+    public static int GetPointCpCost(int pointNumber) => pointNumber <= 0 ? 0 : ((pointNumber - 1) / 10) + 1;
+
+    /// <summary>
+    /// Computes total CP spent to raise a single stat from <paramref name="raceMin"/> to <paramref name="statValue"/>
+    /// using progressive 10-point tiers (+1 CP per point every 10 points above racial base).
+    /// </summary>
+    public static int CalculateStatCpCost(int statValue, int raceMin)
+    {
+        int pointsAboveBase = statValue - raceMin;
+        if (pointsAboveBase <= 0)
+        {
+            return 0;
+        }
+
+        int total = 0;
+        for (int i = 1; i <= pointsAboveBase; i++)
+        {
+            total += GetPointCpCost(i);
+        }
+        return total;
+    }
+
+    /// <summary>
+    /// Computes the incremental CP cost to raise a stat from <paramref name="currentValue"/>
+    /// by <paramref name="step"/> points above <paramref name="raceMin"/>.
+    /// </summary>
+    public static int CalculateStatIncrementCpCost(int currentValue, int raceMin, int step = DefaultStatStep)
+    {
+        if (step <= 0)
+        {
+            return 0;
+        }
+        return CalculateStatCpCost(currentValue + step, raceMin) - CalculateStatCpCost(currentValue, raceMin);
+    }
+
+    /// <summary>
+    /// Computes how many creation CP points have been allocated above <paramref name="race"/>'s minimums
+    /// using progressive 10-point cost tiers.
     /// </summary>
     public int CalculateSpentCp(PlayableRaceDefinition race, PrimaryStatAllocation stats)
     {
-        return (stats.Strength - race.MinStats.Strength)
-            + (stats.Intellect - race.MinStats.Intellect)
-            + (stats.Willpower - race.MinStats.Willpower)
-            + (stats.Agility - race.MinStats.Agility)
-            + (stats.Health - race.MinStats.Health)
-            + (stats.Charm - race.MinStats.Charm);
+        return CalculateStatCpCost(stats.Strength, race.MinStats.Strength)
+            + CalculateStatCpCost(stats.Intellect, race.MinStats.Intellect)
+            + CalculateStatCpCost(stats.Willpower, race.MinStats.Willpower)
+            + CalculateStatCpCost(stats.Agility, race.MinStats.Agility)
+            + CalculateStatCpCost(stats.Health, race.MinStats.Health)
+            + CalculateStatCpCost(stats.Charm, race.MinStats.Charm);
     }
 
     /// <summary>
@@ -735,7 +775,7 @@ public sealed class CharacterCreationLogic
 
     /// <summary>
     /// Attempts to increment a single primary stat by <paramref name="step"/> while respecting
-    /// racial maximum bounds and remaining creation CP budget.
+    /// racial maximum bounds and progressive tiered creation CP budget.
     /// </summary>
     public bool TryIncrementStat(
         int raceId,
@@ -758,9 +798,11 @@ public sealed class CharacterCreationLogic
 
         int remainingCp = CalculateRemainingCp(race, current);
         int currentValue = current.Get(stat);
+        int minValue = race.MinStats.Get(stat);
         int maxValue = race.MaxStats.Get(stat);
+        int cost = CalculateStatIncrementCpCost(currentValue, minValue, step);
 
-        if (remainingCp < step || currentValue + step > maxValue)
+        if (remainingCp < cost || currentValue + step > maxValue)
         {
             return false;
         }
@@ -819,12 +861,17 @@ public sealed class CharacterCreationLogic
 
         while (remaining > 0)
         {
-            var eligible = new List<PrimaryStatKind>(AllStats.Count);
+            var eligible = new List<(PrimaryStatKind Stat, int Cost)>(AllStats.Count);
             foreach (var stat in AllStats)
             {
-                if (current.Get(stat) < race.MaxStats.Get(stat))
+                int curVal = current.Get(stat);
+                if (curVal < race.MaxStats.Get(stat))
                 {
-                    eligible.Add(stat);
+                    int nextCost = CalculateStatIncrementCpCost(curVal, race.MinStats.Get(stat), 1);
+                    if (nextCost <= remaining)
+                    {
+                        eligible.Add((stat, nextCost));
+                    }
                 }
             }
 
@@ -833,9 +880,9 @@ public sealed class CharacterCreationLogic
                 break;
             }
 
-            var chosen = eligible[random.Next(eligible.Count)];
+            var (chosen, cost) = eligible[random.Next(eligible.Count)];
             current = current.With(chosen, current.Get(chosen) + 1);
-            remaining--;
+            remaining -= cost;
         }
 
         return current;

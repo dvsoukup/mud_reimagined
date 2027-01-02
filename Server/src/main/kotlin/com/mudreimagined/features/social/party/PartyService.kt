@@ -426,6 +426,17 @@ class DefaultPartyService(
                 rank = member.rank.name
                 isLeader = member.sessionId == party.leaderSessionId
                 roomId = liveChar?.roomId ?: ""
+                inCombat = liveChar?.inCombat ?: false
+                combatTargetName = liveChar?.combatTargetName ?: ""
+                combatTargetInstanceId = liveChar?.combatTargetInstanceId ?: ""
+                isPoisoned = (liveChar?.poisonLevel ?: 0) > 0
+                isUnconscious = liveChar?.isUnconscious ?: false
+                activeBuffNames.addAll(
+                    liveChar?.activeSpells
+                        ?.filter { it.beneficial }
+                        ?.map { it.name }
+                        ?: emptyList(),
+                )
             }
         }
     }

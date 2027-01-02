@@ -1,5 +1,6 @@
 using Godot;
 using MudReimagined.Features.UI;
+using MudReimagined.Features.World.Diorama;
 using MudReimagined.Protocol;
 
 namespace MudReimagined.Features.Hub;
@@ -27,7 +28,7 @@ public partial class GlobalMenuHub : Control
 
     private Control? _anchorButton;
     private PanelContainer _drawerPanel = null!;
-    private HFlowContainer _tabBar = null!;
+    private ConnectedTabBar _tabBar = null!;
     private Control _tabContentHost = null!;
     private string? _activeTabId;
     private bool _isExpanded;
@@ -76,10 +77,11 @@ public partial class GlobalMenuHub : Control
         IObsidianGlassTheme theme,
         AlmanacHubTab? atlasTab = null,
         GlobalUiHubTab? uiTab = null,
-        CommandsHubTab? commandsTab = null)
+        CommandsHubTab? commandsTab = null,
+        IArtAssetRegistry? art = null)
     {
         _theme = theme;
-        AtlasTab = atlasTab ?? new AlmanacHubTab(theme);
+        AtlasTab = atlasTab ?? new AlmanacHubTab(theme, art);
         UiTab = uiTab ?? new GlobalUiHubTab(theme);
         CommandsTab = commandsTab ?? new CommandsHubTab(theme);
 
@@ -145,10 +147,10 @@ public partial class GlobalMenuHub : Control
         {
             bool active = string.Equals(tab.TabId, _activeTabId, StringComparison.OrdinalIgnoreCase);
             tab.View.Visible = active;
-            if (_tabButtons.TryGetValue(tab.TabId, out var btn))
-            {
-                _theme.StyleTabButton(btn, active: active);
-            }
+        }
+        if (_uiBuilt)
+        {
+            _tabBar.SetActiveTab(_activeTabId);
         }
 
         target.OnTabActivated();
@@ -230,16 +232,30 @@ public partial class GlobalMenuHub : Control
         headerRow.AddChild(closeBtn);
         rootVBox.AddChild(headerRow);
 
-        _tabBar = new HFlowContainer
+        var tabGroup = new VBoxContainer
+        {
+            Name = "GlobalHubTabGroup",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+        };
+        tabGroup.AddThemeConstantOverride("separation", 0);
+        rootVBox.AddChild(tabGroup);
+
+        _tabBar = new ConnectedTabBar(_theme)
         {
             Name = "GlobalHubTabBar",
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        _tabBar.AddThemeConstantOverride("h_separation", TabBarGapPx);
-        _tabBar.AddThemeConstantOverride("v_separation", TabBarGapPx);
-        rootVBox.AddChild(_tabBar);
+        tabGroup.AddChild(_tabBar);
 
-        rootVBox.AddChild(_theme.CreateDivider());
+        var tabContentCard = new PanelContainer
+        {
+            Name = "GlobalHubTabContentCard",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            ZIndex = 0,
+        };
+        _theme.StyleTabContentCard(tabContentCard, padH: 10, padV: 10);
+        tabGroup.AddChild(tabContentCard);
 
         _tabContentHost = new Control
         {
@@ -248,7 +264,7 @@ public partial class GlobalMenuHub : Control
             SizeFlagsVertical = SizeFlags.ExpandFill,
             ClipContents = true,
         };
-        rootVBox.AddChild(_tabContentHost);
+        tabContentCard.AddChild(_tabContentHost);
 
         // Bottom-left and bottom-right resize grips (top-right anchored drawer is naturally dragged left/down)
         var footerRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -406,16 +422,14 @@ public partial class GlobalMenuHub : Control
         _drawerPanel.Size = new Vector2(newW, newH);
         _preferredSize = _drawerPanel.Size;
         _hasCustomSize = true;
+        _tabBar.QueueRelayout();
     }
 
     private void RebuildTabBarAndViews()
     {
         if (!_uiBuilt) return;
 
-        foreach (Node child in _tabBar.GetChildren())
-        {
-            child.QueueFree();
-        }
+        _tabBar.ClearTabs();
         _tabButtons.Clear();
 
         foreach (var tab in _tabs)
@@ -426,12 +440,12 @@ public partial class GlobalMenuHub : Control
                     ? tab.DisplayTitle
                     : $"{tab.IconGlyph} {tab.DisplayTitle}",
                 CustomMinimumSize = new Vector2(0, 28),
+                FocusMode = FocusModeEnum.None,
             };
             btn.AddThemeFontSizeOverride("font_size", 12);
-            _theme.StyleTabButton(btn, active: string.Equals(tab.TabId, _activeTabId, StringComparison.OrdinalIgnoreCase));
             string capturedId = tab.TabId;
             btn.Pressed += () => SelectTab(capturedId);
-            _tabBar.AddChild(btn);
+            _tabBar.AddTabButton(tab.TabId, btn);
             _tabButtons[tab.TabId] = btn;
 
             if (tab.View.GetParent() != _tabContentHost)
@@ -441,6 +455,11 @@ public partial class GlobalMenuHub : Control
                 tab.View.Visible = string.Equals(tab.TabId, _activeTabId, StringComparison.OrdinalIgnoreCase);
                 _tabContentHost.AddChild(tab.View);
             }
+        }
+
+        if (!string.IsNullOrEmpty(_activeTabId))
+        {
+            _tabBar.SetActiveTab(_activeTabId);
         }
     }
 

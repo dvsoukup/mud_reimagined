@@ -66,6 +66,8 @@ message GroundItemProto {
   int32 str_req = 17;
   repeated string requirements = 18;
   bool is_hidden = 19;
+  string weapon_type = 20;
+  string armor_type = 21;
 }
 
 message RoomNodeProto {

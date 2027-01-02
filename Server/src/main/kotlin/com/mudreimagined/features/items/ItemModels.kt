@@ -171,7 +171,47 @@ data class ItemTemplate(
     val allowedClassIds: Set<Int> = emptySet(),
     val allowedRaceIds: Set<Int> = emptySet(),
     val containerCapacityWeight: Int = 0,
-)
+    val weaponType: String = "",
+    val armorTypeLabel: String = "",
+) {
+    /**
+     * Returns the human-readable weapon type label (`"1H Blunt"`, `"2H Blunt"`, `"1H Sharp"`,
+     * `"2H Sharp"`, or `"Projectile"`), falling back to a deterministic mapping from
+     * [itemType], [weaponStyle], and [twoHanded] for in-memory catalog items.
+     */
+    fun resolvedWeaponType(): String {
+        if (weaponType.isNotBlank()) return weaponType
+        if (itemType != ItemType.WEAPON && itemType != ItemType.EDGED) return ""
+        return when (weaponStyle) {
+            WeaponStyle.BOW, WeaponStyle.CROSSBOW -> "2H Sharp"
+            WeaponStyle.THROWN -> "Projectile"
+            WeaponStyle.MACE, WeaponStyle.STAFF -> if (twoHanded) "2H Blunt" else "1H Blunt"
+            WeaponStyle.SWORD, WeaponStyle.DAGGER, WeaponStyle.AXE -> if (twoHanded) "2H Sharp" else "1H Sharp"
+            WeaponStyle.UNARMED -> if (twoHanded) "2H Blunt" else "1H Blunt"
+        }
+    }
+
+    /**
+     * Returns the human-readable armour type label (`"Cloth"`, `"Padded"`, `"Soft Leather"`,
+     * `"Light Leather"`, `"Rigid Leather"`, `"Studded Leather"`, `"Chainmail"`, `"Scalemail"`,
+     * or `"Platemail"`) for armored items (`armorType` 1..9), or `""` for unarmored/non-armor items.
+     */
+    fun resolvedArmorType(): String {
+        if (armorTypeLabel.isNotBlank()) return armorTypeLabel
+        return when (armorType) {
+            1 -> "Cloth"
+            2 -> "Padded"
+            3 -> "Soft Leather"
+            4 -> "Light Leather"
+            5 -> "Rigid Leather"
+            6 -> "Studded Leather"
+            7 -> "Chainmail"
+            8 -> "Scalemail"
+            9 -> "Platemail"
+            else -> ""
+        }
+    }
+}
 
 /**
  * Live runtime instance of an item carried by a player, worn, stored in a container, or resting on the ground.

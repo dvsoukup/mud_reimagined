@@ -131,6 +131,7 @@ public sealed class AutomationProfile
     public AutoRecoverySettings Recovery { get; set; } = new();
     public AutoLootSettings Loot { get; set; } = new();
     public AutoLoopSettings Loop { get; set; } = new();
+    public PartyAutomationSettings Party { get; set; } = new();
 
     /// <summary>Serializes this automation profile to JSON for per-character persistence.</summary>
     public string ToJson() => JsonSerializer.Serialize(this, SerializerOptions);

@@ -153,6 +153,8 @@ public partial class DioramaWorldController : Node3D
     private Vector3 _playerPos = new(0, AvatarGroundY, 0);
     private Vector3 _playerRestPos = new(0, AvatarGroundY, 0);
     private PartyStateEvent? _currentPartyState;
+    private bool _lowManaPartyAnnounced;
+    private string _lastAutoRankPartyId = string.Empty;
     private Vector3 _glideFrom = new(0, AvatarGroundY, 0);
     private Vector3 _glideTo = new(0, AvatarGroundY, 0);
     private float _glideProgress = 1f;
@@ -607,7 +609,12 @@ public partial class DioramaWorldController : Node3D
         _menuHub.MountTopButtonBarInto(_topMenuHost);
         _menuHub.CustomizeUiTab.SetLayoutLocked(_globalUiPrefs.LayoutLocked);
         _menuHub.CommandRequested += OnTerminalCommandSubmitted;
-        _menuHub.AutomationProfileChanged += profile => _automationProfile = profile;
+        _menuHub.AutomationProfileChanged += profile =>
+        {
+            profile.Party = _menuHub.PartyTab.Settings.Clone();
+            _automationProfile = profile;
+        };
+        _menuHub.PartySettingsChanged += OnPartySettingsChanged;
         _menuHub.LogoutRequested += OnLogoutToCharacterSelectRequested;
         _authClient.LeftRealmReceived += OnLeftRealmCompleted;
         _menuHub.ThemeSelected += OnUiThemeSelected;
@@ -664,7 +671,7 @@ public partial class DioramaWorldController : Node3D
         if (!_isChildTab)
         {
             // Top-right account-wide Global Menu Hub (Atlas + UI tab for Character Tabs customization)
-            _globalMenuHub = new GlobalMenuHub(_shellTheme) { Visible = false };
+            _globalMenuHub = new GlobalMenuHub(_shellTheme, art: _art) { Visible = false };
             _shellTheme.RegisterThemedRoot(_globalMenuHub);
             _globalMenuHub.SetAnchorButton(_realmTabBar.GlobalMenuButton);
             _globalMenuHub.UiTab.SetDisplayOptions(_globalUiPrefs.CharacterTabs);
@@ -1552,6 +1559,10 @@ public partial class DioramaWorldController : Node3D
             ? parsed
             : UiThemePreset.ObsidianGlass;
 
+        var partySettings = _uiPrefs.PartyAutomation?.Clone() ?? new PartyAutomationSettings();
+        _automationProfile.Party = partySettings.Clone();
+        _menuHub.ApplyPartySettings(partySettings);
+
         // Per-tab theme is already applied after first load (no-op on subsequent switches);
         // only the lightweight outer shell (stage bg + realm tab bar) syncs on cross-theme switch.
         _uiTheme.SetTheme(targetPreset);
@@ -1562,6 +1573,16 @@ public partial class DioramaWorldController : Node3D
     {
         _uiPrefs.Theme = preset.ToString();
         _shellTheme.SetTheme(preset);
+        if (!string.IsNullOrEmpty(_activeCharacterPrefsKey))
+        {
+            UiPreferencesStore.SaveForCharacter(_activeCharacterPrefsKey, _uiPrefs);
+        }
+    }
+
+    private void OnPartySettingsChanged(PartyAutomationSettings settings)
+    {
+        _automationProfile.Party = settings.Clone();
+        _uiPrefs.PartyAutomation = settings.Clone();
         if (!string.IsNullOrEmpty(_activeCharacterPrefsKey))
         {
             UiPreferencesStore.SaveForCharacter(_activeCharacterPrefsKey, _uiPrefs);
@@ -1810,7 +1831,18 @@ public partial class DioramaWorldController : Node3D
             _terminalPanel.AppendBbcodeLine(msg);
 
         while (_terminalQueue.TryDequeue(out var termEvt))
+        {
             _terminalPanel.AppendTerminalEvent(termEvt);
+            string plainLine = string.Concat(termEvt.Segments.Select(s => s.Text));
+            if (PartyInviteEvaluator.TryExtractInviterName(plainLine, out string inviterName))
+            {
+                string? inviteCmd = PartyInviteEvaluator.EvaluateInvite(inviterName, _automationProfile.Party);
+                if (!string.IsNullOrWhiteSpace(inviteCmd))
+                {
+                    OnTerminalCommandSubmitted(inviteCmd);
+                }
+            }
+        }
 
         while (_charStateQueue.TryDequeue(out var charState))
         {
@@ -1864,6 +1896,36 @@ public partial class DioramaWorldController : Node3D
             _currentPartyState = partyEvt.Members.Count > 0 ? partyEvt : null;
             bool isNowInParty = _currentPartyState is not null && _currentPartyState.Members.Count > 1;
             _statsPanel.ApplyPartyState(partyEvt);
+            _menuHub.ApplyPartyState(partyEvt, _localPlayerName);
+
+            if (!isNowInParty)
+            {
+                _lastAutoRankPartyId = string.Empty;
+                _lowManaPartyAnnounced = false;
+            }
+            else if (_automationProfile.Party.AutoMaintainPreferredRank
+                && _currentPartyState is not null
+                && !string.Equals(_lastAutoRankPartyId, _currentPartyState.PartyId, StringComparison.OrdinalIgnoreCase))
+            {
+                var selfMember = _currentPartyState.Members.FirstOrDefault(m =>
+                    !string.IsNullOrEmpty(_localPlayerName)
+                    && string.Equals(m.Name, _localPlayerName, StringComparison.OrdinalIgnoreCase));
+                if (selfMember is not null && !selfMember.IsLeader)
+                {
+                    var currentRank = PartyRankPositioner.ParseRank(selfMember.Rank);
+                    if (currentRank != _automationProfile.Party.PreferredRank)
+                    {
+                        _lastAutoRankPartyId = _currentPartyState.PartyId;
+                        string desiredRank = PartyRankPositioner.ToProtocolRank(_automationProfile.Party.PreferredRank).ToLowerInvariant();
+                        OnTerminalCommandSubmitted($"party rank {desiredRank}");
+                    }
+                    else
+                    {
+                        _lastAutoRankPartyId = _currentPartyState.PartyId;
+                    }
+                }
+            }
+
             if (wasInParty && !isNowInParty && _currentSnapshot is not null && _currentRoom is not null && _glideProgress >= 1f)
             {
                 _playerRestPos = new Vector3(0, AvatarGroundY, 0);
@@ -1901,9 +1963,25 @@ public partial class DioramaWorldController : Node3D
                 : 100f;
             bool inCombat = _lastCharState?.InCombat ?? false;
 
+            if (_automationProfile.Party.AnnounceLowManaInPartyChat
+                && _currentPartyState is not null && _currentPartyState.Members.Count > 1
+                && _lastCharState is not null && _lastCharState.MaxMana > 0)
+            {
+                double manaPct = (_lastCharState.CurrentMana * 100.0) / _lastCharState.MaxMana;
+                if (manaPct <= _automationProfile.Party.LowManaAnnounceThresholdPercent && !_lowManaPartyAnnounced)
+                {
+                    _lowManaPartyAnnounced = true;
+                    OnTerminalCommandSubmitted($"party say Low mana ({manaPct:0}% - {_lastCharState.CurrentMana}/{_lastCharState.MaxMana})!");
+                }
+                else if (manaPct > _automationProfile.Party.LowManaAnnounceThresholdPercent + 10)
+                {
+                    _lowManaPartyAnnounced = false;
+                }
+            }
+
             if (_automationProfile.MasterEnabled && _lastCharState is not null)
             {
-                var snap = AutomationSnapshot.FromProto(_lastCharState, _currentRoom);
+                var snap = AutomationSnapshot.FromProto(_lastCharState, _currentRoom, _automationProfile, _currentPartyState);
                 var decision = _automationEngine.EvaluateTick(snap, _automationProfile);
                 _menuHub.ApplyAutomationDecision(decision);
                 if (!string.IsNullOrWhiteSpace(decision.Command))

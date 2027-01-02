@@ -157,6 +157,8 @@ public static class ItemStackingHelper
             RemainingUses = ground.RemainingUses,
             MaxUses = ground.MaxUses,
             IsLit = ground.IsLit,
+            WeaponType = ground.WeaponType,
+            ArmorType = ground.ArmorType,
         };
         proto.Requirements.AddRange(ground.Requirements);
         return proto;

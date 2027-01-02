@@ -37,6 +37,12 @@ public partial class DynamicCharacterAvatarControl : Control
     private float _animTime;
     private TextureRect? _daisRect;
 
+    /// <summary>
+    /// When <c>false</c> (default), the avatar stands directly on the backdrop's grounded sanctuary
+    /// floor pedestal inside the descending beam of light rather than drawing a separate floating dais.
+    /// </summary>
+    public bool ShowFloatingDais { get; set; } = false;
+
     public DynamicCharacterAvatarControl()
     {
         CustomMinimumSize = new Vector2(260, 340);
@@ -47,7 +53,7 @@ public partial class DynamicCharacterAvatarControl : Control
 
     public override void _Ready()
     {
-        if (PainterlyAuthTheme.RunicDaisTexture is not null)
+        if (ShowFloatingDais && PainterlyAuthTheme.RunicDaisTexture is not null)
         {
             _daisRect = new TextureRect
             {
