@@ -11,6 +11,7 @@
 | **Server** | Kotlin (Ktor + Gradle Kotlin DSL + Koin DI) |
 | **Client** | Godot 4 (C# / .NET) — downloadable native desktop client (`.exe` for Windows, `.dmg` for macOS) |
 | **3D Assets** | Blender (`.blend` / `.glb` / `.gltf`) |
+| **2D Painterly Art** | Local ComfyUI (`C:\tools\ComfyUI`, AMD ROCm / CUDA) + `DreamShaperXL_Turbo_v2_1.safetensors` via `tools/generate_item_art.py` (free, unlimited local generation) |
 | **Real-Time Transport** | WebSockets (`wss://` / `ws://`) + HTTP/REST where appropriate |
 | **Wire Serialization** | Protocol Buffers (Protobuf) — shared `.proto` schemas generating Kotlin & C# classes |
 | **Database** | PostgreSQL (`mud_reimagined_test` for all development; `mud_reimagined_prod` for production) |
@@ -173,3 +174,14 @@ Because the game will eventually support a large and growing set of events, the 
   - When a player performs an action in the game client, the client publishes an event/command over the socket.
   - On the server, the socket transport layer routes the incoming message to the appropriate feature's **Service**, which validates/executes the action, persists changes via its **Repository**, and emits resulting domain events onto the Message Bus for all relevant subscribers.
 - **Decoupled Feature Handlers:** Features register their own event handlers/subscribers with the bus via DI, keeping the core bus agnostic to individual game mechanics.
+
+---
+
+## 9. 2D Painterly Art Generation Pipeline (Local ComfyUI)
+
+Always prefer the **free local ComfyUI GPU pipeline** over quota-capped cloud image generators when generating painterly 2D art (items, icons, portraits, props, etc.):
+
+- **Local ComfyUI Install:** `C:\tools\ComfyUI` (Python 3.13 venv with AMD ROCm PyTorch for `gfx1201` / RX 9070 XT, launched via `C:\tools\ComfyUI\.venv\Scripts\python.exe C:\tools\ComfyUI\main.py --cuda-device 1 --use-pytorch-cross-attention` on `http://127.0.0.1:8188`).
+- **Default Painterly Model:** `DreamShaperXL_Turbo_v2_1.safetensors` (`768x768`, 6 steps, CFG `2.0`, `dpmpp_sde` / `karras`), downscaled to crisp `256x256` transparent RGBA PNGs.
+- **Unique 1-to-1 Item Art Rule:** Every item in PostgreSQL `content.items` MUST receive its **own unique painterly art asset** generated from its database `name` and `description`—**never** reuse a generic archetype icon across different items. Items without a dedicated asset yet return `null` from `ItemArtResolver` so the UI displays an explicit `"X"` placeholder.
+- **Batch Generator Script:** `tools/generate_item_art.py` reads `content.items` from PostgreSQL, generates `Client/assets/art/items/item_<id>.png` (resumable, skips already-generated icons), strips the solid white background with anti-aliased alpha feathering, and updates `Client/src/features/ui/ItemArtResolver.Generated.cs` automatically with strict 1-to-1 `ByPostgresItemId` mappings.

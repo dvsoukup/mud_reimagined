@@ -2339,31 +2339,33 @@ class CommandService(
         val sessionId = player.sessionId
         val xpPerHour = currentXpPerHour(sessionId)
 
-        val headerLine = String.format(java.util.Locale.US, "  %-68s %s", "Experience", "Topic")
-        val divider = "  " + "-".repeat(74)
-        terminal.sendLineToSession(sessionId, headerLine, MudColorRole.MOVEMENT_TEXT, "system")
-        terminal.sendLineToSession(
-            sessionId,
-            "  How much experience your character needs for the levels around yours.",
-            MudColorRole.MOVEMENT_TEXT,
-            "system",
-        )
-        terminal.sendLineToSession(sessionId, divider, MudColorRole.MOVEMENT_TEXT, "system")
+        val expCard = HelpTopicCatalog.getCard("experience")
+        if (expCard != null) {
+            for (line in HelpTopicCatalog.renderCard(expCard)) {
+                terminal.sendToSession(sessionId, line, "system")
+            }
+        } else {
+            for (line in HelpTopicCatalog.renderHeaderLines("Experience")) {
+                terminal.sendToSession(sessionId, line, "system")
+            }
+        }
+
+        terminal.sendLineToSession(sessionId, "", MudColorRole.HELP_TEXT, "system")
         terminal.sendToSession(sessionId, buildExpSummarySegments(player), "system")
         terminal.sendToSession(
             sessionId,
             listOf(
-                "Current rate: " to MudColorRole.MOVEMENT_TEXT,
-                formatXpRate(xpPerHour) to MudColorRole.ROOM_NOTICE,
+                "Current rate: " to MudColorRole.HELP_LABEL,
+                formatXpRate(xpPerHour) to MudColorRole.HELP_TEXT,
             ),
             "system",
         )
-        terminal.sendLineToSession(sessionId, "", MudColorRole.MOVEMENT_TEXT, "system")
+        terminal.sendLineToSession(sessionId, "", MudColorRole.HELP_TEXT, "system")
 
         val colHeader = String.format(java.util.Locale.US, "  %-8s %-14s %s", "Level", "Experience", "Estimate at rate")
         val colDivider = String.format(java.util.Locale.US, "  %-8s %-14s %s", "-------", "-------------", "----------------")
-        terminal.sendLineToSession(sessionId, colHeader, MudColorRole.MOVEMENT_TEXT, "system")
-        terminal.sendLineToSession(sessionId, colDivider, MudColorRole.MOVEMENT_TEXT, "system")
+        terminal.sendLineToSession(sessionId, colHeader, MudColorRole.HELP_LABEL, "system")
+        terminal.sendLineToSession(sessionId, colDivider, MudColorRole.HELP_DIVIDER, "system")
 
         val startLevel = (player.level + 1).coerceAtLeast(2)
         val endLevel = (startLevel + 19).coerceAtMost(100)
@@ -2373,7 +2375,7 @@ class CommandService(
             val remaining = (lvlExp - player.experience).coerceAtLeast(0L)
             val eta = formatEtaAtRate(remaining, xpPerHour)
             val row = String.format(java.util.Locale.US, "  %-8d %-14s %s", lvl, expFormatted, eta)
-            terminal.sendLineToSession(sessionId, row, MudColorRole.ROOM_NOTICE, "system")
+            terminal.sendLineToSession(sessionId, row, MudColorRole.HELP_TEXT, "system")
         }
     }
 
@@ -2388,12 +2390,12 @@ class CommandService(
         val span = (nextExp - prevExp).coerceAtLeast(1L)
         val pct = (((player.experience - prevExp).coerceAtLeast(0L) * 100L) / span).coerceIn(0L, 100L)
         return listOf(
-            "Exp: " to MudColorRole.MOVEMENT_TEXT,
-            "${player.experience}" to MudColorRole.ROOM_NOTICE,
-            " Level: " to MudColorRole.MOVEMENT_TEXT,
-            "${player.level}" to MudColorRole.ROOM_NOTICE,
-            " Exp needed for next level: " to MudColorRole.MOVEMENT_TEXT,
-            "$needed ($nextExp) [$pct%]" to MudColorRole.ROOM_NOTICE,
+            "Exp: " to MudColorRole.HELP_LABEL,
+            "${player.experience}" to MudColorRole.HELP_TEXT,
+            "  Level: " to MudColorRole.HELP_LABEL,
+            "${player.level}" to MudColorRole.HELP_TEXT,
+            "  Exp needed for next level: " to MudColorRole.HELP_LABEL,
+            "$needed ($nextExp) [$pct%]" to MudColorRole.HELP_TEXT,
         )
     }
 
@@ -2443,9 +2445,18 @@ class CommandService(
             return
         }
         if (topic == "expr") {
+            if (tokens.size == 1) {
+                val exprCard = HelpTopicCatalog.getCard("expr")
+                if (exprCard != null) {
+                    for (line in HelpTopicCatalog.renderCard(exprCard)) {
+                        terminal.sendToSession(sessionId, line, "system")
+                    }
+                    return
+                }
+            }
             val rate = tokens.getOrNull(1)?.toLongOrNull()
             if (rate == null || rate <= 0L) {
-                terminal.sendLineToSession(sessionId, "Usage: ? expr <xp_per_hour>  (calculates time to next level)", MudColorRole.DEFAULT, "system")
+                terminal.sendLineToSession(sessionId, "Usage: ? expr <xp_per_hour>  (calculates time to next level)", MudColorRole.HELP_TEXT, "system")
                 return
             }
             val nextExp = CharacterFormulas.getTotalExpForLevel(player.level + 1, player.race, player.charClass)
@@ -2456,59 +2467,34 @@ class CommandService(
             terminal.sendLineToSession(
                 sessionId,
                 "At $rate XP/hr, $needed XP to level ${player.level + 1} will take ~${wholeHours}h ${mins}m.",
-                MudColorRole.STAT_VALUE,
+                MudColorRole.HELP_TEXT,
                 "system",
             )
             return
         }
 
-        val lines = when (topic) {
-            "combat" -> listOf(
-                "=== Combat Commands ===",
-                "a/attack <mob>, bs/backstab <mob>, aa/bash <mob>, smash <mob>",
-                "p/punch <mob>, kick <mob>, jumpkick <mob>, guard, rob <target>",
-                "break/stop, consider <mob>, flee/run",
-            )
-            "items", "shop" -> listOf(
-                "=== Item, Shop & Bank Commands ===",
-                "get/take <item|coins|all>, put <item> in <bag>, drop <item>, give <item> <player>, share <coins>",
-                "equip/wear/wield <item>, remove <item>, use/drink/eat/read <item>, light/extinguish, appraise <item>",
-                "inv, keys, list, buy <item|healing|cure poison>, sell <item>, stock/unstock/markup, deposit/withdraw/balance",
-            )
-            "world", "explore" -> listOf(
-                "=== Exploration Commands ===",
-                "n/s/e/w/ne/nw/se/sw/u/d, go/enter/climb/crawl <dir|exit>, look [dir|mob|player|item|spell], exits, map, room",
-                "search (sea), picklock/unlock <dir>, disarm, push/open, close, lock, track [mob]",
-                "follow [player|off], drag <player> <dir>, home, sneak, hide/stash, brief, verbose, aid [player]",
-            )
-            "social", "chat", "party", "gang" -> listOf(
-                "=== Social, Party, Gang & Chat Commands ===",
-                "say (.), yell (\"), gossip (gos), telepath (/name msg or >name msg), auction, broadcast (' or -), gangpath (bg/gb)",
-                "party [invite|accept|decline|kick|leave|rank|say], join, invite, uninvite, leave, frontrank/midrank/backrank",
-                "gang [create|disband|invite|promote|demote|...], create, disband, promote, demote, forgive <player>",
-                "who/scan, xprate, top/topten/hall, greet/ask <npc>, ignore/unignore/ignores, toggle, action [emote]",
-            )
-            "magic" -> listOf(
-                "=== Magic Commands ===",
-                "cast/c/invoke <spell> [target] (or type spell shortname directly), spells/powers, purge [spell|all], meditate",
-            )
-            else -> listOf(
-                "=== MUD: Reimagined Commands (type 'help combat|items|world|social|magic' or '? exp') ===",
-                "World:  n/s/e/w/ne/nw/se/sw/u/d, look, exits, search, pick, disarm, open/close/lock, follow, drag, home, room, map",
-                "Combat: a <mob>, bs, bash, smash, punch/kick/jumpkick, guard, rob, consider, flee, break",
-                "Magic:  cast <spell> [target] (or spell shortname), spells, purge",
-                "Items:  get, put, drop, give, share, eq, rem, use/read, light, appraise, inv, keys, list/buy/sell, deposit/withdraw/bal",
-                "Hero:   stat [target], health, exp, wealth, abilities, profile, rest, med, sneak/hide, train, alloc, set, version, quit",
-                "Social: say (.), yell (\"), gos, tell (/ or >), br (' or -), bg, who, top, party, gang, greet, ask, action, alias, queue",
-            )
-        }
-        lines.forEachIndexed { idx, line ->
-            terminal.sendLineToSession(
-                sessionId,
-                line,
-                if (idx == 0) MudColorRole.ROOM_NAME else MudColorRole.STAT_VALUE,
-                "system",
-            )
+        when (val resolution = HelpTopicCatalog.resolve(topic, commandRegistry)) {
+            is HelpTopicResolution.Found -> {
+                for (line in HelpTopicCatalog.renderCard(resolution.card)) {
+                    terminal.sendToSession(sessionId, line, "system")
+                }
+            }
+            is HelpTopicResolution.Ambiguous -> {
+                terminal.sendLineToSession(
+                    sessionId,
+                    "Ambiguous help topic '${resolution.input}'. Did you mean: ${resolution.candidates.joinToString(", ")}?",
+                    MudColorRole.HELP_TEXT,
+                    "system",
+                )
+            }
+            is HelpTopicResolution.NotFound -> {
+                terminal.sendLineToSession(
+                    sessionId,
+                    "No help topic found for '${resolution.input}'. Type '?' to browse all help categories.",
+                    MudColorRole.HELP_TEXT,
+                    "system",
+                )
+            }
         }
     }
 

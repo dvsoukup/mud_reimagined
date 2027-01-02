@@ -23,17 +23,17 @@ public partial class InventoryEquipmentPanel : Control
     /// <summary>Raised when the player closes the window via the close button.</summary>
     public event Action? Closed;
 
-    private const float DefaultWidthPx = 530f;
-    private const float MinWidthPx = 400f;
-    private const float MinHeightPx = 300f;
-    private const float PaperDollHeightPx = 286f;
+    private const float DefaultWidthPx = 560f;
+    private const float MinWidthPx = 440f;
+    private const float MinHeightPx = 320f;
+    private const float PaperDollHeightPx = 336f;
     private const float TileWidthEstimatePx = 98f;
     private const float TileHeightPx = 86f;
     private const float GridRowGapPx = 6f;
     private const int MaxVisibleGridRows = 3;
     private const float CornerGripSizePx = 16f;
     private const int SectionSeparationPx = 6;
-    private const int EncumbranceBarHeightPx = 14;
+    private const int EncumbranceBarHeightPx = 10;
     private const float EncumbranceWarningRatio = 0.55f;
     private const float EncumbranceHeavyRatio = 0.80f;
 
@@ -70,8 +70,10 @@ public partial class InventoryEquipmentPanel : Control
     private PanelContainer _windowFrame = null!;
     private VBoxContainer _bodyVBox = null!;
     private Label _wealthBadge = null!;
+    private Label _encumWeightLabel = null!;
     private GlassyVitalBar _encumbranceBar = null!;
     private RichTextLabel _encumSummaryLabel = null!;
+    private GridContainer _gearStatsGrid = null!;
     private PaperDollEquipmentView _paperDoll = null!;
     private Label _bagHeaderLabel = null!;
     private Label _groundHeaderLabel = null!;
@@ -141,10 +143,35 @@ public partial class InventoryEquipmentPanel : Control
         headerRow.AddChild(closeBtn);
         rootVBox.AddChild(headerRow);
 
-        // Encumbrance row: liquid bar + dark-cyan % and tier-colored status label (None/Light/Medium/Heavy)
-        var encumRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        encumRow.AddThemeConstantOverride("separation", 8);
-        rootVBox.AddChild(encumRow);
+        // Encumbrance block matching Concept Art 1: weight left, % + tier right, sleek beveled bar underneath
+        var encumBox = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        encumBox.AddThemeConstantOverride("separation", 3);
+        rootVBox.AddChild(encumBox);
+
+        var encumHeaderRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        encumHeaderRow.AddThemeConstantOverride("separation", 8);
+        encumBox.AddChild(encumHeaderRow);
+
+        _encumWeightLabel = new Label
+        {
+            Text = "ENCUM  0 / 0",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+        };
+        _encumWeightLabel.AddThemeFontSizeOverride("font_size", 10);
+        _encumWeightLabel.AddThemeColorOverride("font_color", _theme.ActivePalette.TextDim);
+        encumHeaderRow.AddChild(_encumWeightLabel);
+
+        _encumSummaryLabel = new RichTextLabel
+        {
+            BbcodeEnabled = true,
+            FitContent = true,
+            ScrollActive = false,
+            CustomMinimumSize = new Vector2(110, 0),
+            Text = "[right][color=#0891b2]0%[/color] [color=#e6edf7]None[/color][/right]",
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _encumSummaryLabel.AddThemeFontSizeOverride("normal_font_size", 10);
+        encumHeaderRow.AddChild(_encumSummaryLabel);
 
         _encumbranceBar = new GlassyVitalBar
         {
@@ -153,19 +180,31 @@ public partial class InventoryEquipmentPanel : Control
             EnableDamageTrail = false,
         };
         _encumbranceBar.SetGradient(ObsidianGlassTokens.HpHealPreviewGradient);
-        _encumbranceBar.SetProgress(0f, "ENCUM  0 / 0", animateTrail: false);
-        encumRow.AddChild(_encumbranceBar);
+        _encumbranceBar.SetProgress(0f, "", animateTrail: false);
+        encumBox.AddChild(_encumbranceBar);
 
-        _encumSummaryLabel = new RichTextLabel
+        // Borderless 3-column Accumulated Equipped Gear Stats summary directly below Encumbrance bar
+        var gearStatsMargin = new MarginContainer
         {
-            BbcodeEnabled = true,
-            FitContent = true,
-            ScrollActive = false,
-            CustomMinimumSize = new Vector2(96, 0),
-            Text = "[right][color=#0891b2]0%[/color] [color=#e6edf7]None[/color][/right]",
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
         };
-        _encumSummaryLabel.AddThemeFontSizeOverride("normal_font_size", 11);
-        encumRow.AddChild(_encumSummaryLabel);
+        gearStatsMargin.AddThemeConstantOverride("margin_left", 4);
+        gearStatsMargin.AddThemeConstantOverride("margin_right", 4);
+        gearStatsMargin.AddThemeConstantOverride("margin_top", 2);
+        gearStatsMargin.AddThemeConstantOverride("margin_bottom", 2);
+        rootVBox.AddChild(gearStatsMargin);
+
+        _gearStatsGrid = new GridContainer
+        {
+            Columns = 3,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        _gearStatsGrid.AddThemeConstantOverride("h_separation", 18);
+        _gearStatsGrid.AddThemeConstantOverride("v_separation", 2);
+        gearStatsMargin.AddChild(_gearStatsGrid);
+        RebuildGearStatsSummary(Array.Empty<AccumulatedStatProto>());
 
         // Main scrollable body (Wireframe Paper-Doll -> Your Bag -> On The Ground)
         // Window ends cleanly right at the bottom of Ground items; scrolls smoothly if shrunk smaller.
@@ -321,8 +360,36 @@ public partial class InventoryEquipmentPanel : Control
         AddChild(_tooltipPopup);
 
         Resized += UpdateGridColumnCount;
+        _theme.ThemeChanged += OnThemeChanged;
         RebuildBagGrid();
         RebuildGroundGrid();
+    }
+
+    public override void _ExitTree()
+    {
+        _theme.ThemeChanged -= OnThemeChanged;
+    }
+
+    public override void _GuiInput(InputEvent @event)
+    {
+        // Consume clicks and scroll wheel events on the window surface so background cards never activate or scroll
+        if (@event is InputEventMouseButton)
+        {
+            AcceptEvent();
+        }
+    }
+
+    private void OnThemeChanged(UiThemePreset _)
+    {
+        if (!IsInstanceValid(this)) return;
+        var p = _theme.ActivePalette;
+        if (_encumWeightLabel is not null && IsInstanceValid(_encumWeightLabel))
+            _encumWeightLabel.AddThemeColorOverride("font_color", p.TextDim);
+        if (_bagHeaderLabel is not null && IsInstanceValid(_bagHeaderLabel))
+            _bagHeaderLabel.AddThemeColorOverride("font_color", p.AccentPrimary);
+        if (_groundHeaderLabel is not null && IsInstanceValid(_groundHeaderLabel))
+            _groundHeaderLabel.AddThemeColorOverride("font_color", p.AccentSecondary);
+        _paperDoll?.RefreshTheme();
     }
 
     public override void _Process(double delta)
@@ -413,15 +480,77 @@ public partial class InventoryEquipmentPanel : Control
                     ? ObsidianGlassTokens.HpWarningGradient
                     : ObsidianGlassTokens.HpHealPreviewGradient;
             _encumbranceBar.SetGradient(grad);
-            _encumbranceBar.SetProgress(ratio, $"ENCUM  {state.Encumbrance} / {state.MaxEncumbrance}", animateTrail: false);
+            _encumbranceBar.SetProgress(ratio, "", animateTrail: false);
+            if (_encumWeightLabel is not null)
+            {
+                _encumWeightLabel.Text = $"ENCUM  {state.Encumbrance} / {state.MaxEncumbrance}";
+            }
             if (_encumSummaryLabel is not null)
             {
                 _encumSummaryLabel.Text = $"[right][color=#0891b2]{pct}%[/color] [color={tierHex}]{tier}[/color][/right]";
             }
         }
 
+        RebuildGearStatsSummary(state.GearStats);
         _paperDoll?.ApplyEquippedItems(_inventory.Where(i => i.Equipped));
         RebuildBagGrid();
+    }
+
+    private void RebuildGearStatsSummary(IEnumerable<AccumulatedStatProto> gearStats)
+    {
+        if (_gearStatsGrid is null) return;
+        foreach (Node child in _gearStatsGrid.GetChildren()) child.QueueFree();
+
+        var list = gearStats?.Where(s => s.Value != 0).ToList() ?? new List<AccumulatedStatProto>();
+        if (list.Count == 0)
+        {
+            var empty = new Label
+            {
+                Text = "No gear stat bonuses equipped",
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            empty.AddThemeFontSizeOverride("font_size", 10);
+            empty.AddThemeColorOverride("font_color", _theme.ActivePalette.TextDim);
+            _gearStatsGrid.AddChild(empty);
+            return;
+        }
+
+        var pal = _theme.ActivePalette;
+        foreach (var stat in list)
+        {
+            var cell = new HBoxContainer
+            {
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            cell.AddThemeConstantOverride("separation", 6);
+
+            var nameLbl = new Label
+            {
+                Text = stat.Label,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                ClipText = true,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            nameLbl.AddThemeFontSizeOverride("font_size", 10);
+            nameLbl.AddThemeColorOverride("font_color", pal.TextMain);
+            cell.AddChild(nameLbl);
+
+            string sign = stat.Value > 0 ? "+" : "";
+            string suffix = stat.IsPercent ? "%" : "";
+            var valLbl = new Label
+            {
+                Text = $"{sign}{stat.Value}{suffix}",
+                HorizontalAlignment = HorizontalAlignment.Right,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            valLbl.AddThemeFontSizeOverride("font_size", 10);
+            valLbl.AddThemeColorOverride("font_color", stat.Value > 0 ? pal.AccentEmerald : pal.AccentRose);
+            cell.AddChild(valLbl);
+
+            _gearStatsGrid.AddChild(cell);
+        }
     }
 
     /// <summary>Updates the current room's ground items and loose currency pile.</summary>
@@ -755,7 +884,7 @@ public partial class InventoryEquipmentPanel : Control
     private Control CreateGroundItemTile(StackedGroundEntry stack)
     {
         var ground = stack.Representative;
-        string? assetKey = ItemArtResolver.ResolveAssetKey(ground.ItemId, ground.Name);
+        string? assetKey = ItemArtResolver.ResolveAssetKey(ground);
         var tex = assetKey is not null ? _art?.TryGet(ArtCategory.Items, assetKey) : null;
         var itemProto = ItemStackingHelper.ToInventoryItemProto(ground);
 
@@ -1375,7 +1504,7 @@ public partial class InventoryEquipmentPanel : Control
     }
 
     // =========================================================================
-    // Helper Control: Wireframe Person Paper-Doll with Callout Lines & Slots
+    // Helper Control: Holographic Warrior Paper-Doll with Square Slots & Leader Lines
     // =========================================================================
     private partial class PaperDollEquipmentView : Control
     {
@@ -1387,8 +1516,12 @@ public partial class InventoryEquipmentPanel : Control
 
         private enum SlotRegion
         {
-            LeftColumn,
-            RightColumn,
+            LeftSingle,
+            LeftPairOuter,
+            LeftPairInner,
+            RightSingle,
+            RightPairInner,
+            RightPairOuter,
             BottomLeft,
             BottomRight,
         }
@@ -1399,50 +1532,55 @@ public partial class InventoryEquipmentPanel : Control
             SlotRegion Region,
             int RowIndex,
             Vector2 BodyAnchorNorm,
-            string? PairGroup = null);
+            string? CornerTag = null,
+            string? GroupLabel = null);
 
         private static readonly SlotLayoutDef[] SlotDefs =
         {
-            // Left column (8 rows: head-to-wrist, with L/R Wrist grouped at rows 6-7)
-            new("head", "Head", SlotRegion.LeftColumn, 0, new Vector2(0.475f, 0.085f)),
-            new("ears", "Ears", SlotRegion.LeftColumn, 1, new Vector2(0.448f, 0.135f)),
-            new("neck", "Neck", SlotRegion.LeftColumn, 2, new Vector2(0.482f, 0.205f)),
-            new("back", "Back", SlotRegion.LeftColumn, 3, new Vector2(0.422f, 0.258f)),
-            new("arms", "Arms", SlotRegion.LeftColumn, 4, new Vector2(0.382f, 0.365f)),
-            new("hands", "Hands", SlotRegion.LeftColumn, 5, new Vector2(0.348f, 0.515f)),
-            new(ItemComparisonFormatter.SlotWristLeft, "L. Wrist", SlotRegion.LeftColumn, 6, new Vector2(0.362f, 0.455f), PairGroup: "wrists"),
-            new(ItemComparisonFormatter.SlotWristRight, "R. Wrist", SlotRegion.LeftColumn, 7, new Vector2(0.638f, 0.455f), PairGroup: "wrists"),
+            // Left column (7 rows matching Concept Art 1: Head..Hands + paired L/R Wrist)
+            new("head", "Head", SlotRegion.LeftSingle, 0, new Vector2(0.475f, 0.085f)),
+            new("ears", "Ears", SlotRegion.LeftSingle, 1, new Vector2(0.440f, 0.128f)),
+            new("neck", "Neck", SlotRegion.LeftSingle, 2, new Vector2(0.475f, 0.215f)),
+            new("back", "Back", SlotRegion.LeftSingle, 3, new Vector2(0.390f, 0.275f)),
+            new("arms", "Arms", SlotRegion.LeftSingle, 4, new Vector2(0.320f, 0.370f)),
+            new("hands", "Hands", SlotRegion.LeftSingle, 5, new Vector2(0.285f, 0.545f)),
+            new(ItemComparisonFormatter.SlotWristLeft, "L. Wrist", SlotRegion.LeftPairOuter, 6, new Vector2(0.305f, 0.470f), CornerTag: "L", GroupLabel: "L/R Wrist"),
+            new(ItemComparisonFormatter.SlotWristRight, "R. Wrist", SlotRegion.LeftPairInner, 6, new Vector2(0.695f, 0.470f), CornerTag: "R"),
 
-            // Right column (8 rows: eyes-to-feet, with L/R Finger grouped at rows 4-5)
-            new("eyes", "Eyes", SlotRegion.RightColumn, 0, new Vector2(0.525f, 0.118f)),
-            new("face", "Face", SlotRegion.RightColumn, 1, new Vector2(0.530f, 0.160f)),
-            new("chest", "Chest", SlotRegion.RightColumn, 2, new Vector2(0.535f, 0.305f)),
-            new("waist", "Waist", SlotRegion.RightColumn, 3, new Vector2(0.530f, 0.460f)),
-            new(ItemComparisonFormatter.SlotFingerLeft, "L. Finger", SlotRegion.RightColumn, 4, new Vector2(0.342f, 0.555f), PairGroup: "fingers"),
-            new(ItemComparisonFormatter.SlotFingerRight, "R. Finger", SlotRegion.RightColumn, 5, new Vector2(0.658f, 0.555f), PairGroup: "fingers"),
-            new("legs", "Legs", SlotRegion.RightColumn, 6, new Vector2(0.552f, 0.705f)),
-            new("feet", "Feet", SlotRegion.RightColumn, 7, new Vector2(0.562f, 0.915f)),
+            // Right column (7 rows matching Concept Art 1: Eyes..Waist + paired L/R Finger + Legs..Feet)
+            new("eyes", "Eyes", SlotRegion.RightSingle, 0, new Vector2(0.525f, 0.112f)),
+            new("face", "Face", SlotRegion.RightSingle, 1, new Vector2(0.525f, 0.158f)),
+            new("chest", "Chest", SlotRegion.RightSingle, 2, new Vector2(0.535f, 0.310f)),
+            new("waist", "Waist", SlotRegion.RightSingle, 3, new Vector2(0.540f, 0.450f)),
+            new(ItemComparisonFormatter.SlotFingerLeft, "L. Finger", SlotRegion.RightPairInner, 4, new Vector2(0.295f, 0.565f), CornerTag: "L", GroupLabel: "L/R Finger"),
+            new(ItemComparisonFormatter.SlotFingerRight, "R. Finger", SlotRegion.RightPairOuter, 4, new Vector2(0.705f, 0.565f), CornerTag: "R"),
+            new("legs", "Legs", SlotRegion.RightSingle, 5, new Vector2(0.565f, 0.715f)),
+            new("feet", "Feet", SlotRegion.RightSingle, 6, new Vector2(0.600f, 0.910f)),
 
-            // Bottom weapon row
-            new("main_hand", "Main Hand", SlotRegion.BottomLeft, 0, new Vector2(0.340f, 0.575f)),
-            new("off_hand", "Off-Hand", SlotRegion.BottomRight, 0, new Vector2(0.660f, 0.575f)),
+            // Bottom center weapon slots
+            new("main_hand", "Main Hand", SlotRegion.BottomLeft, 0, new Vector2(0.285f, 0.565f)),
+            new("off_hand", "Off-Hand", SlotRegion.BottomRight, 0, new Vector2(0.715f, 0.565f)),
         };
 
-        private const int SideRowsPerColumn = 8;
-        private const float BottomWeaponsRowHeightPx = 34f;
+        private const int SideRowsPerColumn = 7;
+        private const float SlotSquarePx = 36f;
+        private const float WeaponSquarePx = 38f;
+        private const float PairGapPx = 4f;
+        private const float BottomBandHeightPx = 46f;
+        private const float SideLabelWidthPx = 64f;
 
         private readonly IObsidianGlassTheme _theme;
         private readonly IArtAssetRegistry? _art;
         private readonly Dictionary<string, EquipmentSlotBox> _slotBoxes = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Label> _slotLabels = new(StringComparer.OrdinalIgnoreCase);
+        private TextureRect? _silhouetteRect;
+        private Rect2 _silhouetteBounds;
         private string? _hoveredSlotKey;
         private bool _twoHandedEquipped;
         private string? _twoHandedWeaponName;
         private string? _dragHintWornSlot;
         private float _dragHintTime;
         private float _dragHintPulse;
-
-        private Rect2 _wristsGroupRect;
-        private Rect2 _fingersGroupRect;
 
         public PaperDollEquipmentView(IObsidianGlassTheme theme, IArtAssetRegistry? art)
         {
@@ -1455,9 +1593,23 @@ public partial class InventoryEquipmentPanel : Control
 
         public override void _Ready()
         {
+            // Centered holographic wireframe warrior silhouette (tinted dynamically by active theme)
+            var silTex = _art?.TryGet(ArtCategory.Items, ItemArtResolver.PaperDollSilhouetteAssetKey);
+            if (silTex is not null)
+            {
+                _silhouetteRect = new TextureRect
+                {
+                    Texture = silTex,
+                    ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                    StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                    MouseFilter = MouseFilterEnum.Ignore,
+                };
+                AddChild(_silhouetteRect);
+            }
+
             foreach (var def in SlotDefs)
             {
-                var box = new EquipmentSlotBox(_theme, _art, def.SlotKey, def.ShortLabel);
+                var box = new EquipmentSlotBox(_theme, _art, def.SlotKey, def.ShortLabel, def.CornerTag);
                 box.EquipDropped += (source, itemName, slotKey) => EquipRequested?.Invoke(source, itemName, slotKey);
                 box.UnequipRequested += itemName => UnequipRequested?.Invoke(itemName);
                 box.Hovered += item =>
@@ -1481,10 +1633,53 @@ public partial class InventoryEquipmentPanel : Control
                 };
                 AddChild(box);
                 _slotBoxes[def.SlotKey] = box;
+
+                // External crisp label beside each slot (or shared label for L/R Wrist and L/R Finger pairs)
+                if (def.Region is SlotRegion.LeftPairInner or SlotRegion.RightPairOuter)
+                {
+                    continue;
+                }
+
+                string labelText = def.GroupLabel ?? def.ShortLabel;
+                var lbl = new Label
+                {
+                    Text = labelText,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = def.Region is SlotRegion.LeftSingle or SlotRegion.LeftPairOuter or SlotRegion.BottomLeft
+                        ? HorizontalAlignment.Right
+                        : HorizontalAlignment.Left,
+                    MouseFilter = MouseFilterEnum.Ignore,
+                };
+                lbl.AddThemeFontSizeOverride("font_size", 10);
+                lbl.AddThemeColorOverride("font_color", _theme.ActivePalette.TextDim);
+                AddChild(lbl);
+                _slotLabels[def.SlotKey] = lbl;
             }
 
+            RefreshTheme();
             Resized += LayoutSlots;
             LayoutSlots();
+        }
+
+        public void RefreshTheme()
+        {
+            var pal = _theme.ActivePalette;
+            if (_silhouetteRect is not null && IsInstanceValid(_silhouetteRect))
+            {
+                _silhouetteRect.SelfModulate = pal.AccentPrimary.Lerp(Colors.White, 0.25f);
+            }
+            foreach (var lbl in _slotLabels.Values)
+            {
+                if (IsInstanceValid(lbl))
+                {
+                    lbl.AddThemeColorOverride("font_color", pal.TextDim);
+                }
+            }
+            foreach (var box in _slotBoxes.Values)
+            {
+                box.RefreshTheme();
+            }
+            QueueRedraw();
         }
 
         public void ApplyEquippedItems(IEnumerable<InventoryItemProto> equippedItems)
@@ -1619,63 +1814,123 @@ public partial class InventoryEquipmentPanel : Control
 
             float w = Size.X;
             float h = Size.Y;
-            if (w <= 10f || h <= 10f) return;
+            if (w <= 20f || h <= 20f) return;
 
-            float slotW = Mathf.Clamp(w * 0.28f, 118f, 174f);
-            float padTop = 3f;
-            float padBottom = 3f;
-            float bottomBandH = BottomWeaponsRowHeightPx + 7f;
-            float sideAreaH = MathF.Max(150f, h - padTop - padBottom - bottomBandH);
-            float gapY = 3f;
-            float slotH = MathF.Max(22f, (sideAreaH - gapY * (SideRowsPerColumn - 1)) / SideRowsPerColumn);
+            float padTop = 4f;
+            float padBottom = 4f;
+            float sideAreaH = MathF.Max(180f, h - padTop - padBottom - BottomBandHeightPx);
+            float rowPitch = sideAreaH / SideRowsPerColumn;
+            float sq = MathF.Min(SlotSquarePx, MathF.Max(26f, rowPitch - 4f));
 
-            float weaponW = Mathf.Clamp(w * 0.36f, 140f, 205f);
-            float weaponY = h - BottomWeaponsRowHeightPx - padBottom;
-            float weaponGap = 14f;
-            float mainX = (w * 0.5f) - weaponW - (weaponGap * 0.5f);
+            // Left column squares sit right of left labels; Right column squares sit left of right labels
+            float leftLabelW = MathF.Min(SideLabelWidthPx, MathF.Max(46f, w * 0.13f));
+            float leftSlotX = leftLabelW + 8f;
+            float rightSlotX = w - leftLabelW - 8f - sq;
+
+            // Centered holographic silhouette bounds (2:3 aspect ratio fitted cleanly in center column)
+            float silMaxH = sideAreaH * 0.96f;
+            float silMaxW = MathF.Max(80f, rightSlotX - (leftSlotX + sq) - 36f);
+            float silW = MathF.Min(silMaxW, silMaxH * (320f / 480f));
+            float silH = silW * (480f / 320f);
+            if (silH > silMaxH)
+            {
+                silH = silMaxH;
+                silW = silH * (320f / 480f);
+            }
+            float silX = (w - silW) * 0.5f;
+            float silY = padTop + (sideAreaH - silH) * 0.5f;
+            _silhouetteBounds = new Rect2(silX, silY, silW, silH);
+
+            if (_silhouetteRect is not null)
+            {
+                _silhouetteRect.Position = _silhouetteBounds.Position;
+                _silhouetteRect.Size = _silhouetteBounds.Size;
+            }
+
+            // Bottom center Main Hand & Off-Hand weapon slots
+            float weaponSq = MathF.Min(WeaponSquarePx, sq + 2f);
+            float weaponY = h - weaponSq - padBottom;
+            float weaponGap = 18f;
+            float mainX = (w * 0.5f) - weaponSq - (weaponGap * 0.5f);
             float offX = (w * 0.5f) + (weaponGap * 0.5f);
 
             foreach (var def in SlotDefs)
             {
                 if (!_slotBoxes.TryGetValue(def.SlotKey, out var box)) continue;
+                float rowY = padTop + def.RowIndex * rowPitch + (rowPitch - sq) * 0.5f;
+
                 switch (def.Region)
                 {
-                    case SlotRegion.LeftColumn:
-                        box.Position = new Vector2(4f, padTop + def.RowIndex * (slotH + gapY));
-                        box.Size = new Vector2(slotW, slotH);
+                    case SlotRegion.LeftSingle:
+                        box.Position = new Vector2(leftSlotX, rowY);
+                        box.Size = new Vector2(sq, sq);
+                        if (_slotLabels.TryGetValue(def.SlotKey, out var ll))
+                        {
+                            ll.Position = new Vector2(2f, rowY);
+                            ll.Size = new Vector2(leftLabelW, sq);
+                        }
                         break;
-                    case SlotRegion.RightColumn:
-                        box.Position = new Vector2(w - slotW - 4f, padTop + def.RowIndex * (slotH + gapY));
-                        box.Size = new Vector2(slotW, slotH);
+
+                    case SlotRegion.LeftPairOuter:
+                        box.Position = new Vector2(leftSlotX, rowY);
+                        box.Size = new Vector2(sq, sq);
+                        if (_slotLabels.TryGetValue(def.SlotKey, out var lpl))
+                        {
+                            lpl.Position = new Vector2(2f, rowY);
+                            lpl.Size = new Vector2(leftLabelW, sq);
+                        }
                         break;
+
+                    case SlotRegion.LeftPairInner:
+                        box.Position = new Vector2(leftSlotX + sq + PairGapPx, rowY);
+                        box.Size = new Vector2(sq, sq);
+                        break;
+
+                    case SlotRegion.RightSingle:
+                        box.Position = new Vector2(rightSlotX, rowY);
+                        box.Size = new Vector2(sq, sq);
+                        if (_slotLabels.TryGetValue(def.SlotKey, out var rl))
+                        {
+                            rl.Position = new Vector2(rightSlotX + sq + 6f, rowY);
+                            rl.Size = new Vector2(leftLabelW, sq);
+                        }
+                        break;
+
+                    case SlotRegion.RightPairInner:
+                        box.Position = new Vector2(rightSlotX - sq - PairGapPx, rowY);
+                        box.Size = new Vector2(sq, sq);
+                        if (_slotLabels.TryGetValue(def.SlotKey, out var rpl))
+                        {
+                            rpl.Position = new Vector2(rightSlotX + sq + 6f, rowY);
+                            rpl.Size = new Vector2(leftLabelW, sq);
+                        }
+                        break;
+
+                    case SlotRegion.RightPairOuter:
+                        box.Position = new Vector2(rightSlotX, rowY);
+                        box.Size = new Vector2(sq, sq);
+                        break;
+
                     case SlotRegion.BottomLeft:
                         box.Position = new Vector2(mainX, weaponY);
-                        box.Size = new Vector2(weaponW, BottomWeaponsRowHeightPx);
+                        box.Size = new Vector2(weaponSq, weaponSq);
+                        if (_slotLabels.TryGetValue(def.SlotKey, out var ml))
+                        {
+                            ml.Position = new Vector2(mainX - 76f, weaponY);
+                            ml.Size = new Vector2(70f, weaponSq);
+                        }
                         break;
+
                     case SlotRegion.BottomRight:
                         box.Position = new Vector2(offX, weaponY);
-                        box.Size = new Vector2(weaponW, BottomWeaponsRowHeightPx);
+                        box.Size = new Vector2(weaponSq, weaponSq);
+                        if (_slotLabels.TryGetValue(def.SlotKey, out var ol))
+                        {
+                            ol.Position = new Vector2(offX + weaponSq + 6f, weaponY);
+                            ol.Size = new Vector2(70f, weaponSq);
+                        }
                         break;
                 }
-            }
-
-            if (_slotBoxes.TryGetValue(ItemComparisonFormatter.SlotWristLeft, out var wl) &&
-                _slotBoxes.TryGetValue(ItemComparisonFormatter.SlotWristRight, out var wr))
-            {
-                _wristsGroupRect = new Rect2(
-                    wl.Position.X - 3f,
-                    wl.Position.Y - 3f,
-                    wl.Size.X + 6f,
-                    (wr.Position.Y + wr.Size.Y) - wl.Position.Y + 6f);
-            }
-            if (_slotBoxes.TryGetValue(ItemComparisonFormatter.SlotFingerLeft, out var fl) &&
-                _slotBoxes.TryGetValue(ItemComparisonFormatter.SlotFingerRight, out var fr))
-            {
-                _fingersGroupRect = new Rect2(
-                    fl.Position.X - 3f,
-                    fl.Position.Y - 3f,
-                    fl.Size.X + 6f,
-                    (fr.Position.Y + fr.Size.Y) - fl.Position.Y + 6f);
             }
 
             QueueRedraw();
@@ -1687,95 +1942,36 @@ public partial class InventoryEquipmentPanel : Control
             float h = Size.Y;
             if (w <= 20f || h <= 20f) return;
 
-            Color groupBg = new(ObsidianGlassTokens.AccentCyan.R, ObsidianGlassTokens.AccentCyan.G, ObsidianGlassTokens.AccentCyan.B, 0.05f);
-            Color groupBorder = new(ObsidianGlassTokens.AccentCyan.R, ObsidianGlassTokens.AccentCyan.G, ObsidianGlassTokens.AccentCyan.B, 0.30f);
-            if (_wristsGroupRect.Size.X > 0)
-            {
-                DrawRect(_wristsGroupRect, groupBg, filled: true);
-                DrawRect(_wristsGroupRect, groupBorder, filled: false, width: 1.0f);
-            }
-            if (_fingersGroupRect.Size.X > 0)
-            {
-                DrawRect(_fingersGroupRect, groupBg, filled: true);
-                DrawRect(_fingersGroupRect, groupBorder, filled: false, width: 1.0f);
-            }
+            var pal = _theme.ActivePalette;
+            Vector2 P(float nx, float ny) => new(
+                _silhouetteBounds.Position.X + nx * _silhouetteBounds.Size.X,
+                _silhouetteBounds.Position.Y + ny * _silhouetteBounds.Size.Y);
 
-            float bodyAreaH = MathF.Max(140f, h - BottomWeaponsRowHeightPx - 12f);
-            float cx = w * 0.5f;
-            float bodyH = bodyAreaH * 0.92f;
-            float bodyTop = bodyAreaH * 0.04f;
-            float bodyW = MathF.Min(w * 0.34f, bodyH * 0.52f);
+            // Subtle radial-like holographic platform halo under warrior feet
+            Vector2 feetCenter = P(0.50f, 0.96f);
+            Color glowCol = new(pal.AccentPrimary.R, pal.AccentPrimary.G, pal.AccentPrimary.B, 0.14f);
+            DrawLine(
+                new Vector2(feetCenter.X - _silhouetteBounds.Size.X * 0.38f, feetCenter.Y),
+                new Vector2(feetCenter.X + _silhouetteBounds.Size.X * 0.38f, feetCenter.Y),
+                glowCol,
+                2.0f,
+                antialiased: true);
 
-            Vector2 P(float nx, float ny) => new(cx + (nx - 0.5f) * (bodyW / 0.34f), bodyTop + ny * bodyH);
-
-            Color wireDim = new(ObsidianGlassTokens.AccentCyan.R, ObsidianGlassTokens.AccentCyan.G, ObsidianGlassTokens.AccentCyan.B, 0.28f);
-            Color wireMain = new(ObsidianGlassTokens.AccentCyan.R, ObsidianGlassTokens.AccentCyan.G, ObsidianGlassTokens.AccentCyan.B, 0.62f);
-            Color wireFill = new(ObsidianGlassTokens.AccentCyan.R, ObsidianGlassTokens.AccentCyan.G, ObsidianGlassTokens.AccentCyan.B, 0.07f);
-
-            // Head oval
-            Vector2 headCenter = P(0.50f, 0.125f);
-            float headRx = bodyW * 0.165f;
-            float headRy = bodyH * 0.068f;
-            var headPts = new Vector2[25];
-            for (int i = 0; i <= 24; i++)
-            {
-                float a = i / 24f * Mathf.Tau;
-                headPts[i] = new Vector2(headCenter.X + Mathf.Cos(a) * headRx, headCenter.Y + Mathf.Sin(a) * headRy);
-            }
-            DrawColoredPolygon(headPts[..24], wireFill);
-            DrawPolyline(headPts, wireMain, 1.5f, antialiased: true);
-
-            // Neck
-            DrawLine(P(0.478f, 0.193f), P(0.475f, 0.235f), wireMain, 1.4f, antialiased: true);
-            DrawLine(P(0.522f, 0.193f), P(0.525f, 0.235f), wireMain, 1.4f, antialiased: true);
-
-            // Torso & Pelvis wireframe
-            Vector2[] torsoOutline =
-            {
-                P(0.475f, 0.235f),
-                P(0.405f, 0.258f),
-                P(0.432f, 0.455f),
-                P(0.418f, 0.545f),
-                P(0.500f, 0.570f),
-                P(0.582f, 0.545f),
-                P(0.568f, 0.455f),
-                P(0.595f, 0.258f),
-                P(0.525f, 0.235f),
-            };
-            DrawColoredPolygon(torsoOutline, wireFill);
-            DrawPolyline(torsoOutline, wireMain, 1.5f, antialiased: true);
-
-            DrawLine(P(0.50f, 0.235f), P(0.50f, 0.565f), wireDim, 1.0f, antialiased: true);
-            DrawLine(P(0.422f, 0.315f), P(0.578f, 0.315f), wireDim, 1.0f, antialiased: true);
-            DrawLine(P(0.432f, 0.455f), P(0.568f, 0.455f), wireDim, 1.0f, antialiased: true);
-
-            // Arms
-            DrawPolyline(new[] { P(0.405f, 0.258f), P(0.378f, 0.385f), P(0.358f, 0.495f), P(0.342f, 0.565f) }, wireMain, 1.6f, antialiased: true);
-            DrawPolyline(new[] { P(0.422f, 0.300f), P(0.398f, 0.390f), P(0.378f, 0.495f) }, wireDim, 1.1f, antialiased: true);
-
-            DrawPolyline(new[] { P(0.595f, 0.258f), P(0.622f, 0.385f), P(0.642f, 0.495f), P(0.658f, 0.565f) }, wireMain, 1.6f, antialiased: true);
-            DrawPolyline(new[] { P(0.578f, 0.300f), P(0.602f, 0.390f), P(0.622f, 0.495f) }, wireDim, 1.1f, antialiased: true);
-
-            // Legs
-            DrawPolyline(new[] { P(0.418f, 0.545f), P(0.435f, 0.725f), P(0.432f, 0.895f), P(0.405f, 0.945f) }, wireMain, 1.6f, antialiased: true);
-            DrawPolyline(new[] { P(0.492f, 0.568f), P(0.478f, 0.725f), P(0.468f, 0.895f) }, wireDim, 1.1f, antialiased: true);
-
-            DrawPolyline(new[] { P(0.582f, 0.545f), P(0.565f, 0.725f), P(0.568f, 0.895f), P(0.595f, 0.945f) }, wireMain, 1.6f, antialiased: true);
-            DrawPolyline(new[] { P(0.508f, 0.568f), P(0.522f, 0.725f), P(0.532f, 0.895f) }, wireDim, 1.1f, antialiased: true);
-
-            Vector2[] joints =
-            {
-                P(0.405f, 0.258f), P(0.595f, 0.258f),
-                P(0.378f, 0.385f), P(0.622f, 0.385f),
-                P(0.435f, 0.725f), P(0.565f, 0.725f),
-            };
-            foreach (var j in joints)
-            {
-                DrawCircle(j, 2.5f, wireMain);
-            }
-
+            // Draw angled leader lines from each square slot to its anatomical anchor on the silhouette
             foreach (var def in SlotDefs)
             {
+                // For paired slots, draw one clean leader line from the inner box of the pair (or both when hovered/hinted)
+                if (def.Region == SlotRegion.LeftPairOuter && _hoveredSlotKey != def.SlotKey)
+                {
+                    bool hinted = _dragHintWornSlot is not null && ItemComparisonFormatter.AreSlotsCompatible(def.SlotKey, _dragHintWornSlot);
+                    if (!hinted) continue;
+                }
+                if (def.Region == SlotRegion.RightPairOuter && _hoveredSlotKey != def.SlotKey)
+                {
+                    bool hinted = _dragHintWornSlot is not null && ItemComparisonFormatter.AreSlotsCompatible(def.SlotKey, _dragHintWornSlot);
+                    if (!hinted) continue;
+                }
+
                 if (!_slotBoxes.TryGetValue(def.SlotKey, out var box)) continue;
                 Vector2 anchor = P(def.BodyAnchorNorm.X, def.BodyAnchorNorm.Y);
 
@@ -1786,46 +1982,43 @@ public partial class InventoryEquipmentPanel : Control
                                     ItemComparisonFormatter.AreSlotsCompatible(def.SlotKey, _dragHintWornSlot);
 
                 Color lineCol = isLocked
-                    ? new Color(0.42f, 0.46f, 0.54f, 0.28f)
+                    ? new Color(0.42f, 0.46f, 0.54f, 0.24f)
                     : isDragHinted
-                        ? new Color(
-                            ObsidianGlassTokens.AccentAmber.R,
-                            ObsidianGlassTokens.AccentAmber.G,
-                            ObsidianGlassTokens.AccentAmber.B,
-                            0.30f + 0.68f * _dragHintPulse)
+                        ? new Color(pal.AccentSecondary.R, pal.AccentSecondary.G, pal.AccentSecondary.B, 0.32f + 0.68f * _dragHintPulse)
                         : isHovered
-                            ? ObsidianGlassTokens.AccentAmber
+                            ? pal.AccentSecondary
                             : hasItem
-                                ? new Color(ObsidianGlassTokens.AccentEmerald.R, ObsidianGlassTokens.AccentEmerald.G, ObsidianGlassTokens.AccentEmerald.B, 0.78f)
-                                : new Color(ObsidianGlassTokens.AccentCyan.R, ObsidianGlassTokens.AccentCyan.G, ObsidianGlassTokens.AccentCyan.B, 0.34f);
+                                ? new Color(pal.AccentEmerald.R, pal.AccentEmerald.G, pal.AccentEmerald.B, 0.72f)
+                                : new Color(pal.AccentPrimary.R, pal.AccentPrimary.G, pal.AccentPrimary.B, 0.36f);
 
-                float lineW = isDragHinted ? (1.3f + 1.1f * _dragHintPulse) : isHovered ? 2.0f : hasItem ? 1.5f : 1.0f;
+                float lineW = isDragHinted ? (1.3f + 1.1f * _dragHintPulse) : isHovered ? 1.8f : hasItem ? 1.4f : 1.0f;
 
                 if (def.Region is SlotRegion.BottomLeft or SlotRegion.BottomRight)
                 {
                     Vector2 slotTop = new(box.Position.X + box.Size.X * 0.5f, box.Position.Y);
-                    Vector2 elbow = new(slotTop.X, Mathf.Lerp(slotTop.Y, anchor.Y, 0.35f));
+                    Vector2 elbow = new(slotTop.X, Mathf.Lerp(slotTop.Y, anchor.Y, 0.28f));
                     DrawLine(slotTop, elbow, lineCol, lineW, antialiased: true);
                     DrawLine(elbow, anchor, lineCol, lineW, antialiased: true);
-                    DrawCircle(anchor, isHovered ? 3.5f : hasItem ? 3.0f : 2.2f, lineCol);
+                    DrawCircle(anchor, isHovered ? 3.2f : hasItem ? 2.6f : 2.0f, lineCol);
                 }
                 else
                 {
-                    float slotEdgeX = def.Region == SlotRegion.LeftColumn ? (box.Position.X + box.Size.X) : box.Position.X;
+                    bool isLeft = def.Region is SlotRegion.LeftSingle or SlotRegion.LeftPairOuter or SlotRegion.LeftPairInner;
+                    float slotEdgeX = isLeft ? (box.Position.X + box.Size.X) : box.Position.X;
                     float slotMidY = box.Position.Y + box.Size.Y * 0.5f;
                     Vector2 slotEdge = new(slotEdgeX, slotMidY);
-                    float elbowX = Mathf.Lerp(slotEdge.X, anchor.X, 0.32f);
+                    float elbowX = Mathf.Lerp(slotEdge.X, anchor.X, 0.36f);
                     Vector2 elbow = new(elbowX, slotMidY);
                     DrawLine(slotEdge, elbow, lineCol, lineW, antialiased: true);
                     DrawLine(elbow, anchor, lineCol, lineW, antialiased: true);
-                    DrawCircle(anchor, isHovered ? 3.5f : hasItem ? 3.0f : 2.2f, lineCol);
+                    DrawCircle(anchor, isHovered ? 3.2f : hasItem ? 2.6f : 2.0f, lineCol);
                 }
             }
         }
     }
 
     // =========================================================================
-    // Helper Control: Single Body-Part Equipment Slot Box (Drag & Drop + 2H Lock)
+    // Helper Control: Square Dark-Glass Equipment Slot Box (Drag & Drop + 2H Lock)
     // =========================================================================
     private partial class EquipmentSlotBox : PanelContainer
     {
@@ -1837,6 +2030,7 @@ public partial class InventoryEquipmentPanel : Control
         public bool HasEquippedItem => _equippedItem is not null;
         public bool IsLocked => _lockedByTwoHanded;
 
+        private readonly IObsidianGlassTheme _theme;
         private readonly IArtAssetRegistry? _art;
         private readonly string _slotKey;
         private readonly string _slotLabel;
@@ -1846,126 +2040,139 @@ public partial class InventoryEquipmentPanel : Control
         private bool _lockedByTwoHanded;
         private TextureRect _iconRect = null!;
         private Label _placeholderX = null!;
-        private Label _titleLabel = null!;
+        private Label? _cornerTagLabel;
         private StyleBoxFlat _normalStyle = null!;
         private StyleBoxFlat _equippedStyle = null!;
         private StyleBoxFlat _lockedStyle = null!;
         private StyleBoxFlat _hintStyle = null!;
         private bool _hintActive;
 
-        public EquipmentSlotBox(IObsidianGlassTheme theme, IArtAssetRegistry? art, string slotKey, string slotLabel)
+        public EquipmentSlotBox(
+            IObsidianGlassTheme theme,
+            IArtAssetRegistry? art,
+            string slotKey,
+            string slotLabel,
+            string? cornerTag = null)
         {
+            _theme = theme;
             _art = art;
             _slotKey = slotKey;
             _slotLabel = slotLabel;
             MouseDefaultCursorShape = CursorShape.PointingHand;
 
-            _normalStyle = theme.CreateInsetCardStyle(focused: false, cornerRadius: 6, padH: 5, padV: 2);
-            _equippedStyle = theme.CreateInsetCardStyle(focused: true, cornerRadius: 6, padH: 5, padV: 2);
-            _equippedStyle.BorderColor = new Color(
-                ObsidianGlassTokens.AccentEmerald.R,
-                ObsidianGlassTokens.AccentEmerald.G,
-                ObsidianGlassTokens.AccentEmerald.B,
-                0.78f);
-
-            _lockedStyle = new StyleBoxFlat
-            {
-                BgColor = new Color(0.08f, 0.09f, 0.11f, 0.65f),
-                BorderColor = new Color(0.32f, 0.36f, 0.42f, 0.45f),
-                BorderWidthTop = 1,
-                BorderWidthBottom = 1,
-                BorderWidthLeft = 1,
-                BorderWidthRight = 1,
-                CornerRadiusTopLeft = 6,
-                CornerRadiusTopRight = 6,
-                CornerRadiusBottomLeft = 6,
-                CornerRadiusBottomRight = 6,
-                ContentMarginLeft = 5,
-                ContentMarginRight = 5,
-                ContentMarginTop = 2,
-                ContentMarginBottom = 2,
-            };
-
-            _hintStyle = theme.CreateInsetCardStyle(focused: true, cornerRadius: 6, padH: 5, padV: 2);
-            _hintStyle.BorderWidthTop = 2;
-            _hintStyle.BorderWidthBottom = 2;
-            _hintStyle.BorderWidthLeft = 2;
-            _hintStyle.BorderWidthRight = 2;
-            _hintStyle.ShadowSize = 6;
-
+            BuildStyles();
             AddThemeStyleboxOverride("panel", _normalStyle);
 
-            var hbox = new HBoxContainer
+            var root = new Control
             {
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 SizeFlagsVertical = SizeFlags.ExpandFill,
-                Alignment = BoxContainer.AlignmentMode.Begin,
                 MouseFilter = MouseFilterEnum.Ignore,
             };
-            hbox.AddThemeConstantOverride("separation", 5);
-            AddChild(hbox);
+            AddChild(root);
 
-            var iconBox = new CenterContainer
+            var center = new CenterContainer
             {
-                CustomMinimumSize = new Vector2(22, 22),
                 MouseFilter = MouseFilterEnum.Ignore,
             };
-            hbox.AddChild(iconBox);
+            center.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            root.AddChild(center);
 
             _iconRect = new TextureRect
             {
-                CustomMinimumSize = new Vector2(20, 20),
+                CustomMinimumSize = new Vector2(28, 28),
                 ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
                 StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
                 Visible = false,
                 MouseFilter = MouseFilterEnum.Ignore,
             };
-            iconBox.AddChild(_iconRect);
+            center.AddChild(_iconRect);
 
             _placeholderX = new Label
             {
-                Text = "·",
+                Text = "",
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                CustomMinimumSize = new Vector2(20, 20),
                 MouseFilter = MouseFilterEnum.Ignore,
             };
-            _placeholderX.AddThemeFontSizeOverride("font_size", 12);
-            _placeholderX.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
-            iconBox.AddChild(_placeholderX);
+            _placeholderX.AddThemeFontSizeOverride("font_size", 14);
+            _placeholderX.AddThemeColorOverride("font_color", _theme.ActivePalette.TextDim);
+            center.AddChild(_placeholderX);
 
-            _titleLabel = new Label
+            if (!string.IsNullOrEmpty(cornerTag))
             {
-                Text = slotLabel,
-                SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                VerticalAlignment = VerticalAlignment.Center,
-                ClipText = true,
-                MouseFilter = MouseFilterEnum.Ignore,
-            };
-            _titleLabel.AddThemeFontSizeOverride("font_size", 10);
-            _titleLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
-            hbox.AddChild(_titleLabel);
+                _cornerTagLabel = new Label
+                {
+                    Text = cornerTag,
+                    MouseFilter = MouseFilterEnum.Ignore,
+                };
+                _cornerTagLabel.SetAnchorsPreset(LayoutPreset.TopLeft);
+                _cornerTagLabel.OffsetLeft = 2;
+                _cornerTagLabel.OffsetTop = 0;
+                _cornerTagLabel.AddThemeFontSizeOverride("font_size", 8);
+                _cornerTagLabel.AddThemeColorOverride("font_color", _theme.ActivePalette.TextDim);
+                root.AddChild(_cornerTagLabel);
+            }
 
             MouseEntered += () => Hovered?.Invoke(_equippedItem);
             MouseExited += () => HoverExited?.Invoke();
+        }
+
+        private void BuildStyles()
+        {
+            var pal = _theme.ActivePalette;
+            _normalStyle = _theme.CreateInsetCardStyle(focused: false, cornerRadius: 5, padH: 2, padV: 2);
+            _normalStyle.BorderColor = new Color(pal.AccentPrimary.R, pal.AccentPrimary.G, pal.AccentPrimary.B, 0.34f);
+
+            _equippedStyle = _theme.CreateInsetCardStyle(focused: true, cornerRadius: 5, padH: 2, padV: 2);
+            _equippedStyle.BorderColor = new Color(pal.AccentEmerald.R, pal.AccentEmerald.G, pal.AccentEmerald.B, 0.85f);
+
+            _lockedStyle = new StyleBoxFlat
+            {
+                BgColor = new Color(0.06f, 0.07f, 0.10f, 0.65f),
+                BorderColor = new Color(0.32f, 0.36f, 0.42f, 0.42f),
+                BorderWidthTop = 1,
+                BorderWidthBottom = 1,
+                BorderWidthLeft = 1,
+                BorderWidthRight = 1,
+                CornerRadiusTopLeft = 5,
+                CornerRadiusTopRight = 5,
+                CornerRadiusBottomLeft = 5,
+                CornerRadiusBottomRight = 5,
+                ContentMarginLeft = 2,
+                ContentMarginRight = 2,
+                ContentMarginTop = 2,
+                ContentMarginBottom = 2,
+            };
+
+            _hintStyle = _theme.CreateInsetCardStyle(focused: true, cornerRadius: 5, padH: 2, padV: 2);
+            _hintStyle.BorderWidthTop = 2;
+            _hintStyle.BorderWidthBottom = 2;
+            _hintStyle.BorderWidthLeft = 2;
+            _hintStyle.BorderWidthRight = 2;
+            _hintStyle.ShadowSize = 6;
+        }
+
+        public void RefreshTheme()
+        {
+            BuildStyles();
+            if (_cornerTagLabel is not null && IsInstanceValid(_cornerTagLabel))
+                _cornerTagLabel.AddThemeColorOverride("font_color", _theme.ActivePalette.TextDim);
+            if (!_hintActive)
+            {
+                AddThemeStyleboxOverride("panel", _lockedByTwoHanded ? _lockedStyle : _equippedItem is not null ? _equippedStyle : _normalStyle);
+            }
         }
 
         public void SetDragHintPulse(float pulse)
         {
             if (_lockedByTwoHanded) return;
             _hintActive = true;
+            var amber = _theme.ActivePalette.AccentSecondary;
             float borderAlpha = 0.22f + 0.78f * pulse;
             float shadowAlpha = 0.06f + 0.36f * pulse;
-            _hintStyle.BorderColor = new Color(
-                ObsidianGlassTokens.AccentAmber.R,
-                ObsidianGlassTokens.AccentAmber.G,
-                ObsidianGlassTokens.AccentAmber.B,
-                borderAlpha);
-            _hintStyle.ShadowColor = new Color(
-                ObsidianGlassTokens.AccentAmber.R,
-                ObsidianGlassTokens.AccentAmber.G,
-                ObsidianGlassTokens.AccentAmber.B,
-                shadowAlpha);
+            _hintStyle.BorderColor = new Color(amber.R, amber.G, amber.B, borderAlpha);
+            _hintStyle.ShadowColor = new Color(amber.R, amber.G, amber.B, shadowAlpha);
             AddThemeStyleboxOverride("panel", _hintStyle);
         }
 
@@ -1998,8 +2205,6 @@ public partial class InventoryEquipmentPanel : Control
             _placeholderX.Text = "—";
             _placeholderX.Visible = true;
             _placeholderX.AddThemeColorOverride("font_color", new Color(0.45f, 0.49f, 0.56f, 0.70f));
-            _titleLabel.Text = "Off-Hand (2H Locked)";
-            _titleLabel.AddThemeColorOverride("font_color", new Color(0.48f, 0.52f, 0.58f, 0.75f));
             AddThemeStyleboxOverride("panel", _lockedStyle);
             MouseDefaultCursorShape = CursorShape.Forbidden;
             TooltipText = string.IsNullOrWhiteSpace(weaponName)
@@ -2017,11 +2222,8 @@ public partial class InventoryEquipmentPanel : Control
                 _equippedTexture = null;
                 _iconRect.Texture = null;
                 _iconRect.Visible = false;
-                _placeholderX.Text = "·";
-                _placeholderX.Visible = true;
-                _placeholderX.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
-                _titleLabel.Text = _slotLabel;
-                _titleLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
+                _placeholderX.Text = "";
+                _placeholderX.Visible = false;
                 AddThemeStyleboxOverride("panel", _normalStyle);
                 return;
             }
@@ -2040,11 +2242,9 @@ public partial class InventoryEquipmentPanel : Control
                 _iconRect.Visible = false;
                 _placeholderX.Text = "X";
                 _placeholderX.Visible = true;
-                _placeholderX.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
+                _placeholderX.AddThemeColorOverride("font_color", _theme.ActivePalette.AccentSecondary);
             }
 
-            _titleLabel.Text = item.Name;
-            _titleLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
             AddThemeStyleboxOverride("panel", _equippedStyle);
         }
 

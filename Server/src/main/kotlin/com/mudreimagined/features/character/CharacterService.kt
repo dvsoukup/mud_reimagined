@@ -7,6 +7,7 @@ import com.mudreimagined.features.items.WearSlot
 import com.mudreimagined.features.magic.SpellCatalogRepository
 import com.mudreimagined.features.realm.RealmCatalogRepository
 import com.mudreimagined.protocol.CharacterStateEvent
+import com.mudreimagined.protocol.accumulatedStatProto
 import com.mudreimagined.protocol.activeBuffProto
 import com.mudreimagined.protocol.characterStateEvent
 import com.mudreimagined.protocol.eventEnvelope
@@ -960,6 +961,26 @@ class DefaultCharacterService(
             } else {
                 0L
             }
+            gearStats.addAll(
+                CharacterStatAccumulator.computeGearOnlyStats(player).map { s ->
+                    accumulatedStatProto {
+                        label = s.label
+                        value = s.value
+                        category = s.category
+                        isPercent = s.isPercent
+                    }
+                },
+            )
+            totalAbilityBonuses.addAll(
+                CharacterStatAccumulator.computeTotalAbilityBonuses(player).map { s ->
+                    accumulatedStatProto {
+                        label = s.label
+                        value = s.value
+                        category = s.category
+                        isPercent = s.isPercent
+                    }
+                },
+            )
         }
     }
 

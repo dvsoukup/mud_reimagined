@@ -22,7 +22,10 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     /// <summary>Raised when the player clicks the bag button to open or close the Inventory &amp; Equipment window.</summary>
     public event Action? InventoryToggleRequested;
 
-    /// <summary>Raised whenever the player drags and drops to reorder the character stat pills (Bag/Wealth/Encum/Lives).</summary>
+    /// <summary>Raised when the player clicks the stats button to open or close the Character Stats &amp; Abilities window.</summary>
+    public event Action? StatsToggleRequested;
+
+    /// <summary>Raised whenever the player drags and drops to reorder the character stat pills (Bag/Stats/Wealth/Encum/Lives).</summary>
     public event Action<List<string>>? PillOrderChanged;
 
     /// <summary>Raised when the player clicks the reset-rate icon button next to the XP bar.</summary>
@@ -31,7 +34,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     private const int SectionSeparationPx = 7;
     private const int VitalBarHeightPx = 20;
     private const int XpBarHeightPx = 15;
-    private const int MovementBarHeightPx = 6;
+    private const int MovementBarHeightPx = 8;
     private const float MovementBarWidthRatio = 0.34f;
     private const float MovementBarSpacerRatio = 0.66f;
     private const float MovementWithLogoutSpacerRatio = 0.32f;
@@ -56,8 +59,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     private double _xpRateRefreshAccum;
     private Label _movementLabel = null!;
     private Label _movementTimeLabel = null!;
-    private ProgressBar _movementBar = null!;
-    private StyleBoxFlat _movementFillStyle = null!;
+    private GlassyVitalBar _movementBar = null!;
     private long _lastMovementReadyAtEpochMs;
     private double _movementChargeDurationSec = 2.00;
     private double _movementElapsedSec;
@@ -66,8 +68,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     private VBoxContainer _logoutCol = null!;
     private Label _logoutLabel = null!;
     private Label _logoutTimeLabel = null!;
-    private ProgressBar _logoutBar = null!;
-    private StyleBoxFlat _logoutFillStyle = null!;
+    private GlassyVitalBar _logoutBar = null!;
     private Control _moveSpacer = null!;
     private long _lastLogoutReadyAtEpochMs;
     private double _logoutDurationSec = 10.0;
@@ -81,6 +82,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
     private RichTextLabel _encumValueLabel = null!;
     private Label _livesValueLabel = null!;
     private bool _inventoryOpen;
+    private bool _statsOpen;
 
     private VBoxContainer _statusEffectsList = null!;
     private VBoxContainer _partySection = null!;
@@ -245,38 +247,14 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
         _movementTimeLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
         moveHeaderRow.AddChild(_movementTimeLabel);
 
-        _movementBar = new ProgressBar
+        _movementBar = new GlassyVitalBar
         {
-            MinValue = 0.0,
-            MaxValue = 1.0,
-            Value = 1.0,
-            ShowPercentage = false,
             CustomMinimumSize = new Vector2(0, MovementBarHeightPx),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            EnableDamageTrail = false,
         };
-        var moveBg = new StyleBoxFlat
-        {
-            BgColor = ObsidianGlassTokens.InputBg,
-            BorderColor = ObsidianGlassTokens.PaneBorder,
-            BorderWidthTop = 1,
-            BorderWidthBottom = 1,
-            BorderWidthLeft = 1,
-            BorderWidthRight = 1,
-            CornerRadiusTopLeft = 3,
-            CornerRadiusTopRight = 3,
-            CornerRadiusBottomLeft = 3,
-            CornerRadiusBottomRight = 3,
-        };
-        _movementFillStyle = new StyleBoxFlat
-        {
-            BgColor = ObsidianGlassTokens.AccentEmerald,
-            CornerRadiusTopLeft = 2,
-            CornerRadiusTopRight = 2,
-            CornerRadiusBottomLeft = 2,
-            CornerRadiusBottomRight = 2,
-        };
-        _movementBar.AddThemeStyleboxOverride("background", moveBg);
-        _movementBar.AddThemeStyleboxOverride("fill", _movementFillStyle);
+        _movementBar.SetGradient(ObsidianGlassTokens.HpHealPreviewGradient);
+        _movementBar.SetProgress(1f, "", animateTrail: false);
         moveCol.AddChild(_movementBar);
 
         // Adjacent 10-second Logout progress bar (shown while kneeling to exit the realm)
@@ -310,26 +288,14 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
         _logoutTimeLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentAmber);
         logoutHeaderRow.AddChild(_logoutTimeLabel);
 
-        _logoutBar = new ProgressBar
+        _logoutBar = new GlassyVitalBar
         {
-            MinValue = 0.0,
-            MaxValue = 1.0,
-            Value = 0.0,
-            ShowPercentage = false,
             CustomMinimumSize = new Vector2(0, MovementBarHeightPx),
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            EnableDamageTrail = false,
         };
-        var logoutBg = (StyleBoxFlat)moveBg.Duplicate();
-        _logoutFillStyle = new StyleBoxFlat
-        {
-            BgColor = ObsidianGlassTokens.AccentAmber,
-            CornerRadiusTopLeft = 2,
-            CornerRadiusTopRight = 2,
-            CornerRadiusBottomLeft = 2,
-            CornerRadiusBottomRight = 2,
-        };
-        _logoutBar.AddThemeStyleboxOverride("background", logoutBg);
-        _logoutBar.AddThemeStyleboxOverride("fill", _logoutFillStyle);
+        _logoutBar.SetGradient(ObsidianGlassTokens.HpWarningGradient);
+        _logoutBar.SetProgress(0f, "", animateTrail: false);
         _logoutCol.AddChild(_logoutBar);
 
         _moveSpacer = new Control
@@ -349,6 +315,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
         vbox.AddChild(_pillsRow);
 
         _pillsById["bag"] = CreateBagPill();
+        _pillsById["stats"] = CreateStatsPill();
         _pillsById["wealth"] = CreateStatPill("wealth", "WEALTH", "--", ObsidianGlassTokens.AccentAmber, stretchRatio: 1.0f, out _wealthValueLabel);
         _pillsById["encum"] = CreateEncumPill(stretchRatio: 1.1f, out _encumValueLabel);
         _pillsById["lives"] = CreateStatPill("lives", "LIVES", "9", ObsidianGlassTokens.AccentCyan, stretchRatio: 0.62f, out _livesValueLabel);
@@ -424,7 +391,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
             double progress = _movementChargeDurationSec > 0.001
                 ? Math.Clamp(_movementElapsedSec / _movementChargeDurationSec, 0.0, 1.0)
                 : 1.0;
-            _movementBar.Value = progress;
+            _movementBar.SetProgress((float)progress, "", animateTrail: false);
 
             double remainingSec = Math.Max(0.0, _movementChargeDurationSec - _movementElapsedSec);
             if (_movementTimeLabel is not null)
@@ -437,7 +404,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
             if (progress >= 1.0)
             {
                 _movementRecharging = false;
-                _movementFillStyle.BgColor = ObsidianGlassTokens.AccentEmerald;
+                _movementBar.SetGradient(ObsidianGlassTokens.HpHealPreviewGradient);
                 _movementLabel.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextDim);
                 _movementTimeLabel?.AddThemeColorOverride("font_color", ObsidianGlassTokens.AccentEmerald);
             }
@@ -449,7 +416,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
             double progress = _logoutDurationSec > 0.001
                 ? Math.Clamp(_logoutElapsedSec / _logoutDurationSec, 0.0, 1.0)
                 : 1.0;
-            _logoutBar.Value = progress;
+            _logoutBar.SetProgress((float)progress, "", animateTrail: false);
 
             double remainingSec = Math.Max(0.0, _logoutDurationSec - _logoutElapsedSec);
             if (_logoutTimeLabel is not null)
@@ -521,6 +488,12 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
         _inventoryOpen = isOpen;
     }
 
+    /// <summary>Syncs the visual state of the stats pill when the character stats &amp; abilities window opens or closes.</summary>
+    public void SetStatsOpenState(bool isOpen)
+    {
+        _statsOpen = isOpen;
+    }
+
     /// <summary>Applies a saved client-wide order for the character stat pills (Bag, Wealth, Encum, Lives).</summary>
     public void ApplyPillOrder(IReadOnlyList<string>? order)
     {
@@ -560,12 +533,13 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
             _movementRecharging = remainingMs > 0L;
             if (_movementBar is not null)
             {
-                _movementBar.Value = _movementRecharging
-                    ? Math.Clamp(_movementElapsedSec / _movementChargeDurationSec, 0.0, 1.0)
-                    : 1.0;
-                _movementFillStyle.BgColor = _movementRecharging
-                    ? ObsidianGlassTokens.AccentCyan
-                    : ObsidianGlassTokens.AccentEmerald;
+                float moveProgress = _movementRecharging
+                    ? (float)Math.Clamp(_movementElapsedSec / _movementChargeDurationSec, 0.0, 1.0)
+                    : 1.0f;
+                _movementBar.SetGradient(_movementRecharging
+                    ? _theme.ActivePalette.ManaGradient
+                    : ObsidianGlassTokens.HpHealPreviewGradient);
+                _movementBar.SetProgress(moveProgress, "", animateTrail: false);
                 _movementLabel.AddThemeColorOverride(
                     "font_color",
                     _movementRecharging ? ObsidianGlassTokens.AccentCyan : ObsidianGlassTokens.TextDim);
@@ -594,7 +568,7 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
                 _logoutActive = true;
                 if (_logoutBar is not null)
                 {
-                    _logoutBar.Value = Math.Clamp(_logoutElapsedSec / _logoutDurationSec, 0.0, 1.0);
+                    _logoutBar.SetProgress((float)Math.Clamp(_logoutElapsedSec / _logoutDurationSec, 0.0, 1.0), "", animateTrail: false);
                 }
                 if (_logoutTimeLabel is not null)
                 {
@@ -850,6 +824,54 @@ public partial class CharacterStatsPanel : PanelContainer, IDashboardCardControl
             var lbl = new Label
             {
                 Text = "BAG",
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MouseFilter = MouseFilterEnum.Ignore,
+            };
+            lbl.AddThemeFontSizeOverride("font_size", 10);
+            lbl.AddThemeColorOverride("font_color", ObsidianGlassTokens.TextMain);
+            center.AddChild(lbl);
+        }
+
+        return pill;
+    }
+
+    private DraggableStatPill CreateStatsPill()
+    {
+        var pill = new DraggableStatPill("stats", "STATS", _theme, stretchRatio: 0f)
+        {
+            CustomMinimumSize = new Vector2(44, 40),
+            SizeFlagsHorizontal = SizeFlags.ShrinkCenter,
+            TooltipText = "Open Character Stats & Abilities (Drag to reorder)",
+            MouseDefaultCursorShape = CursorShape.PointingHand,
+        };
+        pill.PillDroppedOnMe += OnPillReordered;
+        pill.Clicked += () => StatsToggleRequested?.Invoke();
+
+        var center = new CenterContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill,
+            MouseFilter = MouseFilterEnum.Ignore,
+        };
+        pill.AddChild(center);
+
+        var statsTex = _art?.TryGet(ArtCategory.Items, ItemArtResolver.StatsIconAssetKey);
+        if (statsTex is not null)
+        {
+            center.AddChild(new TextureRect
+            {
+                Texture = statsTex,
+                CustomMinimumSize = new Vector2(28, 28),
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                MouseFilter = MouseFilterEnum.Ignore,
+            });
+        }
+        else
+        {
+            var lbl = new Label
+            {
+                Text = "STAT",
                 HorizontalAlignment = HorizontalAlignment.Center,
                 MouseFilter = MouseFilterEnum.Ignore,
             };

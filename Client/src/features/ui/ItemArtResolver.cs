@@ -3,41 +3,26 @@ using MudReimagined.Protocol;
 namespace MudReimagined.Features.UI;
 
 /// <summary>
-/// Maps catalog item IDs and display names to painterly item art asset keys under
-/// <c>res://assets/art/items/&lt;key&gt;.png</c>. Returns <c>null</c> for items that do not
-/// yet have dedicated art assets so the UI renders an explicit "X" placeholder.
+/// Strictly maps each catalog item 1-to-1 to its own unique painterly item art asset under
+/// <c>res://assets/art/items/&lt;key&gt;.png</c>. Never reuses generic archetype icons across
+/// unrelated items: returns <c>null</c> for any item that does not yet have its own dedicated
+/// art asset so the UI renders an explicit "X" placeholder.
 /// </summary>
-public static class ItemArtResolver
+public static partial class ItemArtResolver
 {
     /// <summary>Asset key for the clickable shining bag icon in the Character pane.</summary>
     public const string ShiningBagAssetKey = "shining_bag";
 
-    private static readonly Dictionary<int, string> ByItemId = new()
-    {
-        [1] = "rusty_short_sword",
-        [2] = "iron_longsword",
-        [3] = "steel_broadsword",
-        [4] = "keen_dagger",
-        [5] = "oak_quarterstaff",
-        [6] = "iron_mace",
-        [7] = "battle_axe",
-        [8] = "elven_rapier",
-        [10] = "leather_jerkin",
-        [11] = "studded_leather_armor",
-        [12] = "chainmail_hauberk",
-        [13] = "wooden_buckler",
-        [14] = "iron_kite_shield",
-        [15] = "cloth_robe",
-        [16] = "leather_boots",
-        [17] = "iron_helm",
-        [18] = "wolf_pelt_cloak",
-        [19] = "silver_ring_of_warding",
-        [20] = "torch",
-        [21] = "minor_healing_potion",
-        [40] = "hunting_shortbow",
-    };
+    /// <summary>Asset key for the clickable stats &amp; abilities icon in the Character pane.</summary>
+    public const string StatsIconAssetKey = "stats_icon";
 
-    private static readonly Dictionary<string, string> ByItemName = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>Asset key for the holographic wireframe warrior silhouette in the Equipment UI.</summary>
+    public const string PaperDollSilhouetteAssetKey = "paperdoll_silhouette";
+
+    /// <summary>
+    /// Exact-name mapping for the initial hand-crafted painterly item assets.
+    /// </summary>
+    private static readonly Dictionary<string, string> ByExactName = new(StringComparer.OrdinalIgnoreCase)
     {
         ["rusty short sword"] = "rusty_short_sword",
         ["iron longsword"] = "iron_longsword",
@@ -68,6 +53,8 @@ public static class ItemArtResolver
     public static readonly string[] AllAssetKeys =
     {
         ShiningBagAssetKey,
+        StatsIconAssetKey,
+        PaperDollSilhouetteAssetKey,
         "rusty_short_sword",
         "iron_longsword",
         "steel_broadsword",
@@ -92,8 +79,8 @@ public static class ItemArtResolver
     };
 
     /// <summary>
-    /// Resolves the painterly art asset key for an <see cref="InventoryItemProto"/>, or <c>null</c>
-    /// when no dedicated art asset has been created yet.
+    /// Resolves the unique painterly art asset key for an <see cref="InventoryItemProto"/>, or <c>null</c>
+    /// when no dedicated art asset has been created for this item yet.
     /// </summary>
     public static string? ResolveAssetKey(InventoryItemProto? item)
     {
@@ -102,23 +89,33 @@ public static class ItemArtResolver
     }
 
     /// <summary>
-    /// Resolves the painterly art asset key by item catalog ID or item name, or <c>null</c>
-    /// when no dedicated art asset exists.
+    /// Resolves the unique painterly art asset key for a <see cref="GroundItemProto"/>, or <c>null</c>
+    /// when no dedicated art asset has been created for this item yet.
+    /// </summary>
+    public static string? ResolveAssetKey(GroundItemProto? ground)
+    {
+        if (ground is null) return null;
+        return ResolveAssetKey(ground.ItemId, ground.Name);
+    }
+
+    /// <summary>
+    /// Resolves the unique painterly art asset key strictly by PostgreSQL item ID or exact item name,
+    /// returning <c>null</c> when no dedicated asset exists yet.
     /// </summary>
     public static string? ResolveAssetKey(int itemId, string? itemName)
     {
-        if (itemId > 0 && ByItemId.TryGetValue(itemId, out string? byId))
-        {
-            return byId;
-        }
-
         if (!string.IsNullOrWhiteSpace(itemName))
         {
             string trimmed = itemName.Trim();
-            if (ByItemName.TryGetValue(trimmed, out string? byExactName))
+            if (ByExactName.TryGetValue(trimmed, out string? byExactName))
             {
                 return byExactName;
             }
+        }
+
+        if (itemId > 0 && ByPostgresItemId.TryGetValue(itemId, out string? byId))
+        {
+            return byId;
         }
 
         return null;

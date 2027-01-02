@@ -128,6 +128,7 @@ public partial class DioramaWorldController : Node3D
     private DeveloperToolsBar? _devToolsBar;
     private TopLeftMenuHub _menuHub = null!;
     private InventoryEquipmentPanel _inventoryPanel = null!;
+    private CharacterAbilitiesPanel _abilitiesPanel = null!;
     private ShopVendorPanel _shopPanel = null!;
     private AuthOverlayPanel _authOverlay = null!;
     private MudTerminalPanel _terminalPanel = null!;
@@ -535,6 +536,11 @@ public partial class DioramaWorldController : Node3D
             _inventoryPanel.ToggleWindow();
             _statsPanel.SetInventoryOpenState(_inventoryPanel.Visible);
         };
+        _statsPanel.StatsToggleRequested += () =>
+        {
+            _abilitiesPanel.ToggleWindow();
+            _statsPanel.SetStatsOpenState(_abilitiesPanel.Visible);
+        };
         _statsPanel.OnXpGained += xpGain =>
         {
             CombatVfxOverlay.SpawnFloatingXpPopup(_worldViewport, _playerPos, xpGain);
@@ -644,6 +650,11 @@ public partial class DioramaWorldController : Node3D
         _inventoryPanel.CommandRequested += OnTerminalCommandSubmitted;
         _inventoryPanel.Closed += () => _statsPanel.SetInventoryOpenState(false);
         _overlayThemeRoot.AddChild(_inventoryPanel);
+
+        _abilitiesPanel = new CharacterAbilitiesPanel(_uiTheme) { Visible = false };
+        _uiTheme.RegisterThemedRoot(_abilitiesPanel);
+        _abilitiesPanel.Closed += () => _statsPanel.SetStatsOpenState(false);
+        _overlayThemeRoot.AddChild(_abilitiesPanel);
 
         _shopPanel = new ShopVendorPanel(_uiTheme) { Visible = false };
         _uiTheme.RegisterThemedRoot(_shopPanel);
@@ -839,6 +850,8 @@ public partial class DioramaWorldController : Node3D
             _activeTargetName = "";
             _inventoryPanel.Visible = false;
             _statsPanel.SetInventoryOpenState(false);
+            _abilitiesPanel.Visible = false;
+            _statsPanel.SetStatsOpenState(false);
             _shopPanel.Visible = false;
 
             string departingKey = _activeCharacterPrefsKey;
@@ -918,6 +931,8 @@ public partial class DioramaWorldController : Node3D
         {
             if (_inventoryPanel is not null && IsInstanceValid(_inventoryPanel)) _inventoryPanel.Visible = false;
             if (_statsPanel is not null && IsInstanceValid(_statsPanel)) _statsPanel.SetInventoryOpenState(false);
+            if (_abilitiesPanel is not null && IsInstanceValid(_abilitiesPanel)) _abilitiesPanel.Visible = false;
+            if (_statsPanel is not null && IsInstanceValid(_statsPanel)) _statsPanel.SetStatsOpenState(false);
             if (_shopPanel is not null && IsInstanceValid(_shopPanel)) _shopPanel.Visible = false;
         }
         if (_worldViewport is not null && IsInstanceValid(_worldViewport))
@@ -1135,6 +1150,7 @@ public partial class DioramaWorldController : Node3D
         if (_sessionRoot is not null && IsInstanceValid(_sessionRoot)) _sessionRoot.QueueFree();
         if (_menuHub is not null && IsInstanceValid(_menuHub)) _menuHub.QueueFree();
         if (_inventoryPanel is not null && IsInstanceValid(_inventoryPanel)) _inventoryPanel.QueueFree();
+        if (_abilitiesPanel is not null && IsInstanceValid(_abilitiesPanel)) _abilitiesPanel.QueueFree();
         if (_shopPanel is not null && IsInstanceValid(_shopPanel)) _shopPanel.QueueFree();
         QueueFree();
     }
@@ -1595,6 +1611,7 @@ public partial class DioramaWorldController : Node3D
         (_menuHub is not null && _menuHub.IsPointInsideInteractiveUi(globalPos)) ||
         (_globalMenuHub is not null && _globalMenuHub.IsPointInsideInteractiveUi(globalPos)) ||
         (_inventoryPanel is not null && _inventoryPanel.Visible && _inventoryPanel.GetGlobalRect().HasPoint(globalPos)) ||
+        (_abilitiesPanel is not null && _abilitiesPanel.Visible && _abilitiesPanel.GetGlobalRect().HasPoint(globalPos)) ||
         (_shopPanel is not null && _shopPanel.Visible && _shopPanel.GetGlobalRect().HasPoint(globalPos)) ||
         (_authOverlay is not null && _authOverlay.Visible && _authOverlay.GetGlobalRect().HasPoint(globalPos));
 
@@ -1807,6 +1824,7 @@ public partial class DioramaWorldController : Node3D
             _statsPanel.ApplyState(charState);
             _menuHub.ApplyCharacterState(charState);
             _inventoryPanel.ApplyCharacterState(charState);
+            _abilitiesPanel.ApplyCharacterState(charState);
             _shopPanel.SetSellableInventory(charState.Inventory, charState.TotalCopper);
             _actorWheel.UpdateCharacterCapabilities(charState);
             _conversationPanel.SetLocalPlayerName(charState.Name);

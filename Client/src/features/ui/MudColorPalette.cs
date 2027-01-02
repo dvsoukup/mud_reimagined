@@ -48,6 +48,12 @@ public static class MudColorPalette
         "encum_medium" => "#facc15",     // Yellow
         "encum_heavy" => "#f87171",      // Red
         "party" => "#38bdf8",            // BrightSkyCyan (Party channel)
+        "help_topic" => "#facc15",       // Yellow (Help topic header title)
+        "help_badge" => "#d8b4fe",       // Light Purple ("Topic" badge)
+        "help_label" => "#00aa00",       // Dark Green (Section labels & table headers)
+        "help_divider" => "#00aa00",     // Dark Green (Topic card divider line)
+        "help_command" => "#ffffff",     // Bold White (Command syntax forms)
+        "help_text" => "#e2e8f0",        // White (Descriptions, values, notes)
         _ => "#e2e8f0",
     };
 
@@ -69,7 +75,9 @@ public static class MudColorPalette
                 seg.Role == "combat_toggle" ||
                 seg.Role == "death" ||
                 seg.Role == "who_rep_good" ||
-                seg.Role == "who_rep_fiend")
+                seg.Role == "who_rep_fiend" ||
+                seg.Role == "help_topic" ||
+                seg.Role == "help_command")
             {
                 sb.Append($"[color={hex}][b]{safe}[/b][/color]");
             }

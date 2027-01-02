@@ -46,6 +46,12 @@ object MudColorRole {
     const val ENCUM_LIGHT = "encum_light"
     const val ENCUM_MEDIUM = "encum_medium"
     const val ENCUM_HEAVY = "encum_heavy"
+    const val HELP_TOPIC = "help_topic"
+    const val HELP_BADGE = "help_badge"
+    const val HELP_LABEL = "help_label"
+    const val HELP_DIVIDER = "help_divider"
+    const val HELP_COMMAND = "help_command"
+    const val HELP_TEXT = "help_text"
 }
 
 class TerminalEmitter(

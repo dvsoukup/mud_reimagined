@@ -240,7 +240,7 @@ public static class UiPreferencesStore
     private static string NormalizeKey(string? characterKey) =>
         string.IsNullOrWhiteSpace(characterKey) ? "" : characterKey.Trim();
 
-    public static readonly string[] DefaultCharacterPillOrder = { "bag", "wealth", "encum", "lives" };
+    public static readonly string[] DefaultCharacterPillOrder = { "bag", "stats", "wealth", "encum", "lives" };
 
     public static List<string> NormalizeCharacterPillOrder(IReadOnlyList<string>? order)
     {

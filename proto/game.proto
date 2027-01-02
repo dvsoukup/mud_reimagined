@@ -204,6 +204,13 @@ message SpellSummaryProto {
   string target_type = 5;
 }
 
+message AccumulatedStatProto {
+  string label = 1;
+  int32 value = 2;
+  string category = 3; // "COMBAT", "ATTRIBUTES", "SKILLS"
+  bool is_percent = 4;
+}
+
 // Full authoritative character state pushed by the server whenever vitals, stats,
 // equipment, combat status, or buffs change.
 message CharacterStateEvent {
@@ -269,6 +276,8 @@ message CharacterStateEvent {
   int64 logout_duration_ms = 53;         // Total duration (ms) of the logout countdown (10000ms)
   int64 logout_ready_at_epoch_ms = 54;   // Server epoch ms when logout completes (0 if not logging out)
   int64 combat_cooldown_ready_at_epoch_ms = 55; // Server epoch ms when 30s post-combat logout cooldown expires
+  repeated AccumulatedStatProto gear_stats = 56;
+  repeated AccumulatedStatProto total_ability_bonuses = 57;
 }
 
 // Emitted on every melee swing or offensive spell impact so the client can animate

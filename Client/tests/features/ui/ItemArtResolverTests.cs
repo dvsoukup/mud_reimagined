@@ -36,14 +36,32 @@ public sealed class ItemArtResolverTests
     }
 
     [Theory]
-    [InlineData(22, "greater healing potion")]
-    [InlineData(30, "scroll of fireball")]
-    [InlineData(60, "leather backpack")]
-    [InlineData(999, "unknown artifact")]
-    public void ResolveAssetKeyReturnsNullForUncreatedAssets(int itemId, string name)
+    [InlineData(9, "grey robes", "item_9")]
+    [InlineData(12, "rigid leather tunic", "item_12")]
+    [InlineData(13, "studded leather tunic", "item_13")]
+    [InlineData(15, "scalemail tunic", "item_15")]
+    [InlineData(16, "brigandine leather tunic", "item_16")]
+    public void ResolveAssetKeyMatchesGeneratedPostgresItemsById(int itemId, string name, string expectedKey)
+    {
+        var proto = new InventoryItemProto { ItemId = itemId, Name = name };
+        Assert.Equal(expectedKey, ItemArtResolver.ResolveAssetKey(proto));
+    }
+
+    [Theory]
+    [InlineData(99901, "uncreated test item")]
+    [InlineData(99902, "unknown artifact")]
+    public void ResolveAssetKeyReturnsNullForUncreatedAssetsWithoutIdCollisions(int itemId, string name)
     {
         var proto = new InventoryItemProto { ItemId = itemId, Name = name };
         Assert.Null(ItemArtResolver.ResolveAssetKey(proto));
+    }
+
+    [Fact]
+    public void ResolveAssetKeyReturnsNullForNullOrEmptyInputs()
+    {
+        Assert.Null(ItemArtResolver.ResolveAssetKey((InventoryItemProto?)null));
+        Assert.Null(ItemArtResolver.ResolveAssetKey((GroundItemProto?)null));
+        Assert.Null(ItemArtResolver.ResolveAssetKey(0, ""));
     }
 
     [Theory]
@@ -100,13 +118,16 @@ public sealed class ItemArtResolverTests
     }
 
     [Fact]
-    public void NormalizeCharacterPillOrderPlacesBagFirstByDefaultAndPreservesCustomOrder()
+    public void NormalizeCharacterPillOrderPlacesBagAndStatsFirstByDefaultAndPreservesCustomOrder()
     {
         var def = UiPreferencesStore.NormalizeCharacterPillOrder(null);
-        Assert.Equal(new[] { "bag", "wealth", "encum", "lives" }, def);
+        Assert.Equal(new[] { "bag", "stats", "wealth", "encum", "lives" }, def);
 
-        var custom = UiPreferencesStore.NormalizeCharacterPillOrder(new[] { "wealth", "bag", "lives", "encum" });
-        Assert.Equal(new[] { "wealth", "bag", "lives", "encum" }, custom);
+        var custom = UiPreferencesStore.NormalizeCharacterPillOrder(new[] { "wealth", "bag", "stats", "lives", "encum" });
+        Assert.Equal(new[] { "wealth", "bag", "stats", "lives", "encum" }, custom);
+
+        var legacy = UiPreferencesStore.NormalizeCharacterPillOrder(new[] { "wealth", "bag", "lives", "encum" });
+        Assert.Equal(new[] { "wealth", "bag", "lives", "encum", "stats" }, legacy);
     }
 
     [Theory]

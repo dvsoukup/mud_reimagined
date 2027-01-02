@@ -21,7 +21,7 @@ public partial class GlassyVitalBar : Control
     private float _criticalIntensity;
     private float _criticalPulseTime;
 
-    private const float MinBarHeightPx = 10f;
+    private const float MinBarHeightPx = 6f;
     private const float DefaultBarHeightPx = 22f;
     private const int OverlayFontSizePx = 11;
 
@@ -58,10 +58,10 @@ public partial class GlassyVitalBar : Control
             ShadowColor = new Color(0.95f, 0.10f, 0.18f, 0.0f),
             ShadowSize = 14,
             ShadowOffset = Vector2.Zero,
-            CornerRadiusTopLeft = 11,
-            CornerRadiusTopRight = 11,
-            CornerRadiusBottomLeft = 11,
-            CornerRadiusBottomRight = 11,
+            CornerRadiusTopLeft = 5,
+            CornerRadiusTopRight = 5,
+            CornerRadiusBottomLeft = 5,
+            CornerRadiusBottomRight = 5,
             AntiAliasing = true,
         };
         _criticalHalo = new Panel
