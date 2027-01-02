@@ -127,6 +127,8 @@ class CommandServiceTest {
         val navigationService: DefaultWorldNavigationService,
         val bus: InMemoryMessageBus,
         val context: FakeClientEventContext,
+        val itemCatalog: InMemoryItemCatalogRepository,
+        val groundRepo: RoomGroundRepository,
     )
 
     /**
@@ -187,6 +189,8 @@ class CommandServiceTest {
             navigationService = navService,
             bus = bus,
             context = FakeClientEventContext(SESSION_ID),
+            itemCatalog = itemCatalog,
+            groundRepo = groundRepo,
         )
     }
 
@@ -508,6 +512,79 @@ class CommandServiceTest {
             assertTrue(terminalLines.any { it.contains("Current rate:") })
             assertTrue(terminalLines.any { it.contains("Level") && it.contains("Estimate at rate") })
             assertTrue(terminalLines.any { it.contains("At 1000 XP/hr") })
+
+            // Hide / stash item on ground -> hidden from normal floor, revealable via search & pickable
+            val sword = fixture.itemCatalog.createInstance(1)!!
+            leader.inventory.add(sword)
+            terminalLines.clear()
+            fixture.commandService.executeCommand(fixture.context, "stash ${sword.template.name}")
+            yield()
+            assertTrue(leader.inventory.none { it.instanceId == sword.instanceId })
+            assertTrue(terminalLines.any { it.contains("You hide ${sword.template.name}") })
+            val revealed = fixture.groundRepo.revealNextHiddenItems(leader.sessionId, leader.roomId, maxToReveal = 1)
+            assertEquals(1, revealed.size)
+            assertEquals(sword.instanceId, revealed.first().instanceId)
+
+            // Coinage across drop, get, hide/stash, give, share, deposit, and withdraw
+            fixture.groundRepo.clearRoom(leader.roomId)
+            leader.totalCopper = 100_000L // 10 gold
+            leader.bankCopper = 0L
+            follower.totalCopper = 0L
+
+            // Drop specific coinage & pick up partial/full coinage
+            fixture.commandService.executeCommand(fixture.context, "drop 2 gold")
+            assertEquals(80_000L, leader.totalCopper)
+            assertEquals(20_000L, fixture.groundRepo.get(leader.roomId)?.copper)
+
+            fixture.commandService.executeCommand(fixture.context, "get 50 silver")
+            assertEquals(85_000L, leader.totalCopper)
+            assertEquals(15_000L, fixture.groundRepo.get(leader.roomId)?.copper)
+
+            fixture.commandService.executeCommand(fixture.context, "get coins")
+            assertEquals(100_000L, leader.totalCopper)
+            assertEquals(0L, fixture.groundRepo.get(leader.roomId)?.copper)
+
+            // Hide / stash coinage -> stored in hiddenCopper, invisible on normal floor, retrievable by exact get or search+get
+            fixture.commandService.executeCommand(fixture.context, "stash 3 gold")
+            assertEquals(70_000L, leader.totalCopper)
+            assertEquals(0L, fixture.groundRepo.get(leader.roomId)?.copper)
+            assertEquals(30_000L, fixture.groundRepo.getHiddenCopper(leader.roomId))
+
+            fixture.commandService.executeCommand(fixture.context, "get 1 gold")
+            assertEquals(80_000L, leader.totalCopper)
+            assertEquals(20_000L, fixture.groundRepo.getHiddenCopper(leader.roomId))
+
+            assertEquals(20_000L, fixture.groundRepo.revealHiddenCopper(leader.sessionId, leader.roomId))
+            fixture.commandService.executeCommand(fixture.context, "get coins")
+            assertEquals(100_000L, leader.totalCopper)
+            assertEquals(0L, fixture.groundRepo.getHiddenCopper(leader.roomId))
+
+            // Give coinage (with and without "to")
+            fixture.commandService.executeCommand(fixture.context, "give 2 gold to Mira")
+            assertEquals(80_000L, leader.totalCopper)
+            assertEquals(20_000L, follower.totalCopper)
+
+            fixture.commandService.executeCommand(fixture.context, "give 50 silver Mira")
+            assertEquals(75_000L, leader.totalCopper)
+            assertEquals(25_000L, follower.totalCopper)
+
+            // Share coinage with denomination
+            fixture.commandService.executeCommand(fixture.context, "share 2 gold")
+            assertEquals(65_000L, leader.totalCopper)
+            assertEquals(35_000L, follower.totalCopper)
+
+            // Deposit & withdraw with denominations (and invalid input does not deposit everything)
+            fixture.commandService.executeCommand(fixture.context, "deposit notacoin")
+            assertEquals(65_000L, leader.totalCopper)
+            assertEquals(0L, leader.bankCopper)
+
+            fixture.commandService.executeCommand(fixture.context, "deposit 1 gold 50 silver")
+            assertEquals(50_000L, leader.totalCopper)
+            assertEquals(15_000L, leader.bankCopper)
+
+            fixture.commandService.executeCommand(fixture.context, "withdraw 50 silver")
+            assertEquals(55_000L, leader.totalCopper)
+            assertEquals(10_000L, leader.bankCopper)
         } finally {
             collectorJob.cancel()
         }

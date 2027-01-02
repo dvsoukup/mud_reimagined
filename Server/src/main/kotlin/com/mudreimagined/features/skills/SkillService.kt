@@ -76,10 +76,12 @@ data class SearchResult(
     val revealedTraps: List<Pair<LockableObject, TrapState>> = emptyList(),
     val revealedCaches: List<HiddenRoomCache> = emptyList(),
     val revealedHiddenItems: List<ItemInstance> = emptyList(),
+    val revealedHiddenCopper: Long = 0L,
 ) {
     val foundAnything: Boolean
         get() = revealedExits.isNotEmpty() || revealedTraps.isNotEmpty() ||
-            revealedCaches.isNotEmpty() || revealedHiddenItems.isNotEmpty()
+            revealedCaches.isNotEmpty() || revealedHiddenItems.isNotEmpty() ||
+            revealedHiddenCopper > 0L
 }
 
 /**
@@ -471,12 +473,21 @@ class SkillService(
             )
         }
 
-        // 4. Hidden room items already concealed in the room (progressively revealed on repeated searches)
+        // 4. Hidden room items & coins already concealed in the room (progressively revealed on repeated searches)
         val newlyRevealedHidden = groundRepository.revealNextHiddenItems(player.sessionId, player.roomId, maxToReveal = 1)
         for (hiddenItem in newlyRevealedHidden) {
             terminal.sendLineToSession(
                 player.sessionId,
                 "You spot a hidden ${hiddenItem.template.name} concealed here!",
+                MudColorRole.COMBAT_GOOD,
+                "loot",
+            )
+        }
+        val revealedHiddenCopper = groundRepository.revealHiddenCopper(player.sessionId, player.roomId)
+        if (revealedHiddenCopper > 0L) {
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You spot ${CurrencyHelper.breakdown(revealedHiddenCopper).formatText()} hidden here!",
                 MudColorRole.COMBAT_GOOD,
                 "loot",
             )
@@ -488,6 +499,7 @@ class SkillService(
             revealedTraps = revealedTraps,
             revealedCaches = revealedCaches,
             revealedHiddenItems = newlyRevealedHidden,
+            revealedHiddenCopper = revealedHiddenCopper,
         )
         if (!result.foundAnything) {
             terminal.sendLineToSession(

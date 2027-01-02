@@ -242,12 +242,12 @@ enum class CurrencyTier(
                     it.singularName == normalized ||
                     it.pluralName == normalized
             } ?: when (normalized) {
-                "cu", "cp", "farthing", "farthings" -> COPPER
-                "ag", "sp", "noble", "nobles" -> SILVER
-                "au", "gp", "crown", "crowns" -> GOLD
-                "pt", "pp", "plat", "piece", "pieces" -> PLATINUM
-                "ru", "rp", "rune", "runes" -> RUNIC
-                "ir", "ip", "irid", "sovereign", "sovereigns" -> IRIDIUM
+                "cu", "cp", "cop", "farthing", "farthings" -> COPPER
+                "ag", "sp", "sil", "silv", "noble", "nobles" -> SILVER
+                "au", "gp", "gol", "crown", "crowns" -> GOLD
+                "pt", "pp", "pla", "plat", "piece", "pieces" -> PLATINUM
+                "ru", "rp", "run", "rune", "runes" -> RUNIC
+                "ir", "ip", "iri", "irid", "sovereign", "sovereigns" -> IRIDIUM
                 else -> null
             }
         }
@@ -275,7 +275,32 @@ object CurrencyHelper {
     const val COPPER_PER_IRIDIUM = 10_000_000_000L
     private const val COINS_PER_WEIGHT_UNIT = 3L
 
-    private val CURRENCY_TOKEN_REGEX = Regex("""(\d+)\s*([a-zA-Z]+)""")
+    private val CURRENCY_TOKEN_REGEX = Regex(
+        """(\d+)\s*([a-zA-Z]+(?:\s+(?:farthing|farthings|noble|nobles|crown|crowns|piece|pieces|coin|coins|sovereign|sovereigns))?)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Structured result of parsing a player coinage argument for commands such as
+     * `drop`, `hide`/`stash`, `get`, `give`, `share`, `deposit`, and `withdraw`.
+     */
+    sealed class CoinCommandQuery {
+        /** Refers to all carried/ground coins (`"coins"`, `"coin"`, `"money"`). */
+        data object AllCoins : CoinCommandQuery()
+
+        /** Refers to all coins of a single denomination without a numeric count (e.g. `"gold"`, `"silver"`). */
+        data class AllOfTier(val tier: CurrencyTier) : CoinCommandQuery()
+
+        /**
+         * Refers to an explicit coin amount (e.g. `"5 gold"`, `"10s"`, `"2g 50s"`, `"100 copper"`).
+         * When a single denomination was specified, [tier] and [tierCount] are populated.
+         */
+        data class ExactAmount(
+            val totalCopper: Long,
+            val tier: CurrencyTier? = null,
+            val tierCount: Long? = null,
+        ) : CoinCommandQuery()
+    }
 
     /**
      * Breakdown of a total copper amount across all 6 currency tiers.
@@ -330,6 +355,15 @@ object CurrencyHelper {
             if (silver > 0) parts += "${silver}${CurrencyTier.SILVER.shortCode}"
             if (copper > 0 || parts.isEmpty()) parts += "${copper}${CurrencyTier.COPPER.shortCode}"
             return parts.joinToString(" ")
+        }
+
+        fun countOf(tier: CurrencyTier): Long = when (tier) {
+            CurrencyTier.IRIDIUM -> iridium
+            CurrencyTier.RUNIC -> runic
+            CurrencyTier.PLATINUM -> platinum
+            CurrencyTier.GOLD -> gold
+            CurrencyTier.SILVER -> silver
+            CurrencyTier.COPPER -> copper
         }
 
         private fun formatTierText(amount: Long, tier: CurrencyTier): String =
@@ -406,9 +440,71 @@ object CurrencyHelper {
         for (match in matches) {
             val amount = match.groupValues[1].toLongOrNull() ?: return null
             val tier = CurrencyTier.parse(match.groupValues[2]) ?: return null
-            total += toCopper(amount, tier)
+            if (amount > Long.MAX_VALUE / tier.copperValue) return null
+            val addition = toCopper(amount, tier)
+            if (total > Long.MAX_VALUE - addition) return null
+            total += addition
         }
         return total
+    }
+
+    /**
+     * Parses a player command argument as a coinage reference.
+     *
+     * Supports:
+     * - `"coins"`, `"coin"`, `"money"`, `"all coins"`, `"all money"` -> [CoinCommandQuery.AllCoins]
+     * - `"gold"`, `"silver"`, `"plat"`, `"gold crowns"`, `"g"` -> [CoinCommandQuery.AllOfTier]
+     * - `"5 gold"`, `"5g"`, `"2g 50s"`, `"10 copper farthings"` -> [CoinCommandQuery.ExactAmount]
+     * - Plain numbers (e.g. `"100"`) when [allowPlainNumber] is `true` -> [CoinCommandQuery.ExactAmount] in copper.
+     */
+    fun parseCoinCommand(input: String, allowPlainNumber: Boolean = false): CoinCommandQuery? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+        val normalized = trimmed.replace(Regex("\\s+"), " ").lowercase()
+
+        if (normalized in setOf("coin", "coins", "money", "all coin", "all coins", "all money")) {
+            return CoinCommandQuery.AllCoins
+        }
+
+        // Plain number (only when caller explicitly allows bare copper counts, e.g. deposit/withdraw/share)
+        trimmed.toLongOrNull()?.let { plain ->
+            return if (allowPlainNumber && plain > 0L) {
+                CoinCommandQuery.ExactAmount(plain, CurrencyTier.COPPER, plain)
+            } else {
+                null
+            }
+        }
+
+        // Lone denomination word/phrase without numeric count (e.g. "gold", "silver", "gold crowns")
+        CurrencyTier.parse(normalized)?.let { tier ->
+            return CoinCommandQuery.AllOfTier(tier)
+        }
+
+        // Counted currency expression (e.g. "5 gold", "2g 50s", "10 copper farthings")
+        val cleaned = trimmed.replace(",", " ")
+        val matches = CURRENCY_TOKEN_REGEX.findAll(cleaned).toList()
+        if (matches.isEmpty()) return null
+
+        val leftover = CURRENCY_TOKEN_REGEX.replace(cleaned, "").trim()
+        if (leftover.isNotEmpty()) return null
+
+        var total = 0L
+        var singleTier: CurrencyTier? = null
+        var singleCount: Long? = null
+        for (match in matches) {
+            val amount = match.groupValues[1].toLongOrNull() ?: return null
+            if (amount <= 0L) return null
+            val tier = CurrencyTier.parse(match.groupValues[2]) ?: return null
+            if (amount > Long.MAX_VALUE / tier.copperValue) return null
+            val addition = toCopper(amount, tier)
+            if (total > Long.MAX_VALUE - addition) return null
+            total += addition
+            if (matches.size == 1) {
+                singleTier = tier
+                singleCount = amount
+            }
+        }
+        return if (total > 0L) CoinCommandQuery.ExactAmount(total, singleTier, singleCount) else null
     }
 }
 
@@ -492,6 +588,7 @@ data class RoomGroundState(
     val items: MutableList<ItemInstance> = mutableListOf(),
     val hiddenItems: MutableList<ItemInstance> = mutableListOf(),
     var copper: Long = 0L,
+    var hiddenCopper: Long = 0L,
 )
 
 class RoomGroundRepository(
@@ -499,6 +596,7 @@ class RoomGroundRepository(
 ) {
     private val groundByRoom = ConcurrentHashMap<String, RoomGroundState>()
     private val revealedHiddenBySession = ConcurrentHashMap<String, MutableSet<String>>()
+    private val revealedHiddenCopperRoomsBySession = ConcurrentHashMap<String, MutableSet<String>>()
 
     init {
         // Seed a couple of atmospheric starter items at Silvermere East Gate so players can immediately test get/equip/drop
@@ -570,6 +668,38 @@ class RoomGroundRepository(
         }
     }
 
+    fun addHiddenCopper(roomId: String, copper: Long) {
+        if (copper <= 0L) return
+        val state = getOrCreate(roomId)
+        synchronized(state) {
+            state.hiddenCopper += copper
+        }
+    }
+
+    fun getHiddenCopper(roomId: String): Long {
+        val state = groundByRoom[roomId] ?: return 0L
+        synchronized(state) {
+            return state.hiddenCopper
+        }
+    }
+
+    /**
+     * Reveals hidden coins in [roomId] for [sessionId] if any exist and have not yet been revealed this visit.
+     *
+     * @return The hidden copper amount newly revealed, or `0L` if none or already revealed.
+     */
+    fun revealHiddenCopper(sessionId: String, roomId: String): Long {
+        val state = groundByRoom[roomId] ?: return 0L
+        val revealedRooms = revealedHiddenCopperRoomsBySession.computeIfAbsent(sessionId) { ConcurrentHashMap.newKeySet() }
+        synchronized(state) {
+            if (state.hiddenCopper <= 0L) return 0L
+            return if (revealedRooms.add(roomId)) state.hiddenCopper else 0L
+        }
+    }
+
+    fun hasRevealedHiddenCopper(sessionId: String, roomId: String): Boolean =
+        revealedHiddenCopperRoomsBySession[sessionId]?.contains(roomId) == true
+
     fun addHiddenItem(roomId: String, item: ItemInstance, nowMs: Long = System.currentTimeMillis()) {
         if (!item.isPermanent && item.droppedAtMs == 0L) {
             item.droppedAtMs = nowMs
@@ -624,6 +754,7 @@ class RoomGroundRepository(
      */
     fun clearRevealedHiddenForSession(sessionId: String) {
         revealedHiddenBySession.remove(sessionId)
+        revealedHiddenCopperRoomsBySession.remove(sessionId)
     }
 
     fun takeItem(roomId: String, query: String, sessionId: String? = null): ItemInstance? {
@@ -655,11 +786,48 @@ class RoomGroundRepository(
         }
     }
 
+    fun takeCopper(roomId: String, maxCopper: Long): Long {
+        if (maxCopper <= 0L) return 0L
+        val state = groundByRoom[roomId] ?: return 0L
+        synchronized(state) {
+            val taken = minOf(state.copper, maxCopper)
+            state.copper -= taken
+            return taken
+        }
+    }
+
     fun takeAllCopper(roomId: String): Long {
         val state = groundByRoom[roomId] ?: return 0L
         synchronized(state) {
             val amount = state.copper
             state.copper = 0L
+            return amount
+        }
+    }
+
+    fun takeHiddenCopper(roomId: String, maxCopper: Long): Long {
+        if (maxCopper <= 0L) return 0L
+        val state = groundByRoom[roomId] ?: return 0L
+        synchronized(state) {
+            val taken = minOf(state.hiddenCopper, maxCopper)
+            state.hiddenCopper -= taken
+            if (state.hiddenCopper <= 0L) {
+                for (rooms in revealedHiddenCopperRoomsBySession.values) {
+                    rooms.remove(roomId)
+                }
+            }
+            return taken
+        }
+    }
+
+    fun takeAllHiddenCopper(roomId: String): Long {
+        val state = groundByRoom[roomId] ?: return 0L
+        synchronized(state) {
+            val amount = state.hiddenCopper
+            state.hiddenCopper = 0L
+            for (rooms in revealedHiddenCopperRoomsBySession.values) {
+                rooms.remove(roomId)
+            }
             return amount
         }
     }

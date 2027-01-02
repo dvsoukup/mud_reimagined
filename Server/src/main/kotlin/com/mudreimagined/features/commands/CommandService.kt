@@ -331,7 +331,7 @@ class CommandService(
             "sea", "search" -> {
                 if (skillService != null) {
                     val searchRes = skillService.performSearch(player)
-                    if (searchRes.revealedCaches.isNotEmpty() || searchRes.revealedHiddenItems.isNotEmpty()) {
+                    if (searchRes.revealedCaches.isNotEmpty() || searchRes.revealedHiddenItems.isNotEmpty() || searchRes.revealedHiddenCopper > 0L) {
                         publishRoomGroundUpdate(player.roomId, player.realmId)
                     }
                 } else {
@@ -497,7 +497,9 @@ class CommandService(
                 }
             }
             "sneak", "hide", "stash" -> {
-                if (skillService != null) {
+                if ((verb == "hide" || verb == "stash") && args.isNotBlank()) {
+                    handleHideItem(player, args)
+                } else if (skillService != null) {
                     skillService.attemptStealth(player, isHide = verb == "hide" || verb == "stash")
                     characterService.publishState(player)
                 } else {
@@ -932,18 +934,53 @@ class CommandService(
     private suspend fun handleGive(player: PlayerCharacter, args: String) {
         val tokens = args.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (tokens.size < 2) {
-            terminal.sendLineToSession(player.sessionId, "Usage: give <item> <player>", MudColorRole.DEFAULT, "loot")
+            terminal.sendLineToSession(player.sessionId, "Usage: give <item|coins> [to] <player>", MudColorRole.DEFAULT, "loot")
             return
         }
         val targetName = tokens.last()
-        val rawItemPart = tokens.dropLast(1).joinToString(" ")
-        val (requestedCount, itemQuery) = parseCountAndQuery(rawItemPart)
+        val beforeTarget = tokens.dropLast(1)
+        val itemTokens = if (beforeTarget.size >= 2 && beforeTarget.last().equals("to", ignoreCase = true)) {
+            beforeTarget.dropLast(1)
+        } else {
+            beforeTarget
+        }
+        val rawItemPart = itemTokens.joinToString(" ").trim()
+        if (rawItemPart.isEmpty()) {
+            terminal.sendLineToSession(player.sessionId, "Usage: give <item|coins> [to] <player>", MudColorRole.DEFAULT, "loot")
+            return
+        }
         val recipient = characterService.charactersInRoom(player.roomId, player.realmId)
             .firstOrNull { it.sessionId != player.sessionId && it.name.startsWith(targetName, ignoreCase = true) }
         if (recipient == null) {
             terminal.sendLineToSession(player.sessionId, "You don't see '$targetName' here.", MudColorRole.DEFAULT, "loot")
             return
         }
+
+        val coinQuery = CurrencyHelper.parseCoinCommand(rawItemPart, allowPlainNumber = false)
+        if (coinQuery != null && !shouldFallbackCoinTierToInventoryItem(player, coinQuery, rawItemPart)) {
+            val giveCopper = resolveHeldCoinAmount(player.totalCopper, coinQuery)
+            if (giveCopper <= 0L || player.totalCopper < giveCopper) {
+                val label = when (coinQuery) {
+                    is CurrencyHelper.CoinCommandQuery.AllCoins -> "any coins"
+                    is CurrencyHelper.CoinCommandQuery.AllOfTier -> "any ${coinQuery.tier.pluralName}"
+                    is CurrencyHelper.CoinCommandQuery.ExactAmount -> CurrencyHelper.breakdown(coinQuery.totalCopper).formatText()
+                }
+                terminal.sendLineToSession(player.sessionId, "You don't have $label to give.", MudColorRole.COMBAT_HIT, "loot")
+                return
+            }
+            player.totalCopper -= giveCopper
+            recipient.totalCopper += giveCopper
+            val formatted = CurrencyHelper.breakdown(giveCopper).formatText()
+            terminal.sendLineToSession(player.sessionId, "You give $formatted to ${recipient.name}.", MudColorRole.ROOM_NOTICE, "loot")
+            terminal.sendLineToSession(recipient.sessionId, "${player.name} gives you $formatted.", MudColorRole.ROOM_NOTICE, "loot")
+            characterService.persistPlayerState(player)
+            characterService.persistPlayerState(recipient)
+            characterService.publishState(player)
+            characterService.publishState(recipient)
+            return
+        }
+
+        val (requestedCount, itemQuery) = parseCountAndQuery(rawItemPart)
         val given = mutableListOf<ItemInstance>()
         repeat(requestedCount) {
             val idx = player.inventory.indexOfFirst { it.template.name.equals(itemQuery, ignoreCase = true) }
@@ -1085,26 +1122,68 @@ class CommandService(
     }
 
     private suspend fun handleBankDeposit(player: PlayerCharacter, args: String) {
-        val amount = args.toLongOrNull() ?: player.totalCopper
+        val trimmed = args.trim()
+        val amount = if (trimmed.isEmpty() || trimmed.equals("all", ignoreCase = true)) {
+            player.totalCopper
+        } else {
+            val coinQuery = CurrencyHelper.parseCoinCommand(trimmed, allowPlainNumber = true)
+            if (coinQuery == null) {
+                terminal.sendLineToSession(
+                    player.sessionId,
+                    "Usage: deposit <amount [copper|silver|gold|platinum|runic|iridium] | all> (on hand: ${CurrencyHelper.breakdown(player.totalCopper).formatText()})",
+                    MudColorRole.DEFAULT,
+                    "system",
+                )
+                return
+            }
+            resolveHeldCoinAmount(player.totalCopper, coinQuery)
+        }
         if (amount <= 0L || amount > player.totalCopper) {
-            terminal.sendLineToSession(player.sessionId, "Specify a valid copper amount to deposit (you hold ${player.totalCopper}c).", MudColorRole.DEFAULT, "system")
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You don't have enough coins to deposit (on hand: ${CurrencyHelper.breakdown(player.totalCopper).formatText()}).",
+                MudColorRole.DEFAULT,
+                "system",
+            )
             return
         }
         player.totalCopper -= amount
         player.bankCopper += amount
         terminal.sendLineToSession(player.sessionId, "Deposited ${CurrencyHelper.breakdown(amount).formatText()}. Bank balance: ${CurrencyHelper.breakdown(player.bankCopper).formatText()}.", MudColorRole.STAT_VALUE, "system")
+        characterService.persistPlayerState(player)
         characterService.publishState(player)
     }
 
     private suspend fun handleBankWithdraw(player: PlayerCharacter, args: String) {
-        val amount = args.toLongOrNull() ?: player.bankCopper
+        val trimmed = args.trim()
+        val amount = if (trimmed.isEmpty() || trimmed.equals("all", ignoreCase = true)) {
+            player.bankCopper
+        } else {
+            val coinQuery = CurrencyHelper.parseCoinCommand(trimmed, allowPlainNumber = true)
+            if (coinQuery == null) {
+                terminal.sendLineToSession(
+                    player.sessionId,
+                    "Usage: withdraw <amount [copper|silver|gold|platinum|runic|iridium] | all> (bank balance: ${CurrencyHelper.breakdown(player.bankCopper).formatText()})",
+                    MudColorRole.DEFAULT,
+                    "system",
+                )
+                return
+            }
+            resolveHeldCoinAmount(player.bankCopper, coinQuery)
+        }
         if (amount <= 0L || amount > player.bankCopper) {
-            terminal.sendLineToSession(player.sessionId, "Specify a valid copper amount to withdraw (bank balance: ${player.bankCopper}c).", MudColorRole.DEFAULT, "system")
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You don't have enough coins in the bank (bank balance: ${CurrencyHelper.breakdown(player.bankCopper).formatText()}).",
+                MudColorRole.DEFAULT,
+                "system",
+            )
             return
         }
         player.bankCopper -= amount
         player.totalCopper += amount
         terminal.sendLineToSession(player.sessionId, "Withdrew ${CurrencyHelper.breakdown(amount).formatText()}. Bank balance: ${CurrencyHelper.breakdown(player.bankCopper).formatText()}.", MudColorRole.STAT_VALUE, "system")
+        characterService.persistPlayerState(player)
         characterService.publishState(player)
     }
 
@@ -1187,6 +1266,124 @@ class CommandService(
             MudColorRole.STAT_LABEL,
             "system",
         )
+    }
+
+    private suspend fun handleHideItem(player: PlayerCharacter, rawTarget: String) {
+        val target = rawTarget.trim()
+        if (target.isEmpty()) {
+            terminal.sendLineToSession(player.sessionId, "Hide what?", MudColorRole.DEFAULT, "system")
+            return
+        }
+
+        // Coinage hide/stash: "hide 5 gold", "stash 10 silver", "hide coins", "stash gold"
+        val coinQuery = CurrencyHelper.parseCoinCommand(target, allowPlainNumber = false)
+        if (coinQuery != null && !shouldFallbackCoinTierToInventoryItem(player, coinQuery, target)) {
+            val hideCopper = resolveHeldCoinAmount(player.totalCopper, coinQuery)
+            if (hideCopper <= 0L || player.totalCopper < hideCopper) {
+                val label = when (coinQuery) {
+                    is CurrencyHelper.CoinCommandQuery.AllCoins -> "any coins"
+                    is CurrencyHelper.CoinCommandQuery.AllOfTier -> "any ${coinQuery.tier.pluralName}"
+                    is CurrencyHelper.CoinCommandQuery.ExactAmount -> CurrencyHelper.breakdown(coinQuery.totalCopper).formatText()
+                }
+                terminal.sendLineToSession(player.sessionId, "You don't have $label to hide.", MudColorRole.COMBAT_HIT, "system")
+                return
+            }
+            player.totalCopper -= hideCopper
+            groundRepository.addHiddenCopper(player.roomId, hideCopper)
+            characterService.persistPlayerState(player)
+            characterService.publishState(player)
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You hide ${CurrencyHelper.breakdown(hideCopper).formatText()} carefully in the room.",
+                MudColorRole.DEFAULT,
+                "system",
+            )
+            return
+        }
+
+        if (target.equals("all", ignoreCase = true)) {
+            val hidNames = mutableListOf<String>()
+            val blockedNames = mutableListOf<String>()
+            val iterator = player.inventory.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                if (item.template.isNotDroppable || item.template.isLoyal) {
+                    blockedNames += item.template.name
+                    continue
+                }
+                iterator.remove()
+                groundRepository.addHiddenItem(player.roomId, item)
+                hidNames += item.template.name
+            }
+            if (hidNames.isEmpty()) {
+                val msg = if (blockedNames.isNotEmpty()) {
+                    "You cannot hide ${blockedNames.joinToString(", ")}."
+                } else {
+                    "You aren't carrying anything you can hide."
+                }
+                terminal.sendLineToSession(player.sessionId, msg, MudColorRole.DEFAULT, "system")
+                return
+            }
+            characterService.persistPlayerState(player)
+            characterService.publishState(player)
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You hide ${hidNames.joinToString(", ")} carefully in the room.",
+                MudColorRole.DEFAULT,
+                "system",
+            )
+            return
+        }
+
+        // Optional bulk count: "hide 3 torch" / "stash 2 sword"
+        val tokens = target.split(Regex("\\s+"), limit = 2)
+        val parsedQty = tokens.getOrNull(0)?.toIntOrNull()
+        val (quantity, itemQuery) = if (parsedQty != null && parsedQty > 0 && tokens.size == 2 && tokens[1].isNotBlank()) {
+            parsedQty to tokens[1].trim()
+        } else {
+            1 to target
+        }
+
+        var hiddenCount = 0
+        var lastItemName = ""
+        repeat(quantity) {
+            val match = player.inventory.firstOrNull { it.template.name.equals(itemQuery, ignoreCase = true) }
+                ?: player.inventory.firstOrNull { it.template.name.startsWith(itemQuery, ignoreCase = true) }
+                ?: player.inventory.firstOrNull { it.template.name.contains(itemQuery, ignoreCase = true) }
+                ?: return@repeat
+
+            if (match.template.isNotDroppable || match.template.isLoyal) {
+                if (hiddenCount == 0) {
+                    terminal.sendLineToSession(
+                        player.sessionId,
+                        "You cannot hide ${match.template.name}.",
+                        MudColorRole.COMBAT_HIT,
+                        "system",
+                    )
+                    return
+                }
+                return@repeat
+            }
+
+            player.inventory.remove(match)
+            groundRepository.addHiddenItem(player.roomId, match)
+            hiddenCount++
+            lastItemName = match.template.name
+        }
+
+        if (hiddenCount == 0) {
+            terminal.sendLineToSession(player.sessionId, "You aren't carrying '$itemQuery'.", MudColorRole.DEFAULT, "system")
+            return
+        }
+
+        characterService.persistPlayerState(player)
+        characterService.publishState(player)
+        val msg = if (hiddenCount > 1) {
+            "You hide $hiddenCount x $lastItemName carefully in the room."
+        } else {
+            "You hide $lastItemName carefully in the room."
+        }
+        terminal.sendLineToSession(player.sessionId, msg, MudColorRole.DEFAULT, "system")
     }
 
     private suspend fun handleSneakOrHide(player: PlayerCharacter, verb: String) {
@@ -1512,7 +1709,10 @@ class CommandService(
             return
         }
         if (q.isEmpty() || q == "all") {
-            val coins = groundRepository.takeAllCopper(player.roomId)
+            var coins = groundRepository.takeAllCopper(player.roomId)
+            if (groundRepository.hasRevealedHiddenCopper(player.sessionId, player.roomId)) {
+                coins += groundRepository.takeAllHiddenCopper(player.roomId)
+            }
             if (coins > 0L) {
                 player.totalCopper += coins
                 terminal.sendLineToSession(player.sessionId, "You pick up ${CurrencyHelper.breakdown(coins).formatText()}.", MudColorRole.ROOM_NOTICE, "loot")
@@ -1539,18 +1739,56 @@ class CommandService(
             return
         }
 
-        if (q in listOf("coin", "coins", "gold", "silver", "copper", "money")) {
-            val coins = groundRepository.takeAllCopper(player.roomId)
-            if (coins > 0L) {
-                player.totalCopper += coins
-                terminal.sendLineToSession(player.sessionId, "You pick up ${CurrencyHelper.breakdown(coins).formatText()}.", MudColorRole.ROOM_NOTICE, "loot")
+        val coinQuery = CurrencyHelper.parseCoinCommand(q, allowPlainNumber = false)
+        if (coinQuery != null) {
+            val revealedHidden = groundRepository.hasRevealedHiddenCopper(player.sessionId, player.roomId)
+            val takenCoins = when (coinQuery) {
+                is CurrencyHelper.CoinCommandQuery.AllCoins -> {
+                    var total = groundRepository.takeAllCopper(player.roomId)
+                    if (revealedHidden) {
+                        total += groundRepository.takeAllHiddenCopper(player.roomId)
+                    }
+                    total
+                }
+                is CurrencyHelper.CoinCommandQuery.AllOfTier -> {
+                    val visibleCopper = groundRepository.get(player.roomId)?.let { g -> synchronized(g) { g.copper } } ?: 0L
+                    val visibleTierCopper = CurrencyHelper.breakdown(visibleCopper).countOf(coinQuery.tier) * coinQuery.tier.copperValue
+                    var total = if (visibleTierCopper > 0L) groundRepository.takeCopper(player.roomId, visibleTierCopper) else 0L
+                    if (revealedHidden) {
+                        val hiddenCopper = groundRepository.getHiddenCopper(player.roomId)
+                        val hiddenTierCopper = CurrencyHelper.breakdown(hiddenCopper).countOf(coinQuery.tier) * coinQuery.tier.copperValue
+                        if (hiddenTierCopper > 0L) {
+                            total += groundRepository.takeHiddenCopper(player.roomId, hiddenTierCopper)
+                        }
+                    }
+                    total
+                }
+                is CurrencyHelper.CoinCommandQuery.ExactAmount -> {
+                    val fromVisible = groundRepository.takeCopper(player.roomId, coinQuery.totalCopper)
+                    val remaining = coinQuery.totalCopper - fromVisible
+                    // Naming an exact coin amount retrieves stashed coins even without searching (MajorMUD parity)
+                    val fromHidden = if (remaining > 0L) groundRepository.takeHiddenCopper(player.roomId, remaining) else 0L
+                    fromVisible + fromHidden
+                }
+            }
+            if (takenCoins > 0L) {
+                player.totalCopper += takenCoins
+                terminal.sendLineToSession(player.sessionId, "You pick up ${CurrencyHelper.breakdown(takenCoins).formatText()}.", MudColorRole.ROOM_NOTICE, "loot")
                 characterService.persistPlayerState(player)
                 characterService.publishState(player)
                 publishRoomGroundUpdate(player.roomId, player.realmId)
-            } else {
-                terminal.sendLineToSession(player.sessionId, "There are no coins here.", MudColorRole.DEFAULT, "loot")
+                return
             }
-            return
+            // For a lone tier word like "get gold" or "get p", fall through to ground item lookup if no matching coins exist
+            if (coinQuery !is CurrencyHelper.CoinCommandQuery.AllOfTier) {
+                val msg = when (coinQuery) {
+                    is CurrencyHelper.CoinCommandQuery.ExactAmount ->
+                        coinQuery.tier?.let { "You don't see any ${it.pluralName} here." } ?: "There are no coins here."
+                    else -> "There are no coins here."
+                }
+                terminal.sendLineToSession(player.sessionId, msg, MudColorRole.DEFAULT, "loot")
+                return
+            }
         }
 
         val (requestedCount, itemQuery) = parseCountAndQuery(q)
@@ -1561,7 +1799,12 @@ class CommandService(
             pickedItems.add(taken)
         }
         if (pickedItems.isEmpty()) {
-            terminal.sendLineToSession(player.sessionId, "You don't see '$itemQuery' on the ground here.", MudColorRole.DEFAULT, "loot")
+            val missMsg = if (coinQuery is CurrencyHelper.CoinCommandQuery.AllOfTier) {
+                "You don't see any ${coinQuery.tier.pluralName} here."
+            } else {
+                "You don't see '$itemQuery' on the ground here."
+            }
+            terminal.sendLineToSession(player.sessionId, missMsg, MudColorRole.DEFAULT, "loot")
             return
         }
         val summary = if (pickedItems.size == 1) {
@@ -1581,6 +1824,34 @@ class CommandService(
             terminal.sendLineToSession(player.sessionId, "Drop what?", MudColorRole.DEFAULT, "loot")
             return
         }
+
+        // Coinage drop: "drop 5 gold", "drop 10 silver", "drop coins", "drop gold"
+        val coinQuery = CurrencyHelper.parseCoinCommand(q, allowPlainNumber = false)
+        if (coinQuery != null && !shouldFallbackCoinTierToInventoryItem(player, coinQuery, q)) {
+            val dropCopper = resolveHeldCoinAmount(player.totalCopper, coinQuery)
+            if (dropCopper <= 0L || player.totalCopper < dropCopper) {
+                val label = when (coinQuery) {
+                    is CurrencyHelper.CoinCommandQuery.AllCoins -> "any coins"
+                    is CurrencyHelper.CoinCommandQuery.AllOfTier -> "any ${coinQuery.tier.pluralName}"
+                    is CurrencyHelper.CoinCommandQuery.ExactAmount -> CurrencyHelper.breakdown(coinQuery.totalCopper).formatText()
+                }
+                terminal.sendLineToSession(player.sessionId, "You don't have $label to drop.", MudColorRole.COMBAT_HIT, "loot")
+                return
+            }
+            player.totalCopper -= dropCopper
+            groundRepository.addCopper(player.roomId, dropCopper)
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You drop ${CurrencyHelper.breakdown(dropCopper).formatText()}.",
+                MudColorRole.DEFAULT,
+                "loot",
+            )
+            characterService.persistPlayerState(player)
+            characterService.publishState(player)
+            publishRoomGroundUpdate(player.roomId, player.realmId)
+            return
+        }
+
         val (requestedCount, itemQuery) = parseCountAndQuery(q)
         val droppedItems = mutableListOf<ItemInstance>()
         repeat(requestedCount) {
@@ -1588,6 +1859,14 @@ class CommandService(
                 .takeIf { it >= 0 }
                 ?: player.inventory.indexOfFirst { it.template.name.contains(itemQuery, ignoreCase = true) }
             if (idx < 0) return@repeat
+            val candidate = player.inventory[idx]
+            if (candidate.template.isNotDroppable || candidate.template.isLoyal) {
+                if (droppedItems.isEmpty()) {
+                    terminal.sendLineToSession(player.sessionId, "You may not drop ${candidate.template.name}.", MudColorRole.COMBAT_HIT, "loot")
+                    return
+                }
+                return@repeat
+            }
             val removed = player.inventory.removeAt(idx)
             groundRepository.addItem(player.roomId, removed)
             droppedItems.add(removed)
@@ -1605,6 +1884,25 @@ class CommandService(
         characterService.persistPlayerState(player)
         characterService.publishState(player)
         publishRoomGroundUpdate(player.roomId, player.realmId)
+    }
+
+    private fun resolveHeldCoinAmount(availableCopper: Long, query: CurrencyHelper.CoinCommandQuery): Long =
+        when (query) {
+            is CurrencyHelper.CoinCommandQuery.AllCoins -> availableCopper
+            is CurrencyHelper.CoinCommandQuery.AllOfTier ->
+                CurrencyHelper.breakdown(availableCopper).countOf(query.tier) * query.tier.copperValue
+            is CurrencyHelper.CoinCommandQuery.ExactAmount -> query.totalCopper
+        }
+
+    private fun shouldFallbackCoinTierToInventoryItem(
+        player: PlayerCharacter,
+        query: CurrencyHelper.CoinCommandQuery,
+        rawText: String,
+    ): Boolean {
+        if (query !is CurrencyHelper.CoinCommandQuery.AllOfTier) return false
+        val heldOfTier = CurrencyHelper.breakdown(player.totalCopper).countOf(query.tier)
+        if (heldOfTier > 0L) return false
+        return player.inventory.any { it.template.name.contains(rawText.trim(), ignoreCase = true) }
     }
 
     private fun parseCountAndQuery(raw: String): Pair<Int, String> {
@@ -2629,13 +2927,22 @@ class CommandService(
     }
 
     private suspend fun handleShareCoins(player: PlayerCharacter, rawArgs: String) {
-        val amount = rawArgs.trim().split(Regex("\\s+")).firstOrNull()?.toLongOrNull()
-        if (amount == null || amount <= 0L) {
-            terminal.sendLineToSession(player.sessionId, "Usage: share <copper_amount>", MudColorRole.DEFAULT, "loot")
+        val trimmed = rawArgs.trim()
+        val withIdx = trimmed.lowercase().indexOf(" with ")
+        val coinPart = if (withIdx > 0) trimmed.substring(0, withIdx).trim() else trimmed
+        val coinQuery = CurrencyHelper.parseCoinCommand(coinPart, allowPlainNumber = true)
+        if (coinQuery == null) {
+            terminal.sendLineToSession(player.sessionId, "Usage: share <amount [copper|silver|gold|platinum|runic|iridium] | coins>", MudColorRole.DEFAULT, "loot")
             return
         }
-        if (player.totalCopper < amount) {
-            terminal.sendLineToSession(player.sessionId, "You don't have $amount copper to share.", MudColorRole.COMBAT_HIT, "loot")
+        val amount = resolveHeldCoinAmount(player.totalCopper, coinQuery)
+        if (amount <= 0L || player.totalCopper < amount) {
+            terminal.sendLineToSession(
+                player.sessionId,
+                "You don't have ${CurrencyHelper.breakdown(amount.coerceAtLeast(0L)).formatText()} to share.",
+                MudColorRole.COMBAT_HIT,
+                "loot",
+            )
             return
         }
         val peers = characterService.charactersInRoom(player.roomId, player.realmId)
@@ -2647,17 +2954,26 @@ class CommandService(
         val totalRecipients = peers.size + 1
         val each = amount / totalRecipients
         if (each <= 0L) {
-            terminal.sendLineToSession(player.sessionId, "$amount copper is too small to split among $totalRecipients adventurers.", MudColorRole.DEFAULT, "loot")
+            terminal.sendLineToSession(
+                player.sessionId,
+                "${CurrencyHelper.breakdown(amount).formatText()} is too small to split among $totalRecipients adventurers.",
+                MudColorRole.DEFAULT,
+                "loot",
+            )
             return
         }
         val distributed = each * peers.size
         player.totalCopper -= distributed
+        val eachText = CurrencyHelper.breakdown(each).formatText()
+        val keptText = CurrencyHelper.breakdown(amount - distributed).formatText()
         for (peer in peers) {
             peer.totalCopper += each
-            terminal.sendLineToSession(peer.sessionId, "${player.name} shares $each copper with you.", MudColorRole.COMBAT_GOOD, "loot")
+            terminal.sendLineToSession(peer.sessionId, "${player.name} shares $eachText with you.", MudColorRole.COMBAT_GOOD, "loot")
+            characterService.persistPlayerState(peer)
             characterService.publishState(peer)
         }
-        terminal.sendLineToSession(player.sessionId, "You share $each copper each with ${peers.size} adventurer(s) (keeping ${amount - distributed}).", MudColorRole.COMBAT_GOOD, "loot")
+        terminal.sendLineToSession(player.sessionId, "You share $eachText each with ${peers.size} adventurer(s) (keeping $keptText).", MudColorRole.COMBAT_GOOD, "loot")
+        characterService.persistPlayerState(player)
         characterService.publishState(player)
     }
 
